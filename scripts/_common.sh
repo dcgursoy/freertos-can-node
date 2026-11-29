@@ -28,6 +28,34 @@ fcn_python() {
     fi
 }
 
+# The cm3 build and its tests in QEMU need a cross toolchain, newlib for it and QEMU, which a
+# host-only machine may not have. fcn_target_tools_or_skip <what> returns if every one is
+# there. Otherwise it names what is missing and ends the calling script: with status 1 when
+# FCN_REQUIRE_TARGET=1 (CI's target job, where a missing tool is a broken runner), and with
+# status 0, saying that <what> was skipped, when it is not set.
+fcn_target_tools_or_skip() {
+    local what="$1"
+    local missing=()
+    local tool
+    for tool in arm-none-eabi-gcc arm-none-eabi-addr2line qemu-system-arm python3; do
+        command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+    done
+    # newlib-nano and its semihosting library (Ubuntu: libnewlib-arm-none-eabi, which
+    # gcc-arm-none-eabi only recommends).
+    if command -v arm-none-eabi-gcc >/dev/null 2>&1; then
+        local rdimon
+        rdimon="$(arm-none-eabi-gcc -mcpu=cortex-m3 -mthumb -print-file-name=librdimon_nano.a)"
+        [[ -f "$rdimon" ]] || missing+=("newlib for arm-none-eabi (librdimon_nano.a)")
+    fi
+    [[ ${#missing[@]} -eq 0 ]] && return 0
+    if [[ "${FCN_REQUIRE_TARGET:-0}" == "1" ]]; then
+        echo "$what: missing: ${missing[*]} (FCN_REQUIRE_TARGET=1 makes that a failure)" >&2
+        exit 1
+    fi
+    echo "$what: SKIPPED, missing: ${missing[*]} (set FCN_REQUIRE_TARGET=1 to fail instead)"
+    exit 0
+}
+
 # Configure (if needed) and build one preset into $FCN_BUILD_ROOT/<preset>.
 fcn_build() {
     local preset="$1"

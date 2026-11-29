@@ -4,16 +4,15 @@
  * the checkpoint, the examination at the end of each reference cycle and its bounds, every
  * transition of the Local Supervision Status (SWS R22-11 Figure 2) and of the Global
  * Supervision Status (Figure 3) with its requirement number, what may be kicked in which
- * status, the first expired entity, the reaction to a damaged state, a long random run against
- * a reference model written from the SWS's requirements, and checkpoints reported from several
- * threads while the supervision runs (scripts/test-tsan.sh runs this test under
- * ThreadSanitizer as well, because it creates threads).
+ * status, the first expired entity, the reaction to a damaged state, and a long random run
+ * against a reference model written from the SWS's requirements. Run on the host and on the
+ * target. Checkpoints reported from several threads while the supervision runs are in
+ * test_wdgm_threads.c (host only, and under ThreadSanitizer).
  *
  * Most tests use one entity, ENTITY_A, with 10 indications expected per reference cycle of one
  * supervision cycle, 2 fewer and 3 more still correct (8 to 13), and the failed tolerance and
  * the expired tolerance the test needs.
  */
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -1092,89 +1091,6 @@ static void test_random_runs_match_the_reference_model(void)
     TEST_ASSERT_GREATER_THAN_UINT32(1000U, global_visits[STOPPED_G]);
 }
 
-/* ------------------------------------------------------------------------------------------
- * Checkpoints from several threads
- * ---------------------------------------------------------------------------------------- */
-
-#define REPORTERS          4U
-#define REPORTS_PER_THREAD 200000U
-
-/* Reporters 0 and 1 share entity 0, reporters 2 and 3 have entities 1 and 2 of their own: the
- * counter must take several writers at once as well as the examination. */
-static uint8_t s_reporter_entity[REPORTERS] = {0U, 0U, 1U, 2U};
-
-static atomic_uint s_reporters_done;
-
-/* cppcheck-suppress constParameterCallback ; the signature is pthread_create's */
-static void *reporter(void *arg)
-{
-    const uint8_t entity = *(const uint8_t *)arg;
-    void *result = NULL;
-
-    for (uint32_t i = 0U; (i < REPORTS_PER_THREAD) && (result == NULL); i++) {
-        if (!wdgm_checkpoint(&s_state, entity)) {
-            result = &s_reporters_done; /* any non-NULL value: a refused checkpoint */
-        }
-    }
-
-    (void)atomic_fetch_add(&s_reporters_done, 1U);
-    return result;
-}
-
-/* While four threads report 200,000 indications each, this thread runs supervision cycles as
- * fast as it can, and adds up what each examination counted. Every indication is counted by
- * exactly one examination: the sums equal what was reported, none lost and none twice. (A
- * plain load and store in place of the atomic exchange loses indications that come between
- * the two; ThreadSanitizer, scripts/test-tsan.sh, reports any non-atomic access to the
- * counter.) */
-static void test_checkpoints_from_several_threads_are_each_counted_once(void)
-{
-    pthread_t threads[REPORTERS];
-    uint64_t examined[3] = {0U};
-
-    configure(3U, UINT8_MAX, UINT8_MAX);
-
-    for (uint32_t i = 0U; i < 3U; i++) {
-        s_entities[i].expected_alive = 1U;
-        s_entities[i].min_margin = 0U;
-        s_entities[i].max_margin = UINT16_MAX;
-    }
-
-    TEST_ASSERT_TRUE(wdgm_init(&s_state, &s_config));
-    atomic_store(&s_reporters_done, 0U);
-
-    for (uint32_t i = 0U; i < REPORTERS; i++) {
-        TEST_ASSERT_EQUAL_INT(0,
-                              pthread_create(&threads[i], NULL, reporter, &s_reporter_entity[i]));
-    }
-
-    while (atomic_load(&s_reporters_done) < REPORTERS) {
-        (void)wdgm_main_function(&s_state, &s_config);
-
-        for (uint32_t e = 0U; e < 3U; e++) {
-            examined[e] += s_state.entity[e].last_count;
-        }
-    }
-
-    for (uint32_t i = 0U; i < REPORTERS; i++) {
-        void *result = &s_reporters_done;
-
-        TEST_ASSERT_EQUAL_INT(0, pthread_join(threads[i], &result));
-        TEST_ASSERT_NULL(result);
-    }
-
-    /* One more cycle takes what came after the last examination. */
-    (void)wdgm_main_function(&s_state, &s_config);
-
-    for (uint32_t e = 0U; e < 3U; e++) {
-        examined[e] += s_state.entity[e].last_count;
-    }
-
-    TEST_ASSERT_EQUAL_UINT64(2ULL * REPORTS_PER_THREAD, examined[0]);
-    TEST_ASSERT_EQUAL_UINT64(REPORTS_PER_THREAD, examined[1]);
-    TEST_ASSERT_EQUAL_UINT64(REPORTS_PER_THREAD, examined[2]);
-}
-
 int main(void)
 {
     UNITY_BEGIN();
@@ -1202,6 +1118,5 @@ int main(void)
     RUN_TEST(test_the_first_expired_entity_is_remembered);
     RUN_TEST(test_a_damaged_state_or_configuration_stops_the_kick);
     RUN_TEST(test_random_runs_match_the_reference_model);
-    RUN_TEST(test_checkpoints_from_several_threads_are_each_counted_once);
     return UNITY_END();
 }

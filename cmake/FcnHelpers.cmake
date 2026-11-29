@@ -59,15 +59,27 @@ endfunction()
 
 # A Unity test executable registered with CTest under the label "unit".
 #   fcn_add_unit_test(<name> SOURCES <files...> [LIBS <targets...>])
+# In the cm3 build the program is linked with the test runtime of tests/cm3 (startup, linker
+# script, semihosting), CTest starts it in QEMU through the toolchain's emulator
+# (tools/cm3_run.py), and it is labelled "cm3" as well.
 function(fcn_add_unit_test name)
     cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
     add_executable(${name} ${ARG_SOURCES})
     target_link_libraries(${name} PRIVATE unity ${ARG_LIBS})
+    set(labels "unit")
+    set(timeout 60)
+    if(FCN_PLATFORM STREQUAL "cm3")
+        # Above the runner's own 240 s, so a slow QEMU run is reported by the runner (with the
+        # PC it hung at) and not cut off by CTest.
+        set(timeout 300)
+        target_link_libraries(${name} PRIVATE fcn_cm3_unit_runtime)
+        list(APPEND labels "cm3")
+    endif()
     fcn_target_defaults(${name} NO_COVERAGE)
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES
-        LABELS "unit"
-        TIMEOUT 60
+        LABELS "${labels}"
+        TIMEOUT ${timeout}
         ENVIRONMENT
         "ASAN_OPTIONS=detect_stack_use_after_return=1:strict_string_checks=1:detect_leaks=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
 endfunction()

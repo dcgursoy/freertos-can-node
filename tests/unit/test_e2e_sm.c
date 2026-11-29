@@ -158,9 +158,15 @@ static void reach_valid_with_a_full_window(void)
     TEST_ASSERT_EQUAL_UINT8(6U, s_sm.ok_count);
 }
 
+/* The window is compared entry by entry, each read as what it is, an e2e_p_check_status_t. Its
+ * size is the ABI's: an int on x86-64, one byte under the small enums of arm-none-eabi
+ * (AAPCS), so the window is no array of int (bug 013 in docs/bug-log.md). */
 static void expect_window_cleared(void)
 {
-    TEST_ASSERT_EACH_EQUAL_INT(E2E_P_NOTAVAILABLE, s_sm.window, E2E_SM_WINDOW_MAX);
+    for (uint32_t i = 0U; i < E2E_SM_WINDOW_MAX; i++) {
+        TEST_ASSERT_EQUAL_INT_MESSAGE((int)E2E_P_NOTAVAILABLE, (int)s_sm.window[i],
+                                      at("window entry", i));
+    }
     TEST_ASSERT_EQUAL_UINT8(0U, s_sm.window_top_index);
     TEST_ASSERT_EQUAL_UINT8(0U, s_sm.ok_count);
     TEST_ASSERT_EQUAL_UINT8(0U, s_sm.error_count);

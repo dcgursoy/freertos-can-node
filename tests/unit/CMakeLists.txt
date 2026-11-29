@@ -2,9 +2,24 @@
 #
 # Each test file carries its own main() with an explicit RUN_TEST list. The test functions are
 # static, so a test that is written but not listed fails the build (-Wunused-function).
-find_package(Threads REQUIRED)
+#
+# The same programs run on the host and, in the cm3 build, on the Cortex-M3 in QEMU, except the
+# tests that start threads: they are in files of their own (*_threads.c), built for the host
+# only. (find_package(Threads) would succeed in a cross build as well, because CMake's check
+# compiles a static library there and never links, so it is not asked at all.)
+if(FCN_PLATFORM STREQUAL "posix")
+    find_package(Threads REQUIRED)
+    # The ring between two threads, and with a third reading the fill level (also run under
+    # ThreadSanitizer by scripts/test-tsan.sh, which selects unit tests that create threads).
+    fcn_add_unit_test(test_spsc_ring_threads SOURCES test_spsc_ring_threads.c
+                      LIBS fcn_ring Threads::Threads)
+    # The watchdog manager's checkpoints reported from several threads (also under
+    # ThreadSanitizer).
+    fcn_add_unit_test(test_wdgm_threads SOURCES test_wdgm_threads.c
+                      LIBS fcn_wdgm Threads::Threads)
+endif()
 
-fcn_add_unit_test(test_spsc_ring SOURCES test_spsc_ring.c LIBS fcn_ring Threads::Threads)
+fcn_add_unit_test(test_spsc_ring SOURCES test_spsc_ring.c LIBS fcn_ring)
 fcn_add_unit_test(test_log SOURCES test_log.c LIBS fcn_log)
 fcn_add_unit_test(test_crc SOURCES test_crc.c LIBS fcn_crc)
 fcn_add_unit_test(test_can_frame SOURCES test_can_frame.c LIBS fcn_can)
@@ -19,9 +34,9 @@ fcn_add_unit_test(test_e2e_p11 SOURCES test_e2e_p11.c LIBS fcn_e2e)
 fcn_add_unit_test(test_e2e_sm SOURCES test_e2e_sm.c LIBS fcn_e2e)
 fcn_add_unit_test(test_bms SOURCES test_bms.c LIBS fcn_bms)
 fcn_add_unit_test(test_dtc SOURCES test_dtc.c LIBS fcn_dtc)
-# The watchdog manager; one test reports checkpoints from several threads (also run under
-# ThreadSanitizer by scripts/test-tsan.sh, which selects unit tests that create threads).
-fcn_add_unit_test(test_wdgm SOURCES test_wdgm.c LIBS fcn_wdgm Threads::Threads)
+# The watchdog manager, on one thread (its checkpoints from several threads are in
+# test_wdgm_threads above).
+fcn_add_unit_test(test_wdgm SOURCES test_wdgm.c LIBS fcn_wdgm)
 # The flash interface on the NOR model, power cuts included.
 fcn_add_unit_test(test_flash SOURCES test_flash.c LIBS fcn_flash)
 fcn_add_unit_test(test_sha256 SOURCES test_sha256.c LIBS fcn_sha256)

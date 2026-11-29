@@ -5,6 +5,13 @@
 #   platform/posix/  the host simulation layer under the FreeRTOS POSIX port
 #   app/             the FreeRTOS application (tasks and their IPC)
 #   tests/           Unity unit tests and platform self-tests, run by CTest
+#
+# FCN_PLATFORM picks what the build is for:
+#   posix  the Linux host (the default): everything above.
+#   cm3    the Cortex-M3 of QEMU's mps2-an385, with cmake/toolchain-arm-none-eabi.cmake (the
+#          cm3 preset). lib/'s unit tests run in QEMU through CTest (tests/cm3 holds their
+#          runtime); the kernel and app/ are compiled as libraries. There is no platform layer
+#          for the target yet, so nothing links the node.
 cmake_minimum_required(VERSION 3.25)
 project(freertos_can_node VERSION 0.1.0 LANGUAGES C)
 
@@ -15,6 +22,25 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(FCN_WERROR "Treat warnings in project code as errors" ON)
 option(FCN_SANITIZE "Build everything with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(FCN_COVERAGE "Instrument project code (not tests, not third-party) for gcov" OFF)
+set(FCN_PLATFORM posix CACHE STRING "What to build for: posix (the host) or cm3 (QEMU's mps2-an385)")
+set_property(CACHE FCN_PLATFORM PROPERTY STRINGS posix cm3)
+if(FCN_PLATFORM STREQUAL "posix")
+    if(CMAKE_CROSSCOMPILING)
+        message(FATAL_ERROR "FCN_PLATFORM=posix is the host build, but a cross toolchain was given")
+    endif()
+    set(_fcn_freertos_port GCC_POSIX)
+elseif(FCN_PLATFORM STREQUAL "cm3")
+    if(NOT CMAKE_CROSSCOMPILING OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
+        message(FATAL_ERROR "FCN_PLATFORM=cm3 needs cmake/toolchain-arm-none-eabi.cmake "
+                            "(the cm3 preset)")
+    endif()
+    if(FCN_SANITIZE OR FCN_COVERAGE)
+        message(FATAL_ERROR "FCN_SANITIZE and FCN_COVERAGE are options of the host build")
+    endif()
+    set(_fcn_freertos_port GCC_ARM_CM3)
+else()
+    message(FATAL_ERROR "FCN_PLATFORM is '${FCN_PLATFORM}'; it has to be posix or cm3")
+endif()
 
 if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/FreeRTOS-Kernel/tasks.c")
     message(FATAL_ERROR "The FreeRTOS-Kernel submodule is missing. Run: git submodule update --init")
@@ -33,16 +59,21 @@ endif()
 # ---------------------------------------------------------------- portable modules
 add_subdirectory(lib)
 
-# ---------------------------------------------------------------- FreeRTOS kernel (POSIX port)
-# The kernel's own CMake consumes a target named freertos_config that carries FreeRTOSConfig.h.
-# Both directories hold project code and are ordinary include directories on purpose: marked
-# SYSTEM, their headers would be exempt from the warning set and from clang-tidy in every
-# project file that includes them. tests/headers compiles each of them on its own as well.
+# ---------------------------------------------------------------- FreeRTOS kernel
+# The kernel's own CMake consumes a target named freertos_config that carries FreeRTOSConfig.h:
+# config/<platform>/FreeRTOSConfig.h, which includes the settings both platforms share from
+# config/common. These directories hold project code and are ordinary include directories on
+# purpose: marked SYSTEM, their headers would be exempt from the warning set and from clang-tidy
+# in every project file that includes them. tests/headers compiles each of them on its own as
+# well.
 add_library(freertos_config INTERFACE)
 target_include_directories(freertos_config INTERFACE
-    "${CMAKE_SOURCE_DIR}/config/posix"
+    "${CMAKE_SOURCE_DIR}/config/${FCN_PLATFORM}"
+    "${CMAKE_SOURCE_DIR}/config/common"
     "${CMAKE_SOURCE_DIR}/platform/include") # FreeRTOSConfig.h includes platform.h
-set(FREERTOS_PORT GCC_POSIX CACHE STRING "FreeRTOS port")
+# The port follows from the platform. A plain variable, not a cache entry, so that a build tree
+# configured before cannot keep a port that is not its platform's.
+set(FREERTOS_PORT ${_fcn_freertos_port})
 set(FREERTOS_HEAP 4 CACHE STRING "FreeRTOS heap implementation")
 add_subdirectory(third_party/FreeRTOS-Kernel EXCLUDE_FROM_ALL)
 
@@ -56,14 +87,30 @@ set_target_properties(freertos_kernel_port_headers PROPERTIES
     INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_fcn_port_inc}")
 
 add_subdirectory(app)
-add_subdirectory(platform/posix)
+if(FCN_PLATFORM STREQUAL "posix")
+    add_subdirectory(platform/posix)
+else()
+    # No platform layer for the target yet, so nothing links the kernel or the application. Both
+    # are built anyway, so that every one of their objects compiles for the target: the
+    # application with the project's warnings as errors, the kernel with its own flags.
+    add_custom_target(fcn_cm3_compile_check ALL)
+    add_dependencies(fcn_cm3_compile_check freertos_kernel fcn_app)
+endif()
 
 # ---------------------------------------------------------------- tests
 enable_testing()
 add_library(unity STATIC third_party/Unity/src/unity.c)
 target_include_directories(unity SYSTEM PUBLIC third_party/Unity/src)
 target_compile_definitions(unity PUBLIC UNITY_INCLUDE_DOUBLE UNITY_SUPPORT_64)
-add_subdirectory(tests/headers)
-add_subdirectory(tests/unit)
-add_subdirectory(tests/platform)
-add_subdirectory(tests/tools)
+if(FCN_PLATFORM STREQUAL "posix")
+    add_subdirectory(tests/headers)
+    add_subdirectory(tests/unit)
+    add_subdirectory(tests/platform)
+    add_subdirectory(tests/tools)
+else()
+    # The runtime the unit tests run on in QEMU (tests/cm3), lib/'s unit tests but the ones that
+    # start threads, and from tests/tools the generated codec's table that test_can_db needs.
+    add_subdirectory(tests/cm3)
+    add_subdirectory(tests/unit)
+    add_subdirectory(tests/tools)
+endif()

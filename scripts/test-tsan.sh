@@ -11,7 +11,9 @@
 # the element copies of producer and consumer are no longer ordered, and it reports a data race.
 #
 # Which tests:
-#  - every tests/unit/*.c that calls pthread_create() (test_spsc_ring: the ring itself);
+#  - every tests/unit/*.c that calls pthread_create() (test_spsc_ring_threads: the ring itself;
+#    test_wdgm_threads: the watchdog manager's checkpoints). These files are host-only: the
+#    cm3 build has no threads;
 #  - every Unity test in tests/platform that starts the CAN controller's hardware thread with
 #    posix_can_start() (test_posix_can: the rings, atomics, eventfd and abort and restart
 #    commands between the driver and the hardware thread, and simulation control served by

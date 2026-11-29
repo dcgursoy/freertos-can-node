@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prove that every entry of the bug log is real and still detected.
-#   scripts/buglog-verify.sh
+#   scripts/buglog-verify.sh           # the host's entries, on the release preset
+#   scripts/buglog-verify.sh --target  # the target's entries, on the cm3 preset, in QEMU
 #
 # Each directory docs/buglog/<id>/ holds
 #   reintroduce.patch   puts the bug back into the current sources
@@ -8,6 +9,8 @@
 #                       where one was added with the fix, the regression test
 #                       (exit status 0 = the test passes)
 #   build-fails         optional, empty: the re-created bug shows as a build failure
+#   target              optional, empty: the bug shows only on the target (the Cortex-M3 in
+#                       QEMU), so the entry is verified by --target and skipped without it
 #
 # For each entry this script works on a scratch copy of the sources and requires that
 #   1. every test PASSES without the patch (a test that fails anyway proves nothing),
@@ -20,18 +23,36 @@
 # fails: the entry is reported as inconclusive, with or without the patch.
 #
 # Exit status: 0 when every entry was verified; 75 when the only problems were inconclusive
-# entries (repeat on an otherwise idle machine); 1 for anything else.
+# entries (repeat on an otherwise idle machine); 1 for anything else. With --target, a machine
+# without the cross toolchain or QEMU skips the target's entries and exits 0, unless
+# FCN_REQUIRE_TARGET=1 (see scripts/test-target.sh).
 #
 # A test script is started in the scratch tree with
-#   BUILD            build directory of the release preset of the scratch tree
+#   BUILD            build directory of the scratch tree's release preset (cm3 with --target)
 #   FCN_PYTHON       the project's Python interpreter
 #   FCN_BUILD_ROOT   set so that Python tests and tools use the scratch build
 #   PYTHONPATH       set so that they import the scratch tree's fcn_tools
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
-work="$FCN_BUILD_ROOT/buglog-verify"
+case "${1:-}" in
+"")
+    target=0
+    preset=release
+    work="$FCN_BUILD_ROOT/buglog-verify"
+    ;;
+--target)
+    target=1
+    preset=cm3
+    work="$FCN_BUILD_ROOT/buglog-verify-target"
+    fcn_target_tools_or_skip "bug log, the target's entries"
+    ;;
+*)
+    echo "usage: scripts/buglog-verify.sh [--target]" >&2
+    exit 2
+    ;;
+esac
 src="$work/src"
-build="$work/release"
+build="$work/$preset"
 python="$(fcn_python)"
 rm -rf "$work"
 mkdir -p "$src"
@@ -47,15 +68,29 @@ for item in "$FCN_ROOT"/*; do
 done
 ln -s "$FCN_ROOT/third_party" "$src/third_party"
 
+# The entries of this run: the target's with --target, the host's without. The others are
+# named, so that a skipped entry is never silent.
 shopt -s nullglob
-entries=("$FCN_ROOT"/docs/buglog/*/)
+entries=()
+for entry in "$FCN_ROOT"/docs/buglog/*/; do
+    if [[ -f "$entry/target" ]]; then
+        is_target=1
+    else
+        is_target=0
+    fi
+    if [[ "$is_target" -eq "$target" ]]; then
+        entries+=("$entry")
+    elif [[ "$is_target" -eq 1 ]]; then
+        echo "$(basename "$entry"): an entry of the target, verified by scripts/buglog-verify.sh --target"
+    fi
+done
 if [[ ${#entries[@]} -eq 0 ]]; then
     echo "bug log: no entries"
     exit 0
 fi
 
 build_scratch() { # build_scratch <log file>
-    { cmake --preset release -S "$src" -B "$build" && cmake --build "$build"; } >>"$1" 2>&1
+    { cmake --preset "$preset" -S "$src" -B "$build" && cmake --build "$build"; } >>"$1" 2>&1
 }
 
 run_test() { # run_test <test script> <log file>; returns the test's exit status

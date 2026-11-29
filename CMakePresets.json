@@ -46,6 +46,28 @@
             "displayName": "Optimised build used for system tests and measurements (-O2 -g)",
             "inherits": "base",
             "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+        },
+        {
+            "name": "cm3",
+            "displayName": "Cortex-M3 of QEMU's mps2-an385 (arm-none-eabi-gcc, newlib-nano, -Os -g); scripts/test-target.sh runs its tests in QEMU",
+            "inherits": "base",
+            "toolchainFile": "${sourceDir}/cmake/toolchain-arm-none-eabi.cmake",
+            "cacheVariables": {
+                "FCN_PLATFORM": "cm3",
+                "CMAKE_BUILD_TYPE": "MinSizeRel",
+                "CMAKE_C_FLAGS_MINSIZEREL": "-Os -g"
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "cm3", "configurePreset": "cm3" }
+    ],
+    "testPresets": [
+        {
+            "name": "cm3",
+            "configurePreset": "cm3",
+            "filter": { "include": { "label": "cm3" } },
+            "output": { "outputOnFailure": true }
         }
     ]
 }

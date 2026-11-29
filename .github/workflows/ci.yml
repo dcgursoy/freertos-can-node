@@ -127,3 +127,56 @@ jobs:
             build/analysis/*.log
             build/buglog-verify/*.log
             build/runner-results/
+
+  target:
+    name: Cortex-M3 build and unit tests in QEMU (mps2-an385)
+    # In parallel with the check job: nothing here needs its results. The tools are pinned by the
+    # runner image (Ubuntu 24.04's packages); the step below prints their versions, which the
+    # results depend on.
+    runs-on: ubuntu-24.04
+    # Stops a run that hangs. The laptop builds and runs the target's tests in under a minute;
+    # the runner's time is not measured yet.
+    timeout-minutes: 30
+    env:
+      FCN_BUILD_ROOT: ${{ github.workspace }}/build
+      # A missing cross toolchain, newlib or QEMU fails the job instead of skipping the tests.
+      FCN_REQUIRE_TARGET: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Install packages
+        # newlib is only a recommendation of gcc-arm-none-eabi, which --no-install-recommends
+        # leaves out, so it is named.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
+          arm-none-eabi-gcc --version | head -1
+          dpkg-query -W gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
+          qemu-system-arm --version | head -1
+          cmake --version | head -1
+          python3 --version
+
+      # No Python environment: the runner (tools/cm3_run.py) and the bug log's target entries
+      # use the standard library only, and scripts/_common.sh falls back to python3.
+
+      - name: Build cm3 with warnings as errors
+        run: scripts/test-target.sh --build-only
+
+      - name: Unit tests and planted defects in QEMU
+        run: scripts/test-target.sh
+
+      - name: The bug log's target entries can be re-created and are still caught
+        run: scripts/buglog-verify.sh --target
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: target-results
+          if-no-files-found: warn
+          path: |
+            build/cm3/test-results/
+            build/buglog-verify-target/*.log

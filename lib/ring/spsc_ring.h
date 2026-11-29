@@ -16,7 +16,7 @@
  * number of stored elements is `head - tail` in modular arithmetic, which stays correct when
  * the counters wrap around.
  *
- * What the tests can and cannot see (tests/unit/test_spsc_ring.c, scripts/test-tsan.sh):
+ * What the tests can and cannot see (tests/unit/test_spsc_ring_threads.c, scripts/test-tsan.sh):
  *
  *  - The unit tests catch an element published before it is written, a slot freed before it
  *    is read, a fill level that is not clamped, and spsc_ring_count() loading head before

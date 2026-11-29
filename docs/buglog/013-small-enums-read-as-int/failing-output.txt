@@ -1,0 +1,28 @@
+$ python3 tools/cm3_run.py $BUILD/tests/unit/test_e2e_sm   # cm3 preset, reintroduce.patch applied
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:163:test_check_init_empties_the_window_and_enters_nodata:FAIL: Element 0 Expected 4 Was 67372036
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:793:test_check_init_refuses_null_and_bad_configurations:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:794:test_check_init_accepts_the_boundaries:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:795:test_check_before_init_is_wrongstate:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:796:test_check_refuses_wrong_input_and_changes_nothing:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:797:test_nodata_ignores_errors_and_missing_data:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:163:test_nodata_leaves_for_init_on_any_message_without_error:FAIL: Element 0 Expected 4 Was 67372036
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:799:test_the_verdict_that_leaves_nodata_is_not_counted:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:800:test_init_becomes_valid_with_enough_oks_and_few_errors:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:801:test_init_becomes_invalid_with_too_many_errors:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:802:test_init_waits_through_counter_faults_and_missing_data:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:803:test_valid_stays_within_its_limits:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:804:test_valid_becomes_invalid_with_too_many_errors:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:805:test_timeout_through_cycles_without_data:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:806:test_valid_to_invalid_keeps_the_window:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:163:test_an_error_in_invalid_clears_the_window:FAIL: Element 0 Expected 4 Was 67372036
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:808:test_invalid_recovers_once_old_errors_have_left_the_window:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:809:test_invalid_tests_for_valid_before_clearing_on_an_error:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:810:test_random_runs_match_the_reference_model:PASS
+/home/dev/fcn-build/buglog-verify-target/src/tests/unit/test_e2e_sm.c:811:test_profile_11_through_the_state_machine:PASS
+
+-----------------------
+20 Tests 3 Failures 0 Ignored 
+FAIL
+cm3: stack peak 600 of 262144 bytes (main stack)
+cm3: exit status 3
+cm3_run: test_e2e_sm: FAILED: status 3

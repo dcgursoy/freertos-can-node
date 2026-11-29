@@ -61,7 +61,6 @@
  * COMMIT, CONFIRM, ROLLBACK, REJECT, FALLBACK) is, in some run, the one that erases a metadata
  * sector; the campaign checks that every such run has a metadata erase among its operations.
  */
-#define _POSIX_C_SOURCE 200809L /* clock_gettime(), for the time the campaign takes */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -693,12 +692,12 @@ typedef struct {
     uint32_t rollbacks;
 } totals_t;
 
-static double seconds_since(const struct timespec *start)
+/* Processor time, from ISO C's clock(): newlib for arm-none-eabi has no clock_gettime(). The
+ * campaign runs on one thread and never waits, so on the host this is its run time as well. The
+ * figure is printed for the record only and decides nothing. */
+static double seconds_since(clock_t start)
 {
-    struct timespec now;
-
-    (void)clock_gettime(CLOCK_MONOTONIC, &now);
-    return (double)(now.tv_sec - start->tv_sec) + ((double)(now.tv_nsec - start->tv_nsec) / 1e9);
+    return (double)(clock() - start) / (double)CLOCKS_PER_SEC;
 }
 
 static void campaign(const geometry_t *g, const q_sequence_t *seq, uint32_t prefill,
@@ -709,9 +708,9 @@ static void campaign(const geometry_t *g, const q_sequence_t *seq, uint32_t pref
     uint32_t meta_erases = 0U;
     tally_t tally;
     uint32_t ops;
-    struct timespec start;
+    clock_t start;
 
-    (void)clock_gettime(CLOCK_MONOTONIC, &start);
+    start = clock();
     (void)memset(&tally, 0, sizeof(tally));
     campaign_images(g);
 
@@ -758,7 +757,7 @@ static void campaign(const geometry_t *g, const q_sequence_t *seq, uint32_t pref
                  "after the cut call, %4lu crash loops rolled back) %6.2f s\n",
                  seq->name, (unsigned long)prefill, (unsigned long)ops, (unsigned long)meta_erases,
                  (unsigned long)tally.cases, (unsigned long)tally.after_state,
-                 (unsigned long)tally.rollbacks, seconds_since(&start));
+                 (unsigned long)tally.rollbacks, seconds_since(start));
     totals->cases += tally.cases;
     totals->ops += ops;
     totals->sequences++;
@@ -772,10 +771,10 @@ static void campaign_on(uint32_t geometry, bool empty_log, bool filled_log)
 {
     const geometry_t *g = &s_geometries[geometry];
     totals_t totals;
-    struct timespec start;
+    clock_t start;
 
     (void)memset(&totals, 0, sizeof(totals));
-    (void)clock_gettime(CLOCK_MONOTONIC, &start);
+    start = clock();
     (void)printf("power-cut campaign on %s, flash model %s\n", g->name, boot_test_flash_name());
     for (uint32_t i = 0U; empty_log && (i < SEQUENCES); i++) {
         campaign(g, &s_sequences[i], 0U, &totals);
@@ -788,7 +787,7 @@ static void campaign_on(uint32_t geometry, bool empty_log, bool filled_log)
                  "the cut call, in %.2f s\n",
                  (unsigned long)totals.sequences, (unsigned long)totals.ops,
                  (unsigned long)totals.cases, (unsigned long)totals.after_state,
-                 seconds_since(&start));
+                 seconds_since(start));
     /* Both sides of the atomicity check were reached, and the crash loops ran. */
     TEST_ASSERT_GREATER_THAN_UINT32(10U, totals.after_state);
     TEST_ASSERT_GREATER_THAN_UINT32(50U, totals.rollbacks);

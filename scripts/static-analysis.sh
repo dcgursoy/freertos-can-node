@@ -111,9 +111,13 @@ python3 "$filter" --plain-includes "$full_db" "$db_misra" "$FCN_ROOT" lib app
 
 # A C file that no build target lists is not compiled and so reaches neither the compiler's
 # warnings nor any analyser below. "All project code" has to mean every file in the tree.
+# The exception is tests/cm3, the runtime and planted defects of the target's unit tests: only
+# the cm3 build compiles it (scripts/test-target.sh, with the project's warnings as errors),
+# and this script analyses the host's build only, so the analysers do not see it yet.
 echo "==> every C file is part of the build"
 mapfile -t unlisted < <(comm -23 \
-    <(fcn_project_sources | grep '\.c$' | xargs -r -d '\n' realpath | sort -u) \
+    <(fcn_project_sources | grep '\.c$' | grep -v -F "$FCN_ROOT/tests/cm3/" |
+        xargs -r -d '\n' realpath | sort -u) \
     <(units_of "$db_all" | xargs -r -d '\n' realpath | sort -u))
 if [[ ${#unlisted[@]} -eq 0 ]]; then
     echo "    $(units_of "$db_all" | wc -l) translation units, none left out"

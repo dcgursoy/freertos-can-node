@@ -12,10 +12,13 @@ honest:
    fix, the regression test. `scripts/buglog-verify.sh` works on a scratch copy: it requires
    every test to pass without the patch and to fail with it, and the patched sources to
    build. CI runs that script, so an entry whose bug cannot be re-created, or whose test
-   stopped noticing it, breaks the build.
+   stopped noticing it, breaks the build. An entry whose bug only the target shows carries the
+   marker `target` and is verified on the cm3 preset in QEMU by `--target`, which CI's target
+   job runs.
 
 ```bash
 scripts/buglog-verify.sh
+scripts/buglog-verify.sh --target
 ```
 
 | # | Phase | What was wrong | Caught by |
@@ -32,6 +35,7 @@ scripts/buglog-verify.sh
 | [010](#010-the-image-found-the-files-still-locked-by-the-bootloader-it-had-replaced) | 4 | The bootloader kept the flash and the retained cell locked up to its exec and left their release to the exec; when another process held a reference to the bootloader's memory map at that moment, the locks outlived the exec and the image it had started found both files "in use" | asan run of the system tests on CI (GitHub's ubuntu-24.04 runner); platform and system tests added with the fix |
 | [011](#011-a-tick-made-up-for-a-late-one-kept-the-count-a-tick-ahead-of-the-clock) | 0 | The locked tick made up a tick that was only late (pending on the thread of a task switched out) and was meant to give the one too many back, but decided that right after a raise, where a count one ahead looks on time: the tick count ran a tick ahead of the clock for long stretches, and tasks were released up to a tick before their tick was due | the node_timing bench of phase 6; unit test of the tick's decision added with the fix |
 | [012](#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended) | 3 | Every end of a process that did not close the flash file and the retained cell first (a power cut in the flash tool or the bootloader, every reset of the node, the shutdown guard, the test payloads) left their locks to the kernel; when another process held the ended one's memory map for a moment, the locks outlived the exit, and the next program started on the files found them "in use" | asan run of the system tests on CI (GitHub's ubuntu-24.04 runner); platform and system tests added with the fix |
+| [013](#013-a-test-read-a-window-of-one-byte-enums-as-an-array-of-int) | 2 | A unit test of the E2E state machine compared its window, an array of enums, as an array of int; right on x86-64, where an enum is an int, wrong on the Cortex-M3, where it is one byte, and the check read past the array | the unit test itself, the first time it ran on the Cortex-M3 in QEMU (phase 7) |
 
 ---
 
@@ -1100,3 +1104,51 @@ The patch takes the releases out again: the unlocks before the three `_exit()` c
 `flock(LOCK_UN)` of the two closes, and the payload's close. The verification runs the two
 Unity tests, `wdg_selftest retained`, `flash_selftest end-while-writing guard` and the eight
 system tests against it. The bug is in commits `934df0f` to `facab85`.
+
+---
+
+## 013 A test read a window of one-byte enums as an array of int
+
+**Found** 2026-11-28, Phase 7, the first time lib/'s unit tests ran on the Cortex-M3 (QEMU's
+mps2-an385, arm-none-eabi-gcc 13.2.1 with newlib-nano), by `tests/unit/test_e2e_sm.c`. Three of
+its 20 tests failed there, the three that check a cleared window, and passed on the host as
+they always had:
+
+```
+tests/unit/test_e2e_sm.c:163:test_check_init_empties_the_window_and_enters_nodata:FAIL: Element 0 Expected 4 Was 67372036
+tests/unit/test_e2e_sm.c:163:test_nodata_leaves_for_init_on_any_message_without_error:FAIL: Element 0 Expected 4 Was 67372036
+tests/unit/test_e2e_sm.c:163:test_an_error_in_invalid_clears_the_window:FAIL: Element 0 Expected 4 Was 67372036
+```
+
+67,372,036 is 0x04040404: four window entries of E2E_P_NOTAVAILABLE (4) read as one int.
+
+**Cause.** The bug was in the test, not in lib/e2e. `expect_window_cleared()` checked the
+window with `TEST_ASSERT_EACH_EQUAL_INT(E2E_P_NOTAVAILABLE, s_sm.window, E2E_SM_WINDOW_MAX)`.
+The window is an array of `e2e_p_check_status_t` (lib/e2e/e2e_sm.h), and Unity's assertion
+takes the array through a `void` pointer and reads `int`s from it, so the compiler cannot see
+that the element types differ. The size of an enum is the ABI's choice. On x86-64 it is an int,
+and the test was right by accident. The Arm EABI that arm-none-eabi-gcc follows uses the
+smallest type that holds the values (readelf -A shows `Tag_ABI_enum_size: small` for lib/e2e's
+objects), here one byte: the assertion compared four entries at a time with 4 and read 48 bytes
+past the 16-byte window. A window whose entries had all been 0 would have passed while reading
+past the array.
+
+The target keeps the small enums. newlib for arm-none-eabi is built with them, and a program
+with an object compiled with `-fno-short-enums` makes the linker warn that the object "uses
+32-bit enums yet the output is to use variable-size enums".
+
+**Fix.** The window is compared entry by entry, each entry converted to int, with its index in
+the message. That is right whatever the size of the enum. It is the only Unity array assertion
+over an enum in tests/unit and tests/platform; the others are over bytes and int64_t.
+
+**Regression test.** The test that found it, run on the target: `scripts/test-target.sh` runs
+every unit test in QEMU, in `scripts/check.sh` and in CI's target job. The host cannot show the
+bug: with `reintroduce.patch` the host's test_e2e_sm passes all 20 tests (gcc 13 on x86-64).
+The entry therefore has the marker `target`, and `scripts/buglog-verify.sh --target` verifies
+it on the cm3 preset in QEMU, where the test fails with the patch (3 of 20) and passes without
+it.
+
+**Evidence.** [failing output](buglog/013-small-enums-read-as-int/failing-output.txt) (the
+verification's run with the patch),
+[patch that re-creates the bug](buglog/013-small-enums-read-as-int/reintroduce.patch). The bug
+is in commits `8dae382` to `38f10c2`.
