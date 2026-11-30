@@ -1,4 +1,5 @@
-# Unity unit tests for the portable modules under lib/. One executable per module.
+# Unity unit tests for the portable modules under lib/ and platform/common. One executable per
+# module.
 #
 # Each test file carries its own main() with an explicit RUN_TEST list. The test functions are
 # static, so a test that is written but not listed fails the build (-Wunused-function).
@@ -108,3 +109,10 @@ target_compile_definitions(test_isotp_pair PRIVATE ISOTP_PAIR_PART=1)
 fcn_add_unit_test(test_uds SOURCES test_uds.c uds_test_support.c LIBS fcn_uds fcn_dtc)
 fcn_add_unit_test(test_uds_download SOURCES test_uds_download.c uds_test_support.c
                   LIBS fcn_uds fcn_boot fcn_bootimg fcn_flash fcn_image fcn_sha256)
+# What the platforms share (platform/common): the retained cell as data, every verdict and every
+# rule of the hand-off; the bootloader's configuration, hand-off and log lines; the sensor model
+# against readings taken from the host's model before it moved there.
+fcn_add_unit_test(test_retained_cell SOURCES test_retained_cell.c LIBS fcn_platform_common)
+fcn_add_unit_test(test_boot_common SOURCES test_boot_common.c
+                  LIBS fcn_platform_common fcn_bootimg fcn_flash fcn_sha256)
+fcn_add_unit_test(test_sensor_model SOURCES test_sensor_model.c LIBS fcn_platform_common)

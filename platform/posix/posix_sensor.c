@@ -12,19 +12,9 @@
  * The sensor task reads the current every 10 ms, so one current reading stands for 10 ms of
  * the load profile.
  *
- * THE MODEL.
- *   current        the load profile PROFILE, one step per current reading, repeating every
- *                  2000 readings (20 s at 10 ms per reading), plus noise of up to +-150 mA;
- *   cell n         its open-circuit voltage minus the current times its internal resistance,
- *                  rounded to the nearest mV, plus noise of up to +-2 mV. The current is the
- *                  profile's value (the true current, not the noisy reading) at the latest
- *                  current reading, or at step 0 before the first one;
- *   temperature n  a fixed value per sensor plus noise of up to +-0.2 degC.
- * The noise is triangular, the sum of two uniform draws, which makes the middle values more
- * likely than the extremes, as with real converter noise. Reading n of channel c is SplitMix64's
- * output number n + 1 (Steele, Lea and Flood, 2014) for a key made from the seed and c, which
- * takes the place of SplitMix64's seed: the key plus n + 1 times its constant step, through its
- * mixing function. Nothing else enters the draw.
+ * THE MODEL, what a reading is when no fault applies, is platform/common/sensor_model.h's: pure
+ * functions of the seed, the channel and the reading's number. This file counts the readings,
+ * applies the faults and the hang, and serves the commands.
  *
  * FAULTS. Each channel is in one of three modes, set through simulation control: following the
  * model, held at a value (reported exactly, valid, without noise, whatever the value), or open
@@ -68,12 +58,14 @@
 #include "plat_sensor.h"
 #include "posix_sim.h"
 #include "posix_trace.h"
+#include "sensor_model.h"
 
-/* Channels, in the order of the status reply: the current, the cells, the temperatures. */
-#define CH_CURRENT 0U
-#define CH_CELL(n) (1U + (n))
-#define CH_TEMP(n) (1U + BMS_CELLS + (n))
-#define CH_COUNT   (1U + BMS_CELLS + BMS_TEMPS)
+/* Channels, in the order of the status reply: the current, the cells, the temperatures. They
+ * are the model's (sensor_model.h), whose noise takes the channel's number as part of its key. */
+#define CH_CURRENT SENSOR_MODEL_CH_CURRENT
+#define CH_CELL(n) (SENSOR_MODEL_CH_FIRST_CELL + (n))
+#define CH_TEMP(n) (SENSOR_MODEL_CH_FIRST_TEMP + (n))
+#define CH_COUNT   SENSOR_MODEL_CHANNELS
 
 /* The three groups the read functions take, for the read counters. */
 #define GROUP_CURRENT 0U
@@ -94,43 +86,9 @@
 /* How long a read sleeps between two looks at the hang without a wait function, or in spin. */
 #define HANG_NAP_NS 1000000L
 
-/* Noise amplitudes: a reading lies within +-this of the model's value. */
-#define CURRENT_NOISE_MA 150U
-#define CELL_NOISE_MV    2U
-#define TEMP_NOISE_DC    2U
-
 /* The longest word of a command the parser keeps, and the most words a command has. */
 #define WORD_CHARS 24U
 #define MAX_WORDS  2U
-
-typedef struct {
-    uint32_t steps;     /* current readings the segment lasts */
-    int32_t current_ma; /* positive: discharging */
-} segment_t;
-
-/* The load profile: 2000 steps, 20 s at the sensor task's 10 ms. */
-static const segment_t PROFILE[] = {
-    {300U, 2000},   /* 3 s at rest: the module's own electronics */
-    {800U, 45000},  /* 8 s of steady discharge */
-    {150U, 160000}, /* 1.5 s of peak discharge */
-    {450U, 45000},  /* 4.5 s of steady discharge */
-    {300U, -80000}, /* 3 s of charging (regenerative braking) */
-};
-#define PROFILE_STEPS 2000U
-
-#define PROFILE_SEGMENTS (sizeof(PROFILE) / sizeof(PROFILE[0]))
-
-/* Open-circuit voltage and internal resistance of each cell, and each sensor's temperature:
- * a little different per channel, as in a real module, so that a value on the wrong channel
- * shows. */
-static const int32_t CELL_OCV_MV[] = {3702, 3698, 3705, 3695, 3700, 3703, 3697, 3701};
-static const int32_t CELL_RESISTANCE_UOHM[] = {1800, 1900, 1750, 2100, 1850, 1950, 1800, 2000};
-static const int32_t TEMP_DC[] = {251, 248, 256, 245};
-
-_Static_assert((sizeof(CELL_OCV_MV) / sizeof(CELL_OCV_MV[0])) == BMS_CELLS, "one OCV per cell");
-_Static_assert((sizeof(CELL_RESISTANCE_UOHM) / sizeof(CELL_RESISTANCE_UOHM[0])) == BMS_CELLS,
-               "one resistance per cell");
-_Static_assert((sizeof(TEMP_DC) / sizeof(TEMP_DC[0])) == BMS_TEMPS, "one value per sensor");
 
 static const char *const CHANNEL_NAMES[] = {"current", "cell1", "cell2", "cell3", "cell4",
                                             "cell5",   "cell6", "cell7", "cell8", "temp1",
@@ -158,58 +116,12 @@ _Static_assert((sizeof(HANG_NAMES) / sizeof(HANG_NAMES[0])) == (HANG_SPIN + 1U),
 
 /* --------------------------------------------------------------------------------- the model */
 
-/* SplitMix64's mixing function: a bijection of 64-bit values that spreads every input bit over
- * the whole output. */
-static uint64_t mix64(uint64_t z)
-{
-    z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31U);
-}
-
-/* The noise of reading n of channel `channel`: triangular in -amplitude..+amplitude. */
-static int32_t noise(uint32_t channel, uint64_t n, uint32_t amplitude)
-{
-    /* The key differs for every pair of seed and channel, since mix64 is a bijection. */
-    const uint64_t key = mix64(((uint64_t)s_seed << 32U) | (uint64_t)channel);
-    const uint64_t z = mix64(key + ((n + 1U) * 0x9E3779B97F4A7C15ULL));
-    const uint64_t span = (uint64_t)amplitude + 1U;
-    const uint64_t first = (z & 0xFFFFFFFFULL) % span;
-    const uint64_t second = (z >> 32U) % span;
-
-    return (int32_t)(first + second) - (int32_t)amplitude;
-}
-
-/* The profile's current at `step`. */
-static int32_t profile_current_ma(uint64_t step)
-{
-    uint64_t left = step % PROFILE_STEPS;
-    size_t segment = 0U;
-
-    while ((segment < (PROFILE_SEGMENTS - 1U)) && (left >= PROFILE[segment].steps)) {
-        left -= PROFILE[segment].steps;
-        segment++;
-    }
-
-    return PROFILE[segment].current_ma;
-}
-
 /* The true current the cells see: the profile at the latest current reading. */
 static int32_t true_current_ma(void)
 {
     const uint64_t taken = atomic_load(&s_reads[GROUP_CURRENT]);
 
-    return profile_current_ma((taken > 0U) ? (taken - 1U) : 0U);
-}
-
-/* numerator / denominator rounded to the nearest integer, a half away from zero; denominator
- * > 0. */
-static int64_t divide_rounded(int64_t numerator, int64_t denominator)
-{
-    const int64_t half = denominator / 2;
-
-    return (numerator >= 0) ? ((numerator + half) / denominator)
-                            : -((half - numerator) / denominator);
+    return sensor_model_true_current_ma(taken);
 }
 
 /* -------------------------------------------------------------------------------- the faults */
@@ -306,7 +218,7 @@ bool plat_sensor_read_current(int32_t *current_ma, bool *invalid)
     posix_trace_sensor(n);
 
     if (answered) {
-        const int32_t model = profile_current_ma(n) + noise(CH_CURRENT, n, CURRENT_NOISE_MA);
+        const int32_t model = sensor_model_current_ma(s_seed, n);
 
         *current_ma = reported(CH_CURRENT, model, invalid);
     }
@@ -320,14 +232,11 @@ bool plat_sensor_read_cells(uint16_t cell_mv[BMS_CELLS], uint8_t *invalid_mask)
     const bool answered = take_reading(GROUP_CELLS, &n);
 
     if (answered) {
-        const int64_t current_ma = true_current_ma();
+        const int32_t current_ma = true_current_ma();
         uint8_t mask = 0U;
 
         for (uint32_t i = 0U; i < BMS_CELLS; i++) {
-            /* mA x micro-ohm = 1e-9 V = 1e-6 mV */
-            const int64_t drop_mv = divide_rounded(current_ma * CELL_RESISTANCE_UOHM[i], 1000000);
-            const int32_t model =
-                (int32_t)(CELL_OCV_MV[i] - drop_mv) + noise(CH_CELL(i), n, CELL_NOISE_MV);
+            const int32_t model = sensor_model_cell_mv(s_seed, i, n, current_ma);
             bool invalid;
 
             /* A model value lies between 3.3 and 3.9 V, and a held one was checked to fit a
@@ -354,7 +263,7 @@ bool plat_sensor_read_temps(int16_t temp_dc[BMS_TEMPS], uint8_t *invalid_mask)
         uint8_t mask = 0U;
 
         for (uint32_t i = 0U; i < BMS_TEMPS; i++) {
-            const int32_t model = TEMP_DC[i] + noise(CH_TEMP(i), n, TEMP_NOISE_DC);
+            const int32_t model = sensor_model_temp_dc(s_seed, i, n);
             bool invalid;
 
             /* A model value lies near 25 degC, a held one was checked to fit an int16_t. */

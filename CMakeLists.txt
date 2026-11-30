@@ -2,6 +2,8 @@
 #
 # Targets are grouped by how portable they are:
 #   lib/             pure C11, no OS, no malloc: unit-tested on the host, reused on the MCU
+#   platform/common/ pure C11 too: what the platform layers share (the retained cell, the
+#                    bootloader's common part, the sensor model, the flash table, the build id)
 #   platform/posix/  the host simulation layer under the FreeRTOS POSIX port
 #   app/             the FreeRTOS application (tasks and their IPC)
 #   tests/           Unity unit tests and platform self-tests, run by CTest
@@ -58,6 +60,26 @@ endif()
 
 # ---------------------------------------------------------------- portable modules
 add_subdirectory(lib)
+add_subdirectory(platform/common)
+
+# The build id of the source tree (platform/common/build_id.h: the commit and, for a tree with
+# uncommitted changes, a hash of those changes), for the programs that report it: on the host
+# the node, the bootloader, the flash tool and plat_selftest. It is written into a C file on
+# every build, not when CMake configures, so that a binary built after a commit or an edit
+# carries it (cmake/FcnBuildId.cmake); the file is only rewritten when the id changed, so an
+# unchanged tree does not relink. The generated file lives in the build tree, outside the
+# analysed sources. Both platforms build it, so that it compiles for the target as well.
+set(_fcn_build_id_c "${CMAKE_CURRENT_BINARY_DIR}/fcn_build_id.c")
+add_custom_target(fcn_build_id_source
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DOUTPUT=${_fcn_build_id_c}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/FcnBuildId.cmake"
+    BYPRODUCTS "${_fcn_build_id_c}"
+    COMMENT "Build id of the source tree"
+    VERBATIM)
+add_library(fcn_build_id STATIC "${_fcn_build_id_c}")
+add_dependencies(fcn_build_id fcn_build_id_source)
+target_include_directories(fcn_build_id PUBLIC "${CMAKE_SOURCE_DIR}/platform/common")
+fcn_target_defaults(fcn_build_id NO_COVERAGE)
 
 # ---------------------------------------------------------------- FreeRTOS kernel
 # The kernel's own CMake consumes a target named freertos_config that carries FreeRTOSConfig.h:
@@ -90,9 +112,10 @@ add_subdirectory(app)
 if(FCN_PLATFORM STREQUAL "posix")
     add_subdirectory(platform/posix)
 else()
-    # No platform layer for the target yet, so nothing links the kernel or the application. Both
-    # are built anyway, so that every one of their objects compiles for the target: the
-    # application with the project's warnings as errors, the kernel with its own flags.
+    # No platform layer for the target yet (but platform/common, above), so nothing links the
+    # kernel or the application. Both are built anyway, so that every one of their objects
+    # compiles for the target: the application with the project's warnings as errors, the kernel
+    # with its own flags.
     add_custom_target(fcn_cm3_compile_check ALL)
     add_dependencies(fcn_cm3_compile_check freertos_kernel fcn_app)
 endif()

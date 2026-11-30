@@ -43,7 +43,7 @@ Python ([bench/README.md](../bench/README.md) has the commands). They share one 
 and repeated in the same way.
 
 **The binaries it measured.** Each host program carries the build id of the tree it was built
-from ([platform/posix/build_id.h](../platform/posix/build_id.h), written by
+from ([platform/common/build_id.h](../platform/common/build_id.h), written by
 [cmake/FcnBuildId.cmake](../cmake/FcnBuildId.cmake) at every build). The id is the commit; a
 tree with uncommitted changes to tracked files (other than results/), the submodules' included,
 adds `-dirty-` and the first 12 hex digits of the git hash of those changes. The node reports

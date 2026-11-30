@@ -23,7 +23,7 @@ the same rule. raw_samples() keeps the samples themselves in the JSON up to RAW_
 (5000) values and a histogram of HISTOGRAM_BINS (200) equal bins above that.
 
 THE BUILD ID. Every host program carries the build id of the tree it was built from
-(platform/posix/build_id.h, cmake/FcnBuildId.cmake): the commit, and "-dirty-" with a hash of
+(platform/common/build_id.h, cmake/FcnBuildId.cmake): the commit, and "-dirty-" with a hash of
 the uncommitted changes for a tree that has them, in the submodules as well (a submodule moved
 to another commit, or a tracked file changed in one). tree_build_id() computes the id a binary
 built from the tree of a provenance carries, by the same rule; binary_build_id() asks a program

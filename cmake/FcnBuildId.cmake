@@ -15,7 +15,7 @@
 # tools/fcn_tools/results.py computes the same id for the tree a result records
 # (tree_build_id(); tests/python/test_results.py runs this script against it), and every bench
 # (bench/) refuses to write a result measured with a binary that carries another one. The host
-# programs report the id (platform/posix/build_id.h): the node in its statistics, --version and
+# programs report the id (platform/common/build_id.h): the node in its statistics, --version and
 # log, fcn_boot in --version and its log, fcn_flash in --version, plat_selftest in its reports.
 # The submodules count (third_party/: the FreeRTOS kernel, whose POSIX port the node runs on,
 # and Unity): one checked out at another commit than the tree records, or with a tracked file

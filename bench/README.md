@@ -52,7 +52,7 @@ it is told which binaries to use: `--no-build` (the release build as it is), or 
 variables `FCN_NODE`, `FCN_BOOT` and `FCN_FLASH_TOOL` (fcn_tools/paths.py). Whatever it runs, it
 writes a result only if every binary carries the build id of the tree the result names: the
 commit, and for a tree with uncommitted changes a hash of those changes
-(platform/posix/build_id.h; the node reports it in `--version`, in its log and in its statistics
+(platform/common/build_id.h; the node reports it in `--version`, in its log and in its statistics
 as `"build_id"`, fcn_boot in `--version` and its log, fcn_flash in `--version`). The submodules
 count (third_party/): a kernel checked out at another commit than the tree records, or with a
 tracked file edited, is a change; an untracked file is none, in the tree or in a submodule.

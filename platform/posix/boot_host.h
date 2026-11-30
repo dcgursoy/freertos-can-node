@@ -2,10 +2,13 @@
 /**
  * @file
  * What the host's bootloader (fcn_boot, boot_main.c) and flash tool (fcn_flash, flash_tool.c)
- * share: lib/boot's configuration from the platform's flash layout, the hand-off from a
- * selection, the text of an image version, and a log that writes lib/log's lines straight to a
- * file. Neither program links the FreeRTOS kernel: this file and what it uses (posix_flash.c,
- * posix_retained.c, lib/) need none.
+ * share: lib/boot's configuration from this platform's flash layout, the hand-off from a
+ * selection, the text of an image version and of a slot, and a log that writes lib/log's lines
+ * straight to a file. All but the log are platform/common/boot_common.h's, which every
+ * bootloader shares, under the names the host's programs and test payloads use; the log is the
+ * host's own. Neither
+ * program links the FreeRTOS kernel: this file and what it uses (posix_flash.c,
+ * posix_retained.c, platform/common, lib/) need none.
  *
  * Main thread of a program without a kernel; nothing here is thread-safe.
  */
@@ -17,6 +20,7 @@
 #include <stdint.h>
 
 #include "boot/boot.h"
+#include "boot_common.h"
 #include "bootimg/bootimg.h"
 #include "log/log.h"
 #include "plat_flash.h"
@@ -31,25 +35,25 @@
 #define FCN_BOOT_EXIT_JUMP             42 /**< the image could not be started (memfd, exec) */
 
 /** Room for the text of an image version: "255.255.65535" and the terminating zero. */
-#define BOOT_HOST_VERSION_TEXT 14U
+#define BOOT_HOST_VERSION_TEXT BOOT_COMMON_VERSION_TEXT
 
 /**
- * lib/boot's configuration for this platform: the device plat_flash_device() (NULL if the run
- * has no flash, which boot_init() refuses), the metadata area and the two slots of
- * plat_flash_layout(), and `validator` (NULL: none, for a caller that only describes or
- * confirms). Fills `out` completely.
+ * lib/boot's configuration for this platform: boot_common_config() with the device
+ * plat_flash_device() (NULL if the run has no flash, which boot_init() refuses), the metadata
+ * area and the two slots of plat_flash_layout(), and `validator` (NULL: none, for a caller that
+ * only describes or confirms). Fills `out` completely.
  */
 void boot_host_config(boot_config_t *out, const boot_validator_t *validator);
 
-/** The hand-off (plat_retained.h, THE HAND-OFF) that tells the image what `sel`, the result of
- *  a boot_select() that returned BOOT_OK, decided. */
+/** boot_common_handoff(): the hand-off (plat_retained.h, THE HAND-OFF) that tells the image what
+ *  `sel`, the result of a boot_select() that returned BOOT_OK, decided. */
 void boot_host_handoff(const boot_selection_t *sel, plat_boot_handoff_t *out);
 
-/** "major.minor.patch" of an image version (lib/image's encoding) into `text` (at least
- *  BOOT_HOST_VERSION_TEXT bytes); returns `text`. */
+/** boot_common_version_text(): "major.minor.patch" of an image version (lib/image's encoding)
+ *  into `text` (at least BOOT_HOST_VERSION_TEXT bytes); returns `text`. */
 const char *boot_host_version_text(uint32_t version, char *text);
 
-/** The name of a slot index: "A", "B", or "none". */
+/** boot_common_slot_name(): the name of a slot index, "A", "B", or "none". */
 const char *boot_host_slot_name(uint8_t slot);
 
 /**

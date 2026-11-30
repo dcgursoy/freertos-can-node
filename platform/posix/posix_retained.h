@@ -5,6 +5,11 @@
  * that outlives the process, as RAM outlives a reset. What the cell holds and when it counts
  * as a power-on is described in plat_retained.h; this header is the host side of it.
  *
+ * What a start does with the cell it finds is platform/common/retained_cell.h's, which this
+ * module calls on the mapping. The pure functions here (posix_handoff_encode(),
+ * posix_handoff_decode(), the reason functions and posix_retained_crc()) are that module's,
+ * under the names the host layer has always used.
+ *
  * The module knows nothing about FreeRTOS, so that its tests run without a kernel
  * (tests/platform/test_posix_retained.c). posix_retained_open() runs on the main thread before
  * anything else of the node; posix_retained_note_reset() is called by plat_reset() from
@@ -21,24 +26,11 @@
 
 #include "plat_retained.h"
 #include "platform.h"
+#include "retained_cell.h"
 
-/** What posix_retained_open() found, for the log and the statistics. */
-typedef struct {
-    bool open;                 /**< a cell is mapped */
-    plat_reset_reason_t cause; /**< plat_reset_cause() */
-    uint32_t resets;           /**< resets since power-on, as the cell held them at start */
-    /** Why the start is what it is: "no cell" (no file was given), "missing" (the file did
-     *  not exist), "size", "magic", "version", "crc" (a cell that is not valid), "reason" (a
-     *  valid cell whose reason is not one plat_reset() records), "no reset" (a valid cell that
-     *  recorded no reset), "reset" (a valid cell with the reason of a reset). */
-    const char *verdict;
-    /** The bootloader's hand-off (plat_retained.h, THE HAND-OFF): "none" (no cell, a cell that
-     *  was not valid, or reserved[0] is not PLAT_HANDOFF_MAGIC), "invalid" (the magic, but a
-     *  word that breaks the rules: no hand-off) or "taken" (`handoff` holds it). */
-    const char *handoff_verdict;
-    bool have_handoff;           /**< handoff_verdict is "taken" */
-    plat_boot_handoff_t handoff; /**< valid if have_handoff */
-} posix_retained_info_t;
+/** What posix_retained_open() found, for the log and the statistics (retained_cell.h says what
+ *  each member holds; `open`: a cell is mapped). */
+typedef retained_info_t posix_retained_info_t;
 
 /**
  * Open the cell in the file `path`, or with `path` NULL run without one (every start is a

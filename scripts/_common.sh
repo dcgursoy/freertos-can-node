@@ -33,6 +33,12 @@ fcn_python() {
 # (scripts/static-analysis.sh checks both), so that between the two every file is analysed.
 FCN_CM3_ONLY_DIRS=(tests/cm3 config/cm3 platform/cm3)
 
+# Directories whose C code both builds compile and that the cm3 build has to hold as well: the
+# platform code both platforms share (pure C11, no host header). scripts/static-analysis.sh
+# checks the cm3 build's compile database for every C file of them too, and that their files
+# include no header but the C library's and the project's own.
+FCN_BOTH_PLATFORM_DIRS=(platform/common)
+
 # The cm3 build and its tests in QEMU need a cross toolchain, newlib for it and QEMU, which a
 # host-only machine may not have. fcn_target_tools_or_skip <what> [<tool>...] returns if every
 # one is there (by default all of them; a caller that runs no program on the target names the

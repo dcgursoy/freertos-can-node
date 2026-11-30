@@ -7,15 +7,16 @@
 #
 #   1. clang-format   all project sources match .clang-format
 #   2. cppcheck       warning, style, performance and portability checks on all project code
-#   3. cppcheck MISRA the MISRA C:2012 addon on lib/ and app/, the code that would ship on a
-#                     microcontroller; deviations are listed in config/misra-suppressions.txt
-#                     and explained in docs/misra-deviations.md
+#   3. cppcheck MISRA the MISRA C:2012 addon on lib/, app/ and platform/common/, the code that
+#                     would ship on a microcontroller; deviations are listed in
+#                     config/misra-suppressions.txt and explained in docs/misra-deviations.md
 #   4. clang-tidy     the checks in .clang-tidy and clang's own compiler warnings, as errors
 #   5. self-test      a file of planted defects goes through the commands of steps 1 to 4;
 #                     each analyser has to report the defect planted for it and to fail
 #
 # Between steps 1 and 2 the script also checks that every C file under the code directories
-# belongs to a build target: a file that is not compiled is not analysed either.
+# belongs to a build target: a file that is not compiled is not analysed either; and that the
+# code both platforms share (FCN_BOTH_PLATFORM_DIRS: platform/common) includes no host header.
 #
 # --target cm3 runs steps 2 to 5 on the compile database of the cm3 preset, as the code is
 # built for the target: cppcheck with the type sizes of a 32-bit ARM (arm32-wchar_t4, the sizes
@@ -26,8 +27,9 @@
 #   - newlib-nano's formats: no conversion that the target's C library lacks, in any file the
 #     cm3 build compiles, as written and with each unit's macros expanded by gcc -E
 #     (scripts/format_check_nano.py), with a planted file in the self-test;
-#   - the C files of the directories only the cm3 build compiles (FCN_CM3_ONLY_DIRS) are in its
-#     database. The host run checks every other file against the host's database.
+#   - the C files of the directories only the cm3 build compiles (FCN_CM3_ONLY_DIRS), and of
+#     those both builds share (FCN_BOTH_PLATFORM_DIRS), are in its database. The host run checks
+#     every file but the cm3 build's own against the host's database.
 # Without the cross toolchain, newlib for it, cppcheck or clang-tidy, --target cm3 says so and
 # exits 0; with FCN_REQUIRE_TARGET=1 (CI's target job) it fails instead.
 #
@@ -160,10 +162,11 @@ cross=()
 [[ "$platform" == "cm3" ]] && cross=(--cross)
 db_tidy="$out/db-tidy"   # all project code, as compiled (for clang-tidy)
 db_all="$out/db-all"     # all project code, third-party headers visible to cppcheck
-db_misra="$out/db-misra" # lib/ and app/ only
+db_misra="$out/db-misra" # lib/, app/ and platform/common/ only
 python3 "$filter" "${cross[@]}" "$full_db" "$db_tidy" "$FCN_ROOT" "${FCN_CODE_DIRS[@]}"
 python3 "$filter" --plain-includes "$full_db" "$db_all" "$FCN_ROOT" "${FCN_CODE_DIRS[@]}"
-python3 "$filter" --plain-includes "$full_db" "$db_misra" "$FCN_ROOT" lib app
+python3 "$filter" --plain-includes "$full_db" "$db_misra" "$FCN_ROOT" lib app \
+    "${FCN_BOTH_PLATFORM_DIRS[@]}"
 
 # A C file that no build target lists is not compiled and so reaches neither the compiler's
 # warnings nor any analyser below. "All project code" has to mean every file in the tree. The
@@ -171,15 +174,19 @@ python3 "$filter" --plain-includes "$full_db" "$db_misra" "$FCN_ROOT" lib app
 # the host run checks every other file against the host's database, the cm3 run those against
 # the cm3 build's, and the two runs together cover every C file.
 cm3_only_prefixes="$(for d in "${FCN_CM3_ONLY_DIRS[@]}"; do echo "$FCN_ROOT/$d/"; done)"
+cm3_prefixes="$(for d in "${FCN_CM3_ONLY_DIRS[@]}" "${FCN_BOTH_PLATFORM_DIRS[@]}"; do
+    echo "$FCN_ROOT/$d/"
+done)"
 expected_units() { # the project's C files that this platform's database has to hold
     if [[ "$platform" == "cm3" ]]; then
-        fcn_project_sources | grep '\.c$' | grep -F "$cm3_only_prefixes" || true
+        fcn_project_sources | grep '\.c$' | grep -F "$cm3_prefixes" || true
     else
         fcn_project_sources | grep '\.c$' | grep -v -F "$cm3_only_prefixes" || true
     fi
 }
 if [[ "$platform" == "cm3" ]]; then
-    echo "==> every C file that only the cm3 build compiles is part of it (${FCN_CM3_ONLY_DIRS[*]})"
+    echo "==> every C file that the cm3 build has to compile is part of it" \
+        "(${FCN_CM3_ONLY_DIRS[*]} ${FCN_BOTH_PLATFORM_DIRS[*]})"
 else
     echo "==> every C file is part of the build (but ${FCN_CM3_ONLY_DIRS[*]}: --target cm3)"
 fi
@@ -194,6 +201,32 @@ else
     status=1
 fi
 
+# The code both platforms build includes the C library's headers that it needs for memory,
+# integers and formatting, and the project's own ("..."); nothing of an operating system, and it
+# calls nothing that reads a clock, does file I/O or allocates. On a target <unistd.h> or
+# <sys/...> would compile against newlib's stubs and fail only at run time, so the compiler
+# cannot be relied on to catch it.
+allowed_headers='float|inttypes|iso646|limits|stdalign|stdarg|stdbool|stddef|stdint|stdio|stdnoreturn|string'
+host_calls='\b(fopen|fclose|fread|fwrite|fprintf|printf|puts|fputs|getenv|malloc|calloc|realloc|free|clock_gettime|clock|time|exit|abort)[[:space:]]*[(]'
+host_uses_of() { # host_uses_of <file or directory>...: each such include or call, file:line:text
+    {
+        grep -H -n -r -E '^[[:space:]]*#[[:space:]]*include[[:space:]]*<' --include='*.c' \
+            --include='*.h' "$@" | grep -v -E "<($allowed_headers)[.]h>"
+        grep -H -n -r -E "$host_calls" --include='*.c' --include='*.h' "$@"
+    } || true
+}
+echo "==> the shared platform code uses no host header or call (${FCN_BOTH_PLATFORM_DIRS[*]})"
+shared_dirs=()
+for d in "${FCN_BOTH_PLATFORM_DIRS[@]}"; do shared_dirs+=("$FCN_ROOT/$d"); done
+mapfile -t host_uses < <(host_uses_of "${shared_dirs[@]}")
+if [[ ${#host_uses[@]} -eq 0 ]]; then
+    echo "    $(find "${shared_dirs[@]}" -name '*.[ch]' | wc -l) files: the C library's" \
+        "memory, integer and format functions and the project's own headers only"
+else
+    printf '    not for both platforms: %s\n' "${host_uses[@]}"
+    status=1
+fi
+
 # ---------------------------------------------------------------- 2. cppcheck
 echo "==> cppcheck (all project code, --platform=$cppcheck_platform)"
 if run_cppcheck "$db_all" "$out/cppcheck-build-all" "$out/cppcheck.log"; then
@@ -204,7 +237,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 3. cppcheck MISRA
-echo "==> cppcheck MISRA C:2012 addon (lib/ and app/)"
+echo "==> cppcheck MISRA C:2012 addon (lib/, app/ and ${FCN_BOTH_PLATFORM_DIRS[*]}/)"
 if run_cppcheck_misra "$db_misra" "$out/cppcheck-build-misra" "$out/cppcheck-misra.log"; then
     echo "    no findings outside the documented deviations"
 else
@@ -326,6 +359,19 @@ else
             "the planted file marks '${wanted% }' (see $out/selftest-format-nano.log)"
         status=1
     fi
+fi
+
+# The check of the shared platform code has to name each host header and call planted for it,
+# and only those (the lines marked "reported").
+planted_host="$FCN_ROOT/scripts/selftest/planted_host_use.c"
+wanted_host="$(grep -n '/\* reported \*/' "$planted_host" | cut -d: -f1 | sort -n | tr '\n' ' ')"
+got_host="$(host_uses_of "$planted_host" | cut -d: -f2 | sort -n | uniq | tr '\n' ' ')"
+if [[ -n "$wanted_host" && "$got_host" == "$wanted_host" ]]; then
+    echo "    the shared-code check reports the planted lines ${wanted_host% }"
+else
+    echo "    SELF-TEST FAILED: the shared-code check reported lines '${got_host% }', the" \
+        "planted file marks '${wanted_host% }'"
+    status=1
 fi
 
 label="static analysis"

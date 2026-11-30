@@ -60,7 +60,7 @@ step "unit tests and platform self-tests under ASan + UBSan"
 step "unit tests that start threads, under ThreadSanitizer"
 "$here/test-tsan.sh"
 
-step "coverage of lib/"
+step "coverage of lib/ and platform/common/"
 "$here/coverage.sh"
 
 step "target: unit tests in QEMU"

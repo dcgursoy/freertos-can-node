@@ -325,7 +325,7 @@ node, rather than the tester, stood still.
   `attempts_used`, `records_valid`), `confirms`, `confirm_status` and `confirm_ns`, how long the
   confirm took with its waits for the flash;
 - `build_id` (phase 6): the build id of the tree the node was built from
-  ([platform/posix/build_id.h](../platform/posix/build_id.h)): the commit, and `-dirty-` with a
+  ([platform/common/build_id.h](../platform/common/build_id.h)): the commit, and `-dirty-` with a
   hash of the uncommitted changes for a tree that had them, as `--version` and a line of the log
   at the start say it too. A bench (bench/README.md) refuses to write a result whose node, read
   here or from `--version`, was not built from the tree its provenance names. It is host-only:

@@ -1,7 +1,7 @@
 # MISRA C:2012: what is checked, and the deviations
 
-**What this is.** The portable code in `lib/` and `app/`, the part that would ship on a
-microcontroller, is checked on every run of `scripts/static-analysis.sh` (and so in CI) with
+**What this is.** The portable code in `lib/`, `app/` and `platform/common/`, the part that
+would ship on a microcontroller, is checked on every run of `scripts/static-analysis.sh` (and so in CI) with
 the MISRA C:2012 addon of cppcheck 2.13. A finding outside the deviations below fails the
 check.
 
@@ -23,7 +23,7 @@ The host simulation code in `platform/posix` and the tests are not in the MISRA 
 are Linux programs built on signals, pthreads and stdio. They are still subject to cppcheck's
 regular checks and to clang-tidy.
 
-**Both builds.** `lib/` and `app/` are checked twice: as the host builds them
+**Both builds.** `lib/`, `app/` and `platform/common/` are checked twice: as the host builds them
 (`scripts/static-analysis.sh`), and as the Cortex-M3 build compiles them
 (`scripts/static-analysis.sh --target cm3`: the cm3 build's compile commands, with
 `config/cm3/FreeRTOSConfig.h` and the kernel's ARM_CM3 port, and cppcheck's

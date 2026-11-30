@@ -284,97 +284,6 @@ static int fail(int status, const char *message)
     return status;
 }
 
-/* ---------------------------------------------------------------------------- the metadata */
-
-/* The recorded version of a slot, or "-" for a state that names no image (EMPTY, WRITING). */
-static const char *recorded_version(const boot_slot_info_t *slot, char *text)
-{
-    const bool image = (slot->state != BOOT_SLOT_EMPTY) && (slot->state != BOOT_SLOT_WRITING);
-
-    return image ? boot_host_version_text(slot->version, text) : "-";
-}
-
-static void log_metadata(boot_t *b)
-{
-    boot_description_t d;
-    char va[BOOT_HOST_VERSION_TEXT];
-    char vb[BOOT_HOST_VERSION_TEXT];
-
-    if (boot_describe(b, &d) != BOOT_OK) {
-        LOG_WRN(TAG, "metadata: cannot be read");
-    } else if (!d.have_record) {
-        LOG_INF(TAG, "metadata: factory state (no valid record in %lu entries used)",
-                (unsigned long)d.entries_used);
-    } else {
-        LOG_INF(TAG,
-                "metadata: record %lu (%s of slot %s) of %lu valid, slot A %s %s, slot B %s %s, "
-                "trial attempts used %u of %u",
-                (unsigned long)d.seq, boot_event_name(d.event), boot_host_slot_name(d.event_slot),
-                (unsigned long)d.records_valid, boot_slot_state_name(d.slot[0].state),
-                recorded_version(&d.slot[0], va), boot_slot_state_name(d.slot[1].state),
-                recorded_version(&d.slot[1], vb), (unsigned int)d.attempts_used,
-                (unsigned int)BOOT_MAX_ATTEMPTS);
-    }
-}
-
-/* Why a slot is not bootable, for the line about "nothing bootable": lib/image's verdict on
- * it, from a validation of its own. */
-static const char *slot_verdict(const flash_dev_t *dev, uint8_t slot)
-{
-    const plat_flash_layout_t *layout = plat_flash_layout();
-    image_header_t header;
-
-    return image_status_name(image_validate(dev, layout->slot[slot].offset, layout->slot[slot].size,
-                                            IMAGE_TARGET_HOST, &header));
-}
-
-static void log_selection(const boot_selection_t *sel)
-{
-    char version[BOOT_HOST_VERSION_TEXT];
-
-    switch (sel->event) {
-    case BOOT_EVENT_ADOPT:
-        LOG_INF(TAG, "select: adopted the image in slot %s as the confirmed one (factory state)",
-                boot_host_slot_name(sel->event_slot));
-        break;
-    case BOOT_EVENT_ROLLBACK:
-        LOG_WRN(TAG,
-                "select: rolled back: the trial in slot %s used its %u attempts without "
-                "confirming itself and is rejected",
-                boot_host_slot_name(sel->event_slot), (unsigned int)BOOT_MAX_ATTEMPTS);
-        break;
-    case BOOT_EVENT_REJECT:
-        LOG_WRN(TAG, "select: rolled back: the trial in slot %s does not validate and is rejected",
-                boot_host_slot_name(sel->event_slot));
-        break;
-    case BOOT_EVENT_FALLBACK:
-        /* The event's slot is the one fallen back to (boot.h): the image that does not validate
-         * is in the other one. */
-        LOG_WRN(TAG,
-                "select: fell back: the confirmed image in slot %s does not validate; the one "
-                "before it, in slot %s, is confirmed again",
-                boot_host_slot_name((sel->event_slot == 0U) ? 1U : 0U),
-                boot_host_slot_name(sel->event_slot));
-        break;
-    default:
-        break;
-    }
-
-    if (sel->write_status != BOOT_OK) {
-        LOG_WRN(TAG, "select: its write failed (%s): the confirmed image is started",
-                boot_status_name(sel->write_status));
-    }
-
-    if (sel->trial) {
-        LOG_INF(TAG, "select: slot %s as a trial, attempt %u of %u, image %s",
-                boot_host_slot_name(sel->slot), (unsigned int)sel->attempt,
-                (unsigned int)BOOT_MAX_ATTEMPTS, boot_host_version_text(sel->version, version));
-    } else {
-        LOG_INF(TAG, "select: slot %s, the confirmed image, image %s",
-                boot_host_slot_name(sel->slot), boot_host_version_text(sel->version, version));
-    }
-}
-
 /* -------------------------------------------------------------------------------- the jump */
 
 static bool write_all(int fd, const uint8_t *data, size_t len)
@@ -577,22 +486,24 @@ static int boot(const boot_options_t *options)
     boot_selection_t sel;
     char message[256];
 
-    (void)bootimg_init(&s_validator, IMAGE_TARGET_HOST, &validator);
+    /* Images for the layout's target: the host's layout gives IMAGE_TARGET_HOST. */
+    (void)bootimg_init(&s_validator, plat_flash_layout()->image_target, &validator);
     boot_host_config(&config, &validator);
 
     if (boot_init(&s_boot, &config) != BOOT_OK) {
         return fail(FCN_BOOT_EXIT_FLASH, "lib/boot refuses the platform's flash layout");
     }
 
-    log_metadata(&s_boot);
+    boot_common_log_metadata(&s_boot);
 
     const boot_status_t status = boot_select(&s_boot, &sel);
 
     if (status == BOOT_E_NOTHING_BOOTABLE) {
-        log_selection(&sel);
+        boot_common_log_selection(&sel);
         (void)snprintf(message, sizeof(message),
                        "nothing bootable: slot A %s, slot B %s, and the metadata allow neither",
-                       slot_verdict(config.dev, 0U), slot_verdict(config.dev, 1U));
+                       boot_common_slot_verdict(config.dev, plat_flash_layout(), 0U),
+                       boot_common_slot_verdict(config.dev, plat_flash_layout(), 1U));
         return fail(FCN_BOOT_EXIT_NOTHING_BOOTABLE, message);
     }
 
@@ -602,7 +513,7 @@ static int boot(const boot_options_t *options)
         return fail(FCN_BOOT_EXIT_FLASH, message);
     }
 
-    log_selection(&sel);
+    boot_common_log_selection(&sel);
     return jump(&sel, options);
 }
 

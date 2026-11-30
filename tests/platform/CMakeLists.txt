@@ -4,7 +4,7 @@
 # repeated, once, by run_selftest.sh; any other failure counts at once.
 
 # plat_selftest reports the build id of the tree it was built from in every JSON report
-# (fcn_build_id, platform/posix/build_id.h), as the node and the bootloader do.
+# (fcn_build_id, platform/common/build_id.h), as the node and the bootloader do.
 add_executable(plat_selftest plat_selftest.c)
 target_include_directories(plat_selftest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(plat_selftest PRIVATE _POSIX_C_SOURCE=200809L)
@@ -110,6 +110,15 @@ fcn_target_defaults(test_posix_flash NO_COVERAGE)
 add_test(NAME platform_posix_flash COMMAND test_posix_flash)
 set_tests_properties(platform_posix_flash PROPERTIES
     LABELS "platform" TIMEOUT 120 ENVIRONMENT "${_fcn_sanitizer_env}")
+
+# What fcn_boot and fcn_flash share (boot_host.h) on the host's layout: its target is the host's,
+# and the host's names are platform/common's functions.
+add_executable(test_boot_host test_boot_host.c)
+target_link_libraries(test_boot_host PRIVATE fcn_boot_host unity)
+fcn_target_defaults(test_boot_host NO_COVERAGE)
+add_test(NAME platform_boot_host COMMAND test_boot_host)
+set_tests_properties(platform_boot_host PROPERTIES
+    LABELS "platform" TIMEOUT 60 ENVIRONMENT "${_fcn_sanitizer_env}")
 
 # ------------------------------------------------- the CAN controller without a scheduler
 # The test plays the driver: it calls plat_can.h itself and polls, against the real hardware

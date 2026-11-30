@@ -5,7 +5,8 @@ find_package(Threads REQUIRED)
 # UDP), the simulation control socket, the model of the sensor front end (plat_sensor.h), the
 # retained-RAM cell (plat_retained.h), the flash (plat_flash.h), the ring of the CAN
 # controller's bus-off trace (posix_can_trace.h) and the decisions of the locked tick
-# (posix_tick_plan.h: pure functions, which posix_tick.c carries out). A library of their own,
+# (posix_tick_plan.h: pure functions, which posix_tick.c carries out); the cell, the sensor and
+# the flash take their rules and numbers from platform/common. A library of their own,
 # so that their tests, the bootloader and the tools link without a kernel. The host-only trace
 # (posix_trace.h) is here as well: it records for the models and for the kernel's hooks alike,
 # and the objects of fcn_platform_posix, which every program with a kernel links whole, always
@@ -26,7 +27,7 @@ target_include_directories(fcn_host_io PUBLIC
     "${CMAKE_SOURCE_DIR}/platform/include")
 # struct ifreq and the SO_RXQ_OVFL socket option.
 target_compile_definitions(fcn_host_io PRIVATE _GNU_SOURCE)
-target_link_libraries(fcn_host_io PUBLIC fcn_can fcn_bms fcn_crc fcn_flash)
+target_link_libraries(fcn_host_io PUBLIC fcn_platform_common fcn_can fcn_bms fcn_crc fcn_flash)
 fcn_target_defaults(fcn_host_io)
 
 # An OBJECT library on purpose: the kernel calls back into this code (hooks, the assert
@@ -59,26 +60,9 @@ target_link_options(fcn_platform_posix INTERFACE -Wl,--wrap=usleep -Wl,--wrap=pt
 
 fcn_target_defaults(fcn_platform_posix)
 
-# The build id of the source tree (build_id.h: the commit and, for a tree with uncommitted
-# changes, a hash of those changes), for the host programs that report it: the node, the
-# bootloader, the flash tool and plat_selftest. It is written into a C file on every build, not
-# when CMake configures, so that a binary built after a commit or an edit carries it
-# (cmake/FcnBuildId.cmake); the file is only rewritten when the id changed, so an unchanged tree
-# does not relink. The generated file lives in the build tree, outside the analysed sources.
-set(_fcn_build_id_c "${CMAKE_CURRENT_BINARY_DIR}/fcn_build_id.c")
-add_custom_target(fcn_build_id_source
-    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DOUTPUT=${_fcn_build_id_c}"
-            -P "${CMAKE_SOURCE_DIR}/cmake/FcnBuildId.cmake"
-    BYPRODUCTS "${_fcn_build_id_c}"
-    COMMENT "Build id of the source tree"
-    VERBATIM)
-add_library(fcn_build_id STATIC "${_fcn_build_id_c}")
-add_dependencies(fcn_build_id fcn_build_id_source)
-target_include_directories(fcn_build_id PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-fcn_target_defaults(fcn_build_id NO_COVERAGE)
-
 # What the bootloader and the flash tool share (boot_host.h): no kernel, the host's flash and
-# retained cell, lib/boot with lib/image's validation behind it, lib/log into a file.
+# retained cell, lib/boot with lib/image's validation behind it, lib/log into a file, and what
+# every bootloader shares (platform/common/boot_common.h, through fcn_host_io).
 add_library(fcn_boot_host STATIC boot_host.c)
 target_include_directories(fcn_boot_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(fcn_boot_host PRIVATE _POSIX_C_SOURCE=200809L)

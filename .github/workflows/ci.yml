@@ -90,7 +90,7 @@ jobs:
         # which the runtime of gcc 13 needs on kernels with vm.mmap_rnd_bits above 28.
         run: scripts/test-tsan.sh
 
-      - name: Coverage of lib/ (gate on lines and branches)
+      - name: Coverage of lib/ and platform/common/ (gate on lines and branches)
         run: scripts/coverage.sh
 
       - name: System tests

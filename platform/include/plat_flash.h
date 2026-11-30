@@ -12,7 +12,8 @@
  * never computes an address of its own, so a target with another part has only its own table:
  * the host's is below, the Cortex-M3 build of phase 7 will have its own.
  *
- * THE HOST (platform/posix/posix_flash.c): 2 MiB and 8 KiB, the geometry of a 3 V serial NOR
+ * THE HOST (platform/posix/posix_flash.c, its numbers in platform/common/flash_table.h, which the
+ * Cortex-M3 build shares): 2 MiB and 8 KiB, the geometry of a 3 V serial NOR
  * (Winbond W25Q128JV: 4 KiB sectors, 256-byte pages) with 8-byte program units, the unit of a
  * flash with an error-correcting code per double word, so that the write-once rule of flash.h
  * is checked at the size a target would need:

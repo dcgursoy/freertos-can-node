@@ -59,6 +59,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "flash_table.h"
 #include "image/image.h"
 #include "platform.h"
 #include "posix_retained.h"
@@ -66,33 +67,18 @@
 
 /* ------------------------------------------------------------------------------ the layout */
 
-/* The table of plat_flash.h, in its numbers; the checks below tie them together. */
-#define SECTOR_SIZE  4096U
-#define PAGE_SIZE    256U
-#define UNIT_SIZE    8U
-#define META_OFFSET  0x000000U
-#define META_SIZE    0x002000U
-#define SLOT_A       0x002000U
-#define SLOT_B       0x102000U
-#define SLOT_SIZE    0x100000U
-#define FLASH_SIZE   0x202000U
-#define SECTOR_COUNT (FLASH_SIZE / SECTOR_SIZE)
-
-_Static_assert((SECTOR_SIZE & (SECTOR_SIZE - 1U)) == 0U, "the sector size is a power of two");
-_Static_assert((PAGE_SIZE & (PAGE_SIZE - 1U)) == 0U, "the page size is a power of two");
-_Static_assert((UNIT_SIZE & (UNIT_SIZE - 1U)) == 0U, "the unit size is a power of two");
-_Static_assert((UNIT_SIZE <= PAGE_SIZE) && (PAGE_SIZE <= SECTOR_SIZE), "units in pages in sectors");
-_Static_assert(META_OFFSET < SLOT_A, "the metadata come before the slots");
-_Static_assert((META_OFFSET % SECTOR_SIZE) == 0U, "the metadata start at a sector");
-_Static_assert(META_SIZE == (2U * SECTOR_SIZE), "lib/boot uses two metadata sectors in turn");
-_Static_assert(SLOT_A == (META_OFFSET + META_SIZE), "slot A follows the metadata");
-_Static_assert((SLOT_SIZE % SECTOR_SIZE) == 0U, "a slot is whole sectors");
-_Static_assert(SLOT_SIZE >= 0x100000U, "a slot holds 1 MiB, the largest build of the node");
-_Static_assert(SLOT_B == (SLOT_A + SLOT_SIZE), "slot B follows slot A");
-_Static_assert(FLASH_SIZE == (SLOT_B + SLOT_SIZE), "the device is the three areas, nothing more");
-/* The image header of lib/image is 256 bytes at the start of a slot; the payload after it
- * starts on a page, as a vector table would on a target. */
-_Static_assert(((SLOT_A + 256U) % PAGE_SIZE) == 0U, "a payload starts on a page");
+/* The table of plat_flash.h, in its numbers: platform/common/flash_table.h, which ties them
+ * together, under the short names this file has always used. */
+#define SECTOR_SIZE  FLASH_TABLE_SECTOR_SIZE
+#define PAGE_SIZE    FLASH_TABLE_PAGE_SIZE
+#define UNIT_SIZE    FLASH_TABLE_UNIT_SIZE
+#define META_OFFSET  FLASH_TABLE_META_OFFSET
+#define META_SIZE    FLASH_TABLE_META_SIZE
+#define SLOT_A       FLASH_TABLE_SLOT_A
+#define SLOT_B       FLASH_TABLE_SLOT_B
+#define SLOT_SIZE    FLASH_TABLE_SLOT_SIZE
+#define FLASH_SIZE   FLASH_TABLE_SIZE
+#define SECTOR_COUNT FLASH_TABLE_SECTOR_COUNT
 
 static const plat_flash_layout_t LAYOUT = {
     .geometry = {.size = FLASH_SIZE,
