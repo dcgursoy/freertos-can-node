@@ -23,6 +23,18 @@ The host simulation code in `platform/posix` and the tests are not in the MISRA 
 are Linux programs built on signals, pthreads and stdio. They are still subject to cppcheck's
 regular checks and to clang-tidy.
 
+**Both builds.** `lib/` and `app/` are checked twice: as the host builds them
+(`scripts/static-analysis.sh`), and as the Cortex-M3 build compiles them
+(`scripts/static-analysis.sh --target cm3`: the cm3 build's compile commands, with
+`config/cm3/FreeRTOSConfig.h` and the kernel's ARM_CM3 port, and cppcheck's
+`--platform=arm32-wchar_t4`, the type sizes of arm-none-eabi-gcc). Both runs read the same
+suppression file, so a deviation below holds for both or for neither. The target's test
+runtime, `tests/cm3`, is test code like the rest of `tests/`: it is out of the MISRA scope
+(its register accesses are integer-to-pointer casts, rules 11.4 and 11.6, and it has inline
+assembly, directive 4.3), and cppcheck's regular checks and clang-tidy analyse it in the cm3
+run. Deviations for those rules are recorded here when code in the MISRA scope needs them,
+not before.
+
 The deviations live in [config/misra-suppressions.txt](../config/misra-suppressions.txt),
 which the analysis reads. This table has to match that file. A deviation is recorded when the
 analysis reports a finding and deviating is the right answer to it, never in advance: every

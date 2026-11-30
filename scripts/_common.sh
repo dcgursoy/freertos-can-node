@@ -28,16 +28,27 @@ fcn_python() {
     fi
 }
 
+# Directories whose C code only the cm3 build compiles. The host build's compile database has
+# to hold every C file outside them, the cm3 build's every C file inside them
+# (scripts/static-analysis.sh checks both), so that between the two every file is analysed.
+FCN_CM3_ONLY_DIRS=(tests/cm3 config/cm3 platform/cm3)
+
 # The cm3 build and its tests in QEMU need a cross toolchain, newlib for it and QEMU, which a
-# host-only machine may not have. fcn_target_tools_or_skip <what> returns if every one is
-# there. Otherwise it names what is missing and ends the calling script: with status 1 when
-# FCN_REQUIRE_TARGET=1 (CI's target job, where a missing tool is a broken runner), and with
-# status 0, saying that <what> was skipped, when it is not set.
+# host-only machine may not have. fcn_target_tools_or_skip <what> [<tool>...] returns if every
+# one is there (by default all of them; a caller that runs no program on the target names the
+# tools it needs, and newlib is checked whenever arm-none-eabi-gcc is one). Otherwise it names
+# what is missing and ends the calling script: with status 1 when FCN_REQUIRE_TARGET=1 (CI's
+# target job, where a missing tool is a broken runner), and with status 0, saying that <what>
+# was skipped, when it is not set.
 fcn_target_tools_or_skip() {
     local what="$1"
+    shift
+    local tools=("$@")
+    [[ ${#tools[@]} -gt 0 ]] ||
+        tools=(arm-none-eabi-gcc arm-none-eabi-addr2line qemu-system-arm python3)
     local missing=()
     local tool
-    for tool in arm-none-eabi-gcc arm-none-eabi-addr2line qemu-system-arm python3; do
+    for tool in "${tools[@]}"; do
         command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
     done
     # newlib-nano and its semihosting library (Ubuntu: libnewlib-arm-none-eabi, which

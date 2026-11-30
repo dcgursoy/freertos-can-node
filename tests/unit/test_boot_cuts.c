@@ -694,10 +694,14 @@ typedef struct {
 
 /* Processor time, from ISO C's clock(): newlib for arm-none-eabi has no clock_gettime(). The
  * campaign runs on one thread and never waits, so on the host this is its run time as well. The
- * figure is printed for the record only and decides nothing. */
-static double seconds_since(clock_t start)
+ * figure is printed for the record only and decides nothing. In whole milliseconds, with no
+ * floating point: the cm3 build's newlib-nano prints nothing for a %f conversion
+ * (scripts/format_check_nano.py). */
+static unsigned long ms_since(clock_t start)
 {
-    return (double)(clock() - start) / (double)CLOCKS_PER_SEC;
+    const uint64_t ticks = (uint64_t)(clock() - start);
+
+    return (unsigned long)((ticks * 1000U) / (uint64_t)CLOCKS_PER_SEC);
 }
 
 static void campaign(const geometry_t *g, const q_sequence_t *seq, uint32_t prefill,
@@ -754,10 +758,10 @@ static void campaign(const geometry_t *g, const q_sequence_t *seq, uint32_t pref
     }
 
     (void)printf("  %-52s prefill %2lu: %4lu operations (%lu metadata erases), %6lu cuts (%5lu "
-                 "after the cut call, %4lu crash loops rolled back) %6.2f s\n",
+                 "after the cut call, %4lu crash loops rolled back) %6lu ms\n",
                  seq->name, (unsigned long)prefill, (unsigned long)ops, (unsigned long)meta_erases,
                  (unsigned long)tally.cases, (unsigned long)tally.after_state,
-                 (unsigned long)tally.rollbacks, seconds_since(start));
+                 (unsigned long)tally.rollbacks, ms_since(start));
     totals->cases += tally.cases;
     totals->ops += ops;
     totals->sequences++;
@@ -784,10 +788,9 @@ static void campaign_on(uint32_t geometry, bool empty_log, bool filled_log)
         campaign(g, &s_sequences[g->prefills[p].sequence], g->prefills[p].count, &totals);
     }
     (void)printf("  total: %lu sequences, %lu operations, %lu cuts, %lu read as the state after "
-                 "the cut call, in %.2f s\n",
+                 "the cut call, in %lu ms\n",
                  (unsigned long)totals.sequences, (unsigned long)totals.ops,
-                 (unsigned long)totals.cases, (unsigned long)totals.after_state,
-                 seconds_since(start));
+                 (unsigned long)totals.cases, (unsigned long)totals.after_state, ms_since(start));
     /* Both sides of the atomicity check were reached, and the crash loops ran. */
     TEST_ASSERT_GREATER_THAN_UINT32(10U, totals.after_state);
     TEST_ASSERT_GREATER_THAN_UINT32(50U, totals.rollbacks);

@@ -108,8 +108,11 @@ if(FCN_PLATFORM STREQUAL "posix")
     add_subdirectory(tests/platform)
     add_subdirectory(tests/tools)
 else()
-    # The runtime the unit tests run on in QEMU (tests/cm3), lib/'s unit tests but the ones that
-    # start threads, and from tests/tools the generated codec's table that test_can_db needs.
+    # The header checks, so that config/cm3/FreeRTOSConfig.h and the headers that include the
+    # kernel's (plat_can.h) compile on their own under the CM3 port as well; the runtime the
+    # unit tests run on in QEMU (tests/cm3), lib/'s unit tests but the ones that start threads,
+    # and from tests/tools the generated codec's table that test_can_db needs.
+    add_subdirectory(tests/headers)
     add_subdirectory(tests/cm3)
     add_subdirectory(tests/unit)
     add_subdirectory(tests/tools)

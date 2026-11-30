@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Static analysis of the project's own C code. Third-party code is never analysed.
 #
-#   scripts/static-analysis.sh               # everything below
+#   scripts/static-analysis.sh               # the host build: everything below
 #   scripts/static-analysis.sh --format-only # just the formatting check
+#   scripts/static-analysis.sh --target cm3  # the cm3 build (the Cortex-M3 target)
 #
 #   1. clang-format   all project sources match .clang-format
 #   2. cppcheck       warning, style, performance and portability checks on all project code
@@ -16,10 +17,52 @@
 # Between steps 1 and 2 the script also checks that every C file under the code directories
 # belongs to a build target: a file that is not compiled is not analysed either.
 #
-# Any finding fails the script. Reports are written to $FCN_BUILD_ROOT/analysis/.
+# --target cm3 runs steps 2 to 5 on the compile database of the cm3 preset, as the code is
+# built for the target: cppcheck with the type sizes of a 32-bit ARM (arm32-wchar_t4, the sizes
+# arm-none-eabi-gcc has), the MISRA addon with the host's rules and deviations, clang-tidy with
+# the target, the C library and the types the cross compiler has (filter_compile_db.py
+# --cross). Formatting does not depend on the build and is checked by the host run only. Two
+# checks are the target's own:
+#   - newlib-nano's formats: no conversion that the target's C library lacks, in any file the
+#     cm3 build compiles, as written and with each unit's macros expanded by gcc -E
+#     (scripts/format_check_nano.py), with a planted file in the self-test;
+#   - the C files of the directories only the cm3 build compiles (FCN_CM3_ONLY_DIRS) are in its
+#     database. The host run checks every other file against the host's database.
+# Without the cross toolchain, newlib for it, cppcheck or clang-tidy, --target cm3 says so and
+# exits 0; with FCN_REQUIRE_TARGET=1 (CI's target job) it fails instead.
+#
+# Any finding fails the script. Reports are written to $FCN_BUILD_ROOT/analysis/ (the host)
+# and $FCN_BUILD_ROOT/analysis-cm3/ (--target cm3).
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
-out="$FCN_BUILD_ROOT/analysis"
+usage() {
+    echo "usage: scripts/static-analysis.sh [--format-only | --target cm3]" >&2
+    exit 2
+}
+platform=posix
+format_only=0
+case "${1:-}" in
+"") ;;
+--format-only) format_only=1 ;;
+--target)
+    [[ "${2:-}" == "cm3" && $# -eq 2 ]] || usage
+    platform=cm3
+    ;;
+*) usage ;;
+esac
+
+if [[ "$platform" == "cm3" ]]; then
+    fcn_target_tools_or_skip "static analysis: cm3" arm-none-eabi-gcc python3 cppcheck clang-tidy
+    out="$FCN_BUILD_ROOT/analysis-cm3"
+    preset=cm3
+    # The type sizes of arm-none-eabi-gcc for the Cortex-M3: int, long and pointers 4 bytes,
+    # wchar_t 4, plain char unsigned. cppcheck's platform file says the same.
+    cppcheck_platform=arm32-wchar_t4
+else
+    out="$FCN_BUILD_ROOT/analysis"
+    preset=debug
+    cppcheck_platform=unix64
+fi
 mkdir -p "$out"
 status=0
 
@@ -33,7 +76,7 @@ run_clang_format() { # run_clang_format <log> <file>...
 }
 
 cppcheck_common=(
-    --std=c11 --platform=unix64
+    --std=c11 "--platform=$cppcheck_platform"
     --inline-suppr
     --suppress=missingIncludeSystem
     "--suppress=*:*/third_party/*"
@@ -72,62 +115,87 @@ for entry in json.load(open(sys.argv[1])):
 ' "$1/compile_commands.json"
 }
 
+# One clang-tidy per source file, as many at a time as there are CPUs; each writes a report of
+# its own, and the reports are joined in the order of the file names. clang-tidy runs every
+# compile command the database has for the file it is given, so a file that is compiled more
+# than once (with other definitions, as tests/cm3/planted.c is) is named once.
 run_clang_tidy() { # run_clang_tidy <compile db dir> <log>
-    local unit rc=0
-    : >"$2"
-    while IFS= read -r unit; do
-        clang-tidy -p "$1" --quiet --extra-arg=-Wno-unknown-warning-option "$unit" \
-            >>"$2" 2>&1 || rc=1
-    done < <(units_of "$1")
+    local parts="$2.parts"
+    local rc=0
+    rm -rf "$parts"
+    mkdir -p "$parts"
+    units_of "$1" | sort -u | xargs -r -d '\n' -n 1 -P "$(nproc)" bash -c '
+        report="$2/$(printf "%s" "$3" | tr / _).log"
+        clang-tidy -p "$1" --quiet --extra-arg=-Wno-unknown-warning-option "$3" >"$report" 2>&1
+    ' _ "$1" "$parts" || rc=1
+    find "$parts" -name '*.log' -print0 | sort -z | xargs -r -0 cat >"$2"
     return "$rc"
 }
 
 # ---------------------------------------------------------------- 1. formatting
-echo "==> clang-format"
-mapfile -t files < <(fcn_project_sources)
-if run_clang_format "$out/clang-format.log" "${files[@]}"; then
-    echo "    ${#files[@]} files formatted correctly"
-else
-    show "$out/clang-format.log" 'error|warning' 40
-    echo "    formatting differs: run scripts/format.sh"
-    status=1
+if [[ "$platform" == "posix" ]]; then
+    echo "==> clang-format"
+    mapfile -t files < <(fcn_project_sources)
+    if run_clang_format "$out/clang-format.log" "${files[@]}"; then
+        echo "    ${#files[@]} files formatted correctly"
+    else
+        show "$out/clang-format.log" 'error|warning' 40
+        echo "    formatting differs: run scripts/format.sh"
+        status=1
+    fi
+    [[ "$format_only" -eq 1 ]] && exit "$status"
 fi
-[[ "${1:-}" == "--format-only" ]] && exit "$status"
 
-# The analysers read the compile commands of the debug build, reduced to project sources.
-if ! fcn_build debug >"$out/build.log" 2>&1; then
+# The analysers read the compile commands of the preset's build, reduced to project sources:
+# the debug build for the host, the cm3 build for the target.
+if ! fcn_build "$preset" >"$out/build.log" 2>&1; then
     tail -n 40 "$out/build.log" >&2
-    echo "static analysis: the debug build failed, nothing was analysed (see $out/build.log)"
+    echo "static analysis: the $preset build failed, nothing was analysed (see $out/build.log)"
     exit 1
 fi
-full_db="$FCN_BUILD_ROOT/debug/compile_commands.json"
+full_db="$FCN_BUILD_ROOT/$preset/compile_commands.json"
 filter="$FCN_ROOT/scripts/filter_compile_db.py"
+# clang-tidy reads the cm3 build's commands as arm-none-eabi-gcc sees the code (--cross).
+cross=()
+[[ "$platform" == "cm3" ]] && cross=(--cross)
 db_tidy="$out/db-tidy"   # all project code, as compiled (for clang-tidy)
 db_all="$out/db-all"     # all project code, third-party headers visible to cppcheck
 db_misra="$out/db-misra" # lib/ and app/ only
-python3 "$filter" "$full_db" "$db_tidy" "$FCN_ROOT" "${FCN_CODE_DIRS[@]}"
+python3 "$filter" "${cross[@]}" "$full_db" "$db_tidy" "$FCN_ROOT" "${FCN_CODE_DIRS[@]}"
 python3 "$filter" --plain-includes "$full_db" "$db_all" "$FCN_ROOT" "${FCN_CODE_DIRS[@]}"
 python3 "$filter" --plain-includes "$full_db" "$db_misra" "$FCN_ROOT" lib app
 
 # A C file that no build target lists is not compiled and so reaches neither the compiler's
-# warnings nor any analyser below. "All project code" has to mean every file in the tree.
-# The exception is tests/cm3, the runtime and planted defects of the target's unit tests: only
-# the cm3 build compiles it (scripts/test-target.sh, with the project's warnings as errors),
-# and this script analyses the host's build only, so the analysers do not see it yet.
-echo "==> every C file is part of the build"
+# warnings nor any analyser below. "All project code" has to mean every file in the tree. The
+# files of FCN_CM3_ONLY_DIRS (tests/cm3, config/cm3, platform/cm3) only the cm3 build compiles:
+# the host run checks every other file against the host's database, the cm3 run those against
+# the cm3 build's, and the two runs together cover every C file.
+cm3_only_prefixes="$(for d in "${FCN_CM3_ONLY_DIRS[@]}"; do echo "$FCN_ROOT/$d/"; done)"
+expected_units() { # the project's C files that this platform's database has to hold
+    if [[ "$platform" == "cm3" ]]; then
+        fcn_project_sources | grep '\.c$' | grep -F "$cm3_only_prefixes" || true
+    else
+        fcn_project_sources | grep '\.c$' | grep -v -F "$cm3_only_prefixes" || true
+    fi
+}
+if [[ "$platform" == "cm3" ]]; then
+    echo "==> every C file that only the cm3 build compiles is part of it (${FCN_CM3_ONLY_DIRS[*]})"
+else
+    echo "==> every C file is part of the build (but ${FCN_CM3_ONLY_DIRS[*]}: --target cm3)"
+fi
 mapfile -t unlisted < <(comm -23 \
-    <(fcn_project_sources | grep '\.c$' | grep -v -F "$FCN_ROOT/tests/cm3/" |
-        xargs -r -d '\n' realpath | sort -u) \
+    <(expected_units | xargs -r -d '\n' realpath | sort -u) \
     <(units_of "$db_all" | xargs -r -d '\n' realpath | sort -u))
 if [[ ${#unlisted[@]} -eq 0 ]]; then
-    echo "    $(units_of "$db_all" | wc -l) translation units, none left out"
+    echo "    $(expected_units | wc -l) files, all among the $(units_of "$db_all" | wc -l)" \
+        "translation units of the $preset build"
 else
     printf '    in no build target: %s\n' "${unlisted[@]}"
     status=1
 fi
 
 # ---------------------------------------------------------------- 2. cppcheck
-echo "==> cppcheck (all project code)"
+echo "==> cppcheck (all project code, --platform=$cppcheck_platform)"
 if run_cppcheck "$db_all" "$out/cppcheck-build-all" "$out/cppcheck.log"; then
     echo "    no findings"
 else
@@ -155,6 +223,36 @@ else
     status=1
 fi
 
+# ---------------------------------------------------------------- the target's C library
+# Two readings of the code. The text of every project file the cm3 build compiles, as the
+# compiler recorded it: the sources and each header they include (Ninja's dependency log), but
+# third-party code; it shows the <inttypes.h> macros by name. And every translation unit of the
+# cm3 build, the kernel's as well, through its own compile command with -E: it shows what any
+# macro, the project's own ones too, adds to a format string. Findings of the second are
+# reported for project files only, at the line where the macro was used.
+run_format_check_nano() { # run_format_check_nano <log> <compile db> <file>...
+    local log="$1" db="$2"
+    shift 2
+    python3 "$FCN_ROOT/scripts/format_check_nano.py" --compile-db "$db" --root "$FCN_ROOT" \
+        "$@" >"$log" 2>&1
+}
+if [[ "$platform" == "cm3" ]]; then
+    echo "==> newlib-nano formats (the cm3 build's project files, as written and preprocessed)"
+    mapfile -t built < <(ninja -C "$FCN_BUILD_ROOT/$preset" -t deps | sed -n 's/^    //p' |
+        grep -F "$FCN_ROOT/" | grep -v -F "$FCN_ROOT/third_party/" | sort -u)
+    if [[ ${#built[@]} -eq 0 ]]; then
+        echo "    Ninja's dependency log of $FCN_BUILD_ROOT/$preset names no project file"
+        status=1
+    elif run_format_check_nano "$out/format-nano.log" "$full_db" "${built[@]}"; then
+        units="$(units_of "$FCN_BUILD_ROOT/$preset" | wc -l)"
+        echo "    ${#built[@]} files and $units preprocessed translation units," \
+            "no conversion that newlib-nano lacks"
+    else
+        cat "$out/format-nano.log"
+        status=1
+    fi
+fi
+
 # ---------------------------------------------------------------- 5. the analysers' own test
 # "No findings" only means something if the same commands do find a defect that is known to
 # be there. scripts/selftest/planted_violations.c holds one for each analyser. It gets the
@@ -164,7 +262,8 @@ fi
 # end with a failing exit status, which is what makes this script fail.
 echo "==> analyser self-test (planted violations)"
 planted="$FCN_ROOT/scripts/selftest/planted_violations.c"
-python3 "$filter" --retarget "$planted" "$full_db" "$out/db-selftest-tidy" "$FCN_ROOT" lib
+python3 "$filter" "${cross[@]}" --retarget "$planted" "$full_db" "$out/db-selftest-tidy" \
+    "$FCN_ROOT" lib
 python3 "$filter" --plain-includes --retarget "$planted" "$full_db" "$out/db-selftest" \
     "$FCN_ROOT" lib
 
@@ -183,7 +282,6 @@ expect_failure "the cppcheck MISRA addon" \
     "$out/selftest-cppcheck-misra.log"
 expect_failure "clang-tidy" \
     run_clang_tidy "$out/db-selftest-tidy" "$out/selftest-clang-tidy.log"
-run_clang_format "$out/selftest-clang-format.log" "$planted" && format_caught=0 || format_caught=1
 
 expect_finding() { # <log file> <finding id> <tool name>
     if grep -q "$2" "$1"; then
@@ -197,16 +295,44 @@ expect_finding "$out/selftest-cppcheck.log" "arrayIndexOutOfBounds" "cppcheck"
 expect_finding "$out/selftest-cppcheck.log" "duplicateExpression" "cppcheck"
 expect_finding "$out/selftest-cppcheck-misra.log" "misra-c2012-15.6" "cppcheck MISRA addon"
 expect_finding "$out/selftest-clang-tidy.log" "clang-analyzer-core.NullDereference" "clang-tidy"
-if [[ "$format_caught" -eq 1 ]]; then
-    echo "    clang-format reports the unbraced if"
+
+if [[ "$platform" == "posix" ]]; then
+    run_clang_format "$out/selftest-clang-format.log" "$planted" && format_caught=0 ||
+        format_caught=1
+    if [[ "$format_caught" -eq 1 ]]; then
+        echo "    clang-format reports the unbraced if"
+    else
+        echo "    SELF-TEST FAILED: clang-format accepted the planted formatting defect"
+        status=1
+    fi
 else
-    echo "    SELF-TEST FAILED: clang-format accepted the planted formatting defect"
-    status=1
+    # The format check has to fail on the planted file and report exactly its lines marked
+    # "reported": each conversion nano lacks, and none of the ones it has. It reads the file as
+    # written and preprocessed with the cm3 compile command of a module of lib/, as above; a
+    # line that both readings report is counted once.
+    planted_nano="$FCN_ROOT/scripts/selftest/planted_nano_formats.c"
+    python3 "$filter" --retarget "$planted_nano" "$full_db" "$out/db-selftest-nano" \
+        "$FCN_ROOT" lib
+    expect_failure "the newlib-nano format check" \
+        run_format_check_nano "$out/selftest-format-nano.log" \
+        "$out/db-selftest-nano/compile_commands.json" "$planted_nano"
+    wanted="$(grep -n '/\* reported \*/' "$planted_nano" | cut -d: -f1 | tr '\n' ' ')"
+    got="$({ grep -o -E '^[^:]+:[0-9]+:' "$out/selftest-format-nano.log" || true; } |
+        cut -d: -f2 | uniq | tr '\n' ' ')"
+    if [[ -n "$wanted" && "$got" == "$wanted" ]]; then
+        echo "    the newlib-nano format check reports the planted lines ${wanted% } (%llu first)"
+    else
+        echo "    SELF-TEST FAILED: the newlib-nano format check reported lines '${got% }'," \
+            "the planted file marks '${wanted% }' (see $out/selftest-format-nano.log)"
+        status=1
+    fi
 fi
 
+label="static analysis"
+[[ "$platform" == "cm3" ]] && label="static analysis: cm3"
 if [[ "$status" -eq 0 ]]; then
-    echo "static analysis: clean"
+    echo "$label: clean"
 else
-    echo "static analysis: FINDINGS (reports in $out)"
+    echo "$label: FINDINGS (reports in $out)"
 fi
 exit "$status"

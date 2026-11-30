@@ -8,8 +8,9 @@
 # parallel with the rest. CI also checks the executable bits in the git index; the first step
 # here checks them too, and new scripts as well, so a missing bit fails before the commit.
 #
-# The target's steps need the cross toolchain, newlib for it and QEMU. On a machine without
-# them they say so and pass, unless FCN_REQUIRE_TARGET=1.
+# The target's steps need the cross toolchain, newlib for it and QEMU (its static analysis,
+# cppcheck and clang-tidy instead of QEMU). On a machine without them they say so and pass,
+# unless FCN_REQUIRE_TARGET=1.
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 here="$FCN_ROOT/scripts"
 
@@ -43,6 +44,9 @@ step "generated code: app/gen and the test table are what dbc/fcn.dbc gives"
 
 step "static analysis"
 "$here/static-analysis.sh"
+
+step "static analysis: cm3"
+"$here/static-analysis.sh" --target cm3
 
 step "build: debug and release, warnings as errors"
 "$here/build.sh" debug release

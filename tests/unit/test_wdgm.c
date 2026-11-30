@@ -753,6 +753,10 @@ typedef struct {
 
 static model_t s_model;
 
+/* The fields are in the order of the columns of the specification's transitions, which the
+ * table below reads like. With the cm3 build's 1-byte enums the order leaves 6 bytes of padding
+ * where 2 would do; the size of a table in a test does not matter. */
+/* NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding) */
 typedef struct {
     wdgm_local_status_t from;
     int alive_correct; /* 1 correct, 0 incorrect */
@@ -848,6 +852,8 @@ static void model_local_step(model_entity_t *entity, bool correct, uint32_t tole
     }
 }
 
+/* In the order of the specification's columns, as local_rule_t is (and padded as it is). */
+/* NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding) */
 typedef struct {
     wdgm_global_status_t from;
     int (*holds)(int any_failed, int any_expired, uint32_t expired, uint32_t tolerance);

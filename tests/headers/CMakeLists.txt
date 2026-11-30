@@ -7,6 +7,11 @@
 # compiler and clang-tidy first meet them from inside a third-party header. Here they are
 # project code like any other: compiled with -Werror, and analysed by scripts/static-analysis.sh
 # through the compile database.
+#
+# Both platforms build these checks: the host with config/posix and the POSIX port, the cm3
+# build with config/cm3 and the ARM_CM3 port (static-analysis.sh --target cm3 analyses them
+# there). FreeRTOSConfig.h, and plat_can.h, which includes the kernel's FreeRTOS.h, are
+# different code under each.
 add_library(fcn_header_check OBJECT
     check_freertos_config_h.c
     check_plat_can_h.c

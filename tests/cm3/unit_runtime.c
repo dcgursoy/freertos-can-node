@@ -44,7 +44,9 @@
 
 #define STACK_PAINT 0xA5A5A5A5U
 
-/* System control block and MPU (ARMv7-M). */
+/* System control block and MPU (ARMv7-M). A register is at a fixed address, which only a
+ * conversion of that integer to a pointer can reach. */
+/* NOLINTNEXTLINE(performance-no-int-to-ptr): memory-mapped registers */
 #define REG(address) (*(volatile uint32_t *)(address))
 #define SCB_VTOR     REG(0xE000ED08U)
 #define SCB_CCR      REG(0xE000ED14U)
@@ -76,7 +78,9 @@
 #define SYS_EXIT_EXTENDED    0x20U
 #define ADP_APPLICATION_EXIT 0x20026U
 
-/* From unit.ld. */
+/* From unit.ld. Each symbol marks an address, not an object, and C compares and subtracts
+ * only pointers into the same object: the runtime compares the addresses as integers and walks
+ * an area by index (words_between()). */
 extern uint32_t __data_load[];
 extern uint32_t __data_start[];
 extern uint32_t __data_end[];
@@ -93,6 +97,12 @@ extern uint32_t __text_end[];
 
 int main(void);
 extern void initialise_monitor_handles(void); /* rdimon: opens stdin, stdout and stderr */
+
+/* The number of words from `start` up to `end`, two symbols of unit.ld. */
+static size_t words_between(const uint32_t *start, const uint32_t *end)
+{
+    return (size_t)(((uintptr_t)end - (uintptr_t)start) / sizeof(uint32_t));
+}
 
 /* Entry points named by the vector table and the C library. */
 void Reset_Handler(void);
@@ -223,11 +233,13 @@ static int frame_readable(uint32_t sp)
  * to 1 KiB up; 0 if there is none. */
 static uint32_t return_address_above_guard(void)
 {
-    const uint32_t *word = __main_stack_bottom;
+    const size_t words = words_between(__main_stack_bottom, __main_stack_top);
 
-    for (uint32_t i = 0U; (i < 256U) && (word < __main_stack_top); i++, word++) {
-        if (((*word & 1U) != 0U) && in_range(*word & ~1U, __text_start, __text_end)) {
-            return *word;
+    for (size_t i = 0U; (i < 256U) && (i < words); i++) {
+        const uint32_t word = __main_stack_bottom[i];
+
+        if (((word & 1U) != 0U) && in_range(word & ~1U, __text_start, __text_end)) {
+            return word;
         }
     }
     return 0U;
@@ -297,15 +309,16 @@ __attribute__((naked)) void Fault_Handler(void)
 void *_sbrk(ptrdiff_t increment)
 {
     static uint8_t *s_break;
-    uint8_t *const limit = (uint8_t *)__heap_end;
     uint8_t *previous;
 
     if (s_break == NULL) {
         s_break = (uint8_t *)__heap_start;
     }
     previous = s_break;
-    if ((increment < 0) || (increment > (limit - s_break))) {
+    if ((increment < 0) ||
+        ((size_t)increment > (size_t)((uintptr_t)__heap_end - (uintptr_t)s_break))) {
         errno = ENOMEM;
+        /* NOLINTNEXTLINE(performance-no-int-to-ptr): sbrk()'s value for a failure */
         return (void *)-1;
     }
     s_break += increment;
@@ -315,12 +328,13 @@ void *_sbrk(ptrdiff_t increment)
 /* ------------------------------------------------------------------------------- reset */
 static uint32_t main_stack_peak_bytes(void)
 {
-    const uint32_t *word = __main_stack_bottom;
+    const size_t words = words_between(__main_stack_bottom, __main_stack_top);
+    size_t unused = 0U;
 
-    while ((word < __main_stack_top) && (*word == STACK_PAINT)) {
-        word++;
+    while ((unused < words) && (__main_stack_bottom[unused] == STACK_PAINT)) {
+        unused++;
     }
-    return (uint32_t)((uintptr_t)__main_stack_top - (uintptr_t)word);
+    return (uint32_t)(words - unused) * (uint32_t)sizeof(uint32_t);
 }
 
 /* Runs on the main stack, in Thread mode. The last line tells tools/cm3_run.py that the program
@@ -348,16 +362,18 @@ __attribute__((naked, noreturn)) static void start_on_process_stack(void)
 
 void Reset_Handler(void)
 {
-    const uint32_t *load = __data_load;
+    const size_t data_words = words_between(__data_start, __data_end);
+    const size_t bss_words = words_between(__bss_start, __bss_end);
+    const size_t stack_words = words_between(__main_stack_bottom, __main_stack_top);
 
-    for (uint32_t *word = __data_start; word < __data_end; word++, load++) {
-        *word = *load;
+    for (size_t i = 0U; i < data_words; i++) {
+        __data_start[i] = __data_load[i];
     }
-    for (uint32_t *word = __bss_start; word < __bss_end; word++) {
-        *word = 0U;
+    for (size_t i = 0U; i < bss_words; i++) {
+        __bss_start[i] = 0U;
     }
-    for (uint32_t *word = __main_stack_bottom; word < __main_stack_top; word++) {
-        *word = STACK_PAINT;
+    for (size_t i = 0U; i < stack_words; i++) {
+        __main_stack_bottom[i] = STACK_PAINT;
     }
 
     SCB_VTOR = (uint32_t)(uintptr_t)s_vectors;

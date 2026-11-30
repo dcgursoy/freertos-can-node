@@ -17,6 +17,12 @@
  *   PLANT_exit_status_3   no defect: main() returns 3, which the runner must pass through as a
  *                         failure
  */
+/*
+ * The static analysers read this file too (scripts/static-analysis.sh --target cm3). The
+ * defects they report are suppressed where they are planted, each finding by name: here the
+ * defect is what the program is for. (The analysers' own planted defects are in
+ * scripts/selftest/planted_violations.c, which they must report.)
+ */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -27,6 +33,8 @@ __attribute__((noinline)) static void plant_divide_by_zero(void)
 {
     volatile uint32_t zero = 0U;
 
+    /* cppcheck-suppress zerodiv */
+    /* NOLINTNEXTLINE(clang-analyzer-core.DivideZero) */
     s_sink = 100U / zero;
 }
 #endif
@@ -41,8 +49,9 @@ __attribute__((noinline)) static void plant_bus_fault(void)
 #if defined(PLANT_stack_overflow)
 /* Each call keeps a 512-byte frame and hands it to the next, so that the compiler can neither
  * shrink the frames nor turn the recursion into a loop. */
+/* NOLINTNEXTLINE(misc-no-recursion) */
 __attribute__((noinline)) static uint32_t plant_stack_overflow(uint32_t depth,
-                                                               volatile uint8_t *caller)
+                                                               const volatile uint8_t *caller)
 {
     volatile uint8_t frame[512];
 

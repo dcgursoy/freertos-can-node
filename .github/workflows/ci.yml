@@ -148,14 +148,18 @@ jobs:
 
       - name: Install packages
         # newlib is only a recommendation of gcc-arm-none-eabi, which --no-install-recommends
-        # leaves out, so it is named.
+        # leaves out, so it is named. cppcheck and clang-tidy come from the same Ubuntu packages
+        # as in the check job (cppcheck 2.13, clang-tidy 18), for the cm3 build's analysis.
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
+            ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm \
+            cppcheck clang-tidy
           arm-none-eabi-gcc --version | head -1
           dpkg-query -W gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
           qemu-system-arm --version | head -1
+          cppcheck --version
+          clang-tidy --version | grep version
           cmake --version | head -1
           python3 --version
 
@@ -164,6 +168,9 @@ jobs:
 
       - name: Build cm3 with warnings as errors
         run: scripts/test-target.sh --build-only
+
+      - name: Static analysis of the cm3 build (cppcheck, MISRA addon, clang-tidy, nano formats, self-test)
+        run: scripts/static-analysis.sh --target cm3
 
       - name: Unit tests and planted defects in QEMU
         run: scripts/test-target.sh
@@ -179,4 +186,5 @@ jobs:
           if-no-files-found: warn
           path: |
             build/cm3/test-results/
+            build/analysis-cm3/*.log
             build/buglog-verify-target/*.log
