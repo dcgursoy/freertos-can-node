@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""The flash file of the host build, read from outside: its layout, lib/boot's metadata log and
-the images in the two slots.
+"""The flash file of the host build and of the Cortex-M3 build, read from outside: its layout,
+lib/boot's metadata log and the images in the two slots.
 
 A second implementation, written from the text of docs/update.md (the flash, the image format,
 boot control: the entry, the record, the commit field, which record counts, writing a record)
@@ -9,10 +9,16 @@ where the C code and this file disagree about a flash file, one of them does not
 text says. The images are read with fcn_tools.image, the image format's own second
 implementation.
 
-    python -m fcn_tools.flash info FLASH_FILE     # JSON as `fcn_flash info` writes it
+    python -m fcn_tools.flash info [--target T] FLASH_FILE   # JSON as `fcn_flash info` writes it
 
 describe() returns the same members as `fcn_flash info` (schema fcn.flash_info/1) but for
 "flash", the tool's operation counts, which a reader of the file cannot know.
+
+Both builds have the same layout (platform/common/flash_table.h); they differ in the target of
+the images (`--target host` or `mps2-an385`, as for fcn_flash), which the validation of a slot
+checks. A file is either the device itself (SIZE bytes, what fcn_flash writes) or QEMU's
+backing file of the AN385's PSRAM (QEMU_FILE_SIZE, 16 MiB: the device, then PSRAM the product
+never uses), whose first SIZE bytes are the device (tools/fcn_tools/qemu.py pads and trims).
 """
 from __future__ import annotations
 
@@ -40,6 +46,9 @@ META_SIZE = 0x002000
 SLOTS = ((0x002000, 0x100000), (0x102000, 0x100000))
 SLOT_NAMES = ("A", "B")
 ERASED = 0xFF
+#: The size of QEMU's backing file for the AN385's PSRAM at 0x21000000, whose start is the
+#: device: QEMU accepts a memory backend of exactly the RAM's size.
+QEMU_FILE_SIZE = 16 << 20
 
 # ------------------------------------------------------------------------- the metadata log
 
@@ -141,6 +150,35 @@ def decode_record(body: bytes) -> Record | None:
     return Record(seq, EVENTS[body[5]], body[6], (slots[0], slots[1]))
 
 
+def encode_record(record: Record) -> bytes:
+    """The RECORD_SIZE bytes of `record`, its CRC included: what decode_record() reads back as
+    `record`. For tests that need a record no operation of the flash tool writes (the target
+    tests' trial that names an image linked for the other slot); ValueError for a name, slot or
+    field it cannot hold."""
+    events = {name: code for code, name in EVENTS.items()}
+    states = {name: code for code, name in STATES.items()}
+    body = bytearray([ERASED]) * RECORD_SIZE
+    body[0:4] = RECORD_MAGIC
+    struct.pack_into("<BBBBI", body, 4, RECORD_VERSION, events[record.event], record.event_slot,
+                     ERASED, record.seq)
+    for s, slot in enumerate(record.slots):
+        if len(slot.image_id) != 32:
+            raise ValueError(f"an image id has 32 bytes, not {len(slot.image_id)}")
+        SLOT_RECORD.pack_into(body, SLOTS_OFFSET + s * SLOT_RECORD.size, states[slot.state],
+                              b"\xff\xff\xff", slot.version, slot.image_id)
+    struct.pack_into("<I", body, CRC_OFFSET, zlib.crc32(body[:CRC_OFFSET]))
+    return bytes(body)
+
+
+def encode_entry(record: Record, unit: int = UNIT_SIZE, page: int = PAGE_SIZE) -> bytes:
+    """The entry of `record` as a committed write leaves it: the record bytes (padded to whole
+    units), the commit field, and its attempt fields erased (no attempt used)."""
+    field, body_size, entry_size, _ = entry_sizes(unit, page)
+    body = encode_record(record) + bytes([ERASED]) * (body_size - RECORD_SIZE)
+    entry = body + commit_field(body, field)
+    return entry + bytes([ERASED]) * (entry_size - len(entry))
+
+
 def decode_entry(entry: bytes, unit: int = UNIT_SIZE, page: int = PAGE_SIZE) -> Record | None:
     """The valid record of an entry, or None: its commit field must be exactly the one its
     record bytes give, and the record must decode."""
@@ -216,6 +254,24 @@ def next_write(md: Metadata) -> tuple[int, int, bool]:
 # ------------------------------------------------------------------------------ the file
 
 
+def factory_state(images: dict[int, bytes]) -> bytes:
+    """A device file in lib/boot's factory state: erased, with no metadata record, and each
+    packed image of `images` (slot index: image bytes) written at the start of its slot. The
+    bootloader's first start adopts slot A, as it would on a board programmed this way;
+    `fcn_flash factory` instead runs that first select itself. ValueError for an unknown slot or
+    an image larger than its slot."""
+    data = bytearray([ERASED]) * SIZE
+    for slot, content in images.items():
+        if slot not in (0, 1):
+            raise ValueError(f"slot {slot}: 0 (A) or 1 (B)")
+        offset, size = SLOTS[slot]
+        if len(content) > size:
+            raise ValueError(f"an image of {len(content)} bytes is larger than slot "
+                             f"{SLOT_NAMES[slot]} ({size})")
+        data[offset:offset + len(content)] = content
+    return bytes(data)
+
+
 def _slot_name(index: int | None) -> str:
     return SLOT_NAMES[index] if index in (0, 1) else "none"
 
@@ -224,11 +280,15 @@ def _version(version: int) -> str:
     return image_format.format_version(version)
 
 
-def describe(flash: bytes) -> dict:
-    """The flash file's content as `fcn_flash info` reports it (without the tool's "flash"
-    counts)."""
-    if len(flash) != SIZE:
-        raise ValueError(f"a flash file has {SIZE} bytes, this one {len(flash)}")
+def describe(flash: bytes, target: str = "host") -> dict:
+    """The flash file's content as `fcn_flash info --target <target>` reports it (without the
+    tool's "flash" counts). `flash` is the device (SIZE bytes) or QEMU's 16 MiB file of it."""
+    if len(flash) not in (SIZE, QEMU_FILE_SIZE):
+        raise ValueError(f"a flash file has {SIZE} bytes (or {QEMU_FILE_SIZE}, QEMU's file of "
+                         f"the AN385's PSRAM), this one {len(flash)}")
+    if target not in image_format.TARGETS:
+        raise ValueError(f"unknown target {target} ({' or '.join(image_format.TARGETS)})")
+    flash = flash[:SIZE]
     field, body_size, _, stride = entry_sizes()
     md = read_metadata(flash[META_OFFSET:META_OFFSET + META_SIZE])
     sector, index, erases = next_write(md)
@@ -257,7 +317,7 @@ def describe(flash: bytes) -> dict:
     slots = []
     for s, (offset, size) in enumerate(SLOTS):
         content = flash[offset:offset + size]
-        verdict = image_format.verify(content, size)
+        verdict = image_format.verify(content, size, image_format.TARGETS[target])
         recorded = record is not None and record.slots[s].state not in WITHOUT_IMAGE
         slot = {
             "name": SLOT_NAMES[s], "offset": offset, "size": size,
@@ -289,11 +349,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     info = sub.add_parser("info", help="the flash file as JSON")
+    info.add_argument("--target", choices=sorted(image_format.TARGETS), default="host",
+                      help="the build whose flash file it is (the images' target)")
     info.add_argument("flash_file", type=Path)
     args = parser.parse_args(argv)
     try:
         data = args.flash_file.read_bytes()
-        print(json.dumps(describe(data), indent=2))
+        print(json.dumps(describe(data, args.target), indent=2))
     except (OSError, ValueError) as error:
         print(f"fcn_tools.flash: {error}", file=sys.stderr)
         return 2

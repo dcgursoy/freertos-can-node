@@ -12,8 +12,8 @@
 #   posix  the Linux host (the default): everything above.
 #   cm3    the Cortex-M3 of QEMU's mps2-an385, with cmake/toolchain-arm-none-eabi.cmake (the
 #          cm3 preset). lib/'s unit tests run in QEMU through CTest (tests/cm3 holds their
-#          runtime); the kernel and app/ are compiled as libraries. There is no platform layer
-#          for the target yet, so nothing links the node.
+#          runtime); platform/cm3 is the board layer and the bootloader (fcn_boot_cm3.elf); the
+#          kernel and app/ are compiled as libraries, and nothing links the node yet.
 cmake_minimum_required(VERSION 3.25)
 project(freertos_can_node VERSION 0.1.0 LANGUAGES C)
 
@@ -112,10 +112,11 @@ add_subdirectory(app)
 if(FCN_PLATFORM STREQUAL "posix")
     add_subdirectory(platform/posix)
 else()
-    # No platform layer for the target yet (but platform/common, above), so nothing links the
-    # kernel or the application. Both are built anyway, so that every one of their objects
-    # compiles for the target: the application with the project's warnings as errors, the kernel
-    # with its own flags.
+    # The target's platform layer: the board and the bootloader (platform/cm3). Nothing links
+    # the kernel or the application yet (the node is M5). Both are built anyway, so that every
+    # one of their objects compiles for the target: the application with the project's warnings
+    # as errors, the kernel with its own flags.
+    add_subdirectory(platform/cm3)
     add_custom_target(fcn_cm3_compile_check ALL)
     add_dependencies(fcn_cm3_compile_check freertos_kernel fcn_app)
 endif()

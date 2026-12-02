@@ -4,15 +4,26 @@
  * the same code the node and the bootloader run (lib/flash's model behind posix_flash.c,
  * lib/image, lib/boot, lib/bootimg).
  *
- *   fcn_flash factory --flash-file F [--no-wait] [--flash-cut N[:SEED]] IMAGE
- *   fcn_flash stage   --flash-file F [--no-wait] [--flash-cut N[:SEED]] [--address A]
- *                     [--chunk N] IMAGE
- *   fcn_flash info    --flash-file F
+ *   fcn_flash factory --flash-file F [--target T] [--no-wait] [--flash-cut N[:SEED]] IMAGE
+ *   fcn_flash stage   --flash-file F [--target T] [--no-wait] [--flash-cut N[:SEED]]
+ *                     [--address A] [--chunk N] IMAGE
+ *   fcn_flash info    --flash-file F [--target T]
  *   fcn_flash --version   the version and the build id of the tree it was built from
  *                         (build_id.h), so that a measurement can check the tool it ran
  *
  * IMAGE is an image file as `python -m fcn_tools.image pack` writes it: the 256-byte header and
  * the payload.
+ *
+ * --target names the build whose flash file F is: `host` (the default: the node of this build,
+ * images for IMAGE_TARGET_HOST) or `mps2-an385` (the Cortex-M3 build on QEMU's AN385, images for
+ * IMAGE_TARGET_MPS2_AN385). Both have the same layout (platform/common/flash_table.h), so the
+ * file is the same but for the images' target, which lib/image checks. For mps2-an385, factory
+ * and stage also run lib/bootimg's vector-table check (bootimg_entry.h, checks 1 to 6) on IMAGE
+ * for the slot it is written to, as the Cortex-M3 bootloader's validator does
+ * (platform/cm3/cm3_validator.h), and refuse an image that the bootloader could not start from
+ * that slot ("bad_vector_table:<check>"), for example one linked for the other slot. The file
+ * is the device as fcn_flash and the host's decoders know it (0x202000 bytes); QEMU's backing
+ * file is 16 MiB, padded and trimmed by tools/fcn_tools/qemu.py.
  *
  * factory  A new flash file, as it leaves the factory: F must not exist. The file is created
  *          erased, IMAGE is programmed into slot A page by page (no erase: the slot is erased
@@ -44,7 +55,8 @@
  * EXIT STATUS: 0 done; 1 a usage or start-up error (the flash file cannot be opened, is in use,
  * is missing for stage or info, exists for factory; IMAGE cannot be read); 2 refused: lib/image
  * or lib/boot said no (the image does not validate or does not fit, the address names no slot
- * or the CONFIRMED one, a trial is pending), with the reason in the JSON and on stderr; 12 a
+ * or the CONFIRMED one, a trial is pending), or for mps2-an385 the vector-table check did,
+ * with the reason in the JSON and on stderr; 12 a
  * power cut fired (PLAT_RESET_POWER_LOSS).
  */
 #include <errno.h>
@@ -55,6 +67,7 @@
 #include <sys/stat.h>
 
 #include "boot_host.h"
+#include "bootimg/bootimg_entry.h"
 #include "build_id.h"
 #include "posix_flash.h"
 
@@ -65,12 +78,24 @@
 #define EXIT_REFUSED  2
 #define DEFAULT_CHUNK 1024U
 
+/* Where the AN385's bootloader finds things (platform/cm3/cm3_flash.c, cm3_flash_entry_map()):
+ * the flash device at the PSRAM, the RAM, and the retained cell of platform/cm3/ld/memory.ld,
+ * below which a main stack must start. A host program cannot include platform/cm3's headers;
+ * tests/python/test_flash_tool.py and tests/target hold the two copies together (an image the
+ * tool accepts for a slot is one the bootloader starts from it). */
+static const bootimg_entry_map_t AN385_MAP = {
+    .cpu_base = 0x21000000U,
+    .ram_start = 0x20000000U,
+    .stack_limit = 0x2001FF00U,
+};
+
 typedef enum { COMMAND_FACTORY, COMMAND_STAGE, COMMAND_INFO } command_t;
 
 typedef struct {
     command_t command;
     const char *flash_path;
     const char *image_path;
+    uint32_t target; /* IMAGE_TARGET_HOST or IMAGE_TARGET_MPS2_AN385 */
     bool no_wait;
     bool cut_given;
     posix_flash_cut_t cut;
@@ -81,13 +106,15 @@ typedef struct {
 
 static void print_usage(const char *program)
 {
-    (void)printf("usage: %s factory --flash-file F [--no-wait] [--flash-cut N[:SEED]] IMAGE\n"
-                 "       %s stage   --flash-file F [--no-wait] [--flash-cut N[:SEED]]\n"
-                 "                  [--address A] [--chunk N] IMAGE\n"
-                 "       %s info    --flash-file F\n"
+    (void)printf("usage: %s factory --flash-file F [--target T] [--no-wait]\n"
+                 "                  [--flash-cut N[:SEED]] IMAGE\n"
+                 "       %s stage   --flash-file F [--target T] [--no-wait]\n"
+                 "                  [--flash-cut N[:SEED]] [--address A] [--chunk N] IMAGE\n"
+                 "       %s info    --flash-file F [--target T]\n"
                  "       %s --version (the version and the build id) or --help\n"
-                 "exit status: 0 done, 1 usage or start-up error, 2 refused by lib/image or\n"
-                 "lib/boot, 12 a power cut fired\n",
+                 "T: host (default) or mps2-an385\n"
+                 "exit status: 0 done, 1 usage or start-up error, 2 refused by lib/image,\n"
+                 "lib/bootimg or lib/boot, 12 a power cut fired\n",
                  program, program, program, program);
 }
 
@@ -112,8 +139,9 @@ static bool parse_number(const char *text, unsigned long max, uint32_t *out)
 
 static int parse_options(int argc, char **argv, tool_options_t *options)
 {
-    enum { OPT_FLASH = 1, OPT_NO_WAIT, OPT_CUT, OPT_ADDRESS, OPT_CHUNK, OPT_HELP };
+    enum { OPT_FLASH = 1, OPT_TARGET, OPT_NO_WAIT, OPT_CUT, OPT_ADDRESS, OPT_CHUNK, OPT_HELP };
     static const struct option long_options[] = {{"flash-file", required_argument, NULL, OPT_FLASH},
+                                                 {"target", required_argument, NULL, OPT_TARGET},
                                                  {"no-wait", no_argument, NULL, OPT_NO_WAIT},
                                                  {"flash-cut", required_argument, NULL, OPT_CUT},
                                                  {"address", required_argument, NULL, OPT_ADDRESS},
@@ -152,6 +180,17 @@ static int parse_options(int argc, char **argv, tool_options_t *options)
         switch (option) {
         case OPT_FLASH:
             options->flash_path = optarg;
+            break;
+        case OPT_TARGET:
+            if (strcmp(optarg, "host") == 0) {
+                options->target = IMAGE_TARGET_HOST;
+            } else if (strcmp(optarg, "mps2-an385") == 0) {
+                options->target = IMAGE_TARGET_MPS2_AN385;
+            } else {
+                (void)fprintf(stderr, "fcn_flash: invalid --target: %s (host or mps2-an385)\n",
+                              optarg);
+                result = 2;
+            }
             break;
         case OPT_NO_WAIT:
             options->no_wait = true;
@@ -270,7 +309,8 @@ static flash_status_t ram_read(void *ctx, uint32_t addr, uint8_t *dst, uint32_t 
     return status;
 }
 
-static image_status_t validate_in_memory(const image_file_t *image, image_header_t *header)
+static image_status_t validate_in_memory(const image_file_t *image, uint32_t target,
+                                         image_header_t *header)
 {
     const uint32_t slot_size = plat_flash_layout()->slot[0].size;
     ram_dev_t ram = {.bytes = image->bytes, .size = slot_size};
@@ -282,7 +322,53 @@ static image_status_t validate_in_memory(const image_file_t *image, image_header
     dev.ctx = &ram;
     dev.read = ram_read;
 
-    return image_validate(&dev, 0U, slot_size, IMAGE_TARGET_HOST, header);
+    return image_validate(&dev, 0U, slot_size, target, header);
+}
+
+/* The name of a vector-table refusal, as the Cortex-M3 bootloader logs it
+ * (cm3_validator_slot_verdict()): "bad_vector_table:<check>". */
+static const char *table_verdict(bootimg_entry_status_t status, char *text, size_t len)
+{
+    (void)snprintf(text, len, "bad_vector_table:%s", bootimg_entry_status_name(status));
+    return text;
+}
+
+/*
+ * For a Cortex-M3 image: lib/bootimg's vector-table check of IMAGE, validated already, as the
+ * bootloader will run it once IMAGE is in the slot at device address `slot_addr` (the table's
+ * CPU address depends on the slot). BOOTIMG_ENTRY_OK for a host image, which has no table.
+ */
+static bootimg_entry_status_t check_entry(const tool_options_t *options, const image_file_t *image,
+                                          const image_header_t *header, uint32_t slot_addr)
+{
+    bootimg_entry_status_t status = BOOTIMG_ENTRY_OK;
+
+    /* image->bytes is never NULL once main() has read the image; the test says so to the
+     * analysers, which cannot follow that. */
+    if ((options->target == IMAGE_TARGET_MPS2_AN385) && (image->bytes != NULL)) {
+        uint32_t words[BOOTIMG_ENTRY_TABLE_WORDS];
+
+        /* The buffer is a whole slot, erased beyond the file, so the table is always there to
+         * read; a payload too short to hold it is refused by check 2. Little-endian words, as
+         * the CPU reads them, whatever the host's byte order. */
+        for (uint32_t w = 0U; w < BOOTIMG_ENTRY_TABLE_WORDS; w++) {
+            const uint8_t *const p = &image->bytes[IMAGE_PAYLOAD_OFFSET + (w * 4U)];
+
+            words[w] = (uint32_t)p[0] | ((uint32_t)p[1] << 8U) | ((uint32_t)p[2] << 16U) |
+                       ((uint32_t)p[3] << 24U);
+        }
+
+        status =
+            bootimg_entry_check_table(words, AN385_MAP.cpu_base + slot_addr + IMAGE_PAYLOAD_OFFSET,
+                                      header->payload_size, &AN385_MAP, NULL);
+    }
+
+    return status;
+}
+
+static const char *target_name(uint32_t target)
+{
+    return (target == IMAGE_TARGET_MPS2_AN385) ? "mps2-an385" : "host";
 }
 
 /* ------------------------------------------------------------------------------ the JSON */
@@ -383,12 +469,12 @@ static bool open_flash(const tool_options_t *options, bool must_exist, char *err
     return true;
 }
 
-static boot_status_t make_boot(boot_t *b, bootimg_t *v)
+static boot_status_t make_boot(boot_t *b, bootimg_t *v, uint32_t target)
 {
     boot_validator_t validator;
     boot_config_t config;
 
-    (void)bootimg_init(v, IMAGE_TARGET_HOST, &validator);
+    (void)bootimg_init(v, target, &validator);
     boot_host_config(&config, &validator);
     return boot_init(b, &config);
 }
@@ -408,10 +494,20 @@ static int command_factory(const tool_options_t *options, const image_file_t *im
     uint8_t id[BOOT_IMAGE_ID_SIZE];
 
     (void)memset(&sel, 0, sizeof(sel));
-    const image_status_t valid = validate_in_memory(image, &header);
+    const image_status_t valid = validate_in_memory(image, options->target, &header);
 
     if (valid != IMAGE_OK) {
         return refuse("factory", "the image does not validate", image_status_name(valid));
+    }
+
+    const bootimg_entry_status_t entry =
+        check_entry(options, image, &header, layout->slot[0].offset);
+
+    if (entry != BOOTIMG_ENTRY_OK) {
+        char text[64];
+
+        return refuse("factory", "the bootloader could not start the image from slot A",
+                      table_verdict(entry, text, sizeof(text)));
     }
 
     if (!open_flash(options, false, error, sizeof(error))) {
@@ -437,7 +533,7 @@ static int command_factory(const tool_options_t *options, const image_file_t *im
     }
 
     /* The bootloader's first start: the factory state adopts slot A. */
-    boot_status_t status = make_boot(&s_boot, &s_validator);
+    boot_status_t status = make_boot(&s_boot, &s_validator, options->target);
 
     if (status == BOOT_OK) {
         status = boot_select(&s_boot, &sel);
@@ -450,7 +546,9 @@ static int command_factory(const tool_options_t *options, const image_file_t *im
     }
 
     (void)bootimg_image_id(&header, id);
-    (void)printf("{\"command\": \"factory\", \"status\": \"ok\", \"slot\": \"A\", ");
+    (void)printf(
+        "{\"command\": \"factory\", \"status\": \"ok\", \"target\": \"%s\", \"slot\": \"A\", ",
+        target_name(options->target));
     (void)printf("\"image_size\": %lu, ", (unsigned long)length);
     put_version("image_version", header.image_version, ", ");
     put_hex("id", id, sizeof(id), ", ");
@@ -480,7 +578,7 @@ static int command_stage(const tool_options_t *options, const image_file_t *imag
         return EXIT_FAILURE;
     }
 
-    boot_status_t status = make_boot(&s_boot, &s_validator);
+    boot_status_t status = make_boot(&s_boot, &s_validator, options->target);
 
     if (status == BOOT_OK) {
         status = boot_describe(&s_boot, &d);
@@ -502,7 +600,30 @@ static int command_stage(const tool_options_t *options, const image_file_t *imag
 
     status = boot_slot_by_address(&s_boot, address, &slot);
 
+    /* A Cortex-M3 image that the bootloader could not start from this slot (one linked for the
+     * other slot) is refused before anything is written. The node's own slot writer does not
+     * check this (app.c uses plain lib/bootimg): a documented limit, the bootloader REJECTs
+     * such a trial at select. An image that does not validate is left to the writer, which
+     * refuses it as it does for the host. */
     if (status == BOOT_OK) {
+        image_header_t header;
+
+        if (validate_in_memory(image, options->target, &header) == IMAGE_OK) {
+            const bootimg_entry_status_t entry =
+                check_entry(options, image, &header, layout->slot[slot].offset);
+
+            if (entry != BOOTIMG_ENTRY_OK) {
+                char text[64];
+                char detail[128];
+
+                (void)snprintf(detail, sizeof(detail), "%s at address 0x%06lx",
+                               table_verdict(entry, text, sizeof(text)), (unsigned long)address);
+                posix_flash_close();
+                return refuse("stage", "the bootloader could not start the image from that slot",
+                              detail);
+            }
+        }
+
         status = boot_writer_begin(&s_writer, &s_boot, slot, image->size);
     }
 
@@ -543,25 +664,25 @@ static int command_stage(const tool_options_t *options, const image_file_t *imag
         return refuse("stage", "lib/boot's slot writer refused or failed", detail);
     }
 
-    (void)printf("{\"command\": \"stage\", \"status\": \"ok\", \"slot\": \"%s\", "
-                 "\"address\": %lu, \"image_size\": %lu, \"chunk\": %lu, \"erase_steps\": %lu, "
-                 "\"writes\": %lu, \"finish_steps\": %lu, ",
-                 boot_host_slot_name(slot), (unsigned long)address, (unsigned long)image->size,
-                 (unsigned long)chunk, (unsigned long)erase_steps, (unsigned long)writes,
-                 (unsigned long)finish_steps);
+    (void)printf("{\"command\": \"stage\", \"status\": \"ok\", \"target\": \"%s\", "
+                 "\"slot\": \"%s\", \"address\": %lu, \"image_size\": %lu, \"chunk\": %lu, "
+                 "\"erase_steps\": %lu, \"writes\": %lu, \"finish_steps\": %lu, ",
+                 target_name(options->target), boot_host_slot_name(slot), (unsigned long)address,
+                 (unsigned long)image->size, (unsigned long)chunk, (unsigned long)erase_steps,
+                 (unsigned long)writes, (unsigned long)finish_steps);
     put_flash_counts();
     (void)printf("}\n");
     posix_flash_close();
     return EXIT_SUCCESS;
 }
 
-static void put_slot(boot_t *b, const boot_description_t *d, uint8_t s)
+static void put_slot(boot_t *b, const boot_description_t *d, uint8_t s, uint32_t target)
 {
     const plat_flash_layout_t *layout = plat_flash_layout();
     const boot_slot_info_t *info = &d->slot[s];
     image_header_t header;
     const image_status_t verdict = image_validate(plat_flash_device(), layout->slot[s].offset,
-                                                  layout->slot[s].size, IMAGE_TARGET_HOST, &header);
+                                                  layout->slot[s].size, target, &header);
     const bool recorded = (info->state != BOOT_SLOT_EMPTY) && (info->state != BOOT_SLOT_WRITING);
 
     (void)b;
@@ -605,7 +726,7 @@ static int command_info(const tool_options_t *options)
         return EXIT_FAILURE;
     }
 
-    boot_status_t status = make_boot(&s_boot, &s_validator);
+    boot_status_t status = make_boot(&s_boot, &s_validator, options->target);
 
     if (status == BOOT_OK) {
         status = boot_describe(&s_boot, &d);
@@ -651,7 +772,7 @@ static int command_info(const tool_options_t *options)
     (void)printf("  \"slots\": [\n");
 
     for (uint8_t s = 0U; s < BOOT_SLOTS; s++) {
-        put_slot(&s_boot, &d, s);
+        put_slot(&s_boot, &d, s, options->target);
         (void)printf("%s\n", (s + 1U < BOOT_SLOTS) ? "," : "");
     }
 
@@ -670,6 +791,7 @@ int main(int argc, char **argv)
     int status;
 
     (void)memset(&options, 0, sizeof(options));
+    options.target = IMAGE_TARGET_HOST;
     status = parse_options(argc, argv, &options);
 
     if (status != 0) {

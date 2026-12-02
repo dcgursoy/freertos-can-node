@@ -129,17 +129,19 @@ jobs:
             build/runner-results/
 
   target:
-    name: Cortex-M3 build and unit tests in QEMU (mps2-an385)
+    name: Cortex-M3 build, unit tests and boot scenarios in QEMU (mps2-an385)
     # In parallel with the check job: nothing here needs its results. The tools are pinned by the
     # runner image (Ubuntu 24.04's packages); the step below prints their versions, which the
     # results depend on.
     runs-on: ubuntu-24.04
-    # Stops a run that hangs. The laptop builds and runs the target's tests in under a minute;
-    # the runner's time is not measured yet.
+    # Stops a run that hangs. On the laptop the target's unit tests take about 30 s and the boot
+    # scenarios, serially, about 20 s, after the builds; the runner's time is not measured yet.
     timeout-minutes: 30
     env:
       FCN_BUILD_ROOT: ${{ github.workspace }}/build
-      # A missing cross toolchain, newlib or QEMU fails the job instead of skipping the tests.
+      FCN_VENV: ${{ github.workspace }}/.venv
+      # A missing cross toolchain, newlib, QEMU or Python environment fails the job instead of
+      # skipping the tests.
       FCN_REQUIRE_TARGET: "1"
     steps:
       - uses: actions/checkout@v7
@@ -163,8 +165,10 @@ jobs:
           cmake --version | head -1
           python3 --version
 
-      # No Python environment: the runner (tools/cm3_run.py) and the bug log's target entries
-      # use the standard library only, and scripts/_common.sh falls back to python3.
+      # The runner (tools/cm3_run.py) and the bug log's target entries use the standard library
+      # only; the boot scenarios (tests/target, pytest) need the project's environment.
+      - name: Python environment
+        run: scripts/setup-python.sh
 
       - name: Build cm3 with warnings as errors
         run: scripts/test-target.sh --build-only
@@ -172,7 +176,8 @@ jobs:
       - name: Static analysis of the cm3 build (cppcheck, MISRA addon, clang-tidy, nano formats, self-test)
         run: scripts/static-analysis.sh --target cm3
 
-      - name: Unit tests and planted defects in QEMU
+      - name: Unit tests, planted defects, link contract and boot scenarios in QEMU
+        # The scenarios build the host's flash tool (release preset) for their flash files.
         run: scripts/test-target.sh
 
       - name: The bug log's target entries can be re-created and are still caught
@@ -184,6 +189,8 @@ jobs:
         with:
           name: target-results
           if-no-files-found: warn
+          # test-results/ holds the JUnit files, the runner's reports (decoded FATAL lines), and
+          # target-logs/: each scenario's UART0 logs, and its flash files when it failed.
           path: |
             build/cm3/test-results/
             build/analysis-cm3/*.log

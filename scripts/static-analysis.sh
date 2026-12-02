@@ -8,7 +8,8 @@
 #   1. clang-format   all project sources match .clang-format
 #   2. cppcheck       warning, style, performance and portability checks on all project code
 #   3. cppcheck MISRA the MISRA C:2012 addon on lib/, app/ and platform/common/, the code that
-#                     would ship on a microcontroller; deviations are listed in
+#                     would ship on a microcontroller (with --target cm3, platform/cm3/ as
+#                     well, the board layer the target ships); deviations are listed in
 #                     config/misra-suppressions.txt and explained in docs/misra-deviations.md
 #   4. clang-tidy     the checks in .clang-tidy and clang's own compiler warnings, as errors
 #   5. self-test      a file of planted defects goes through the commands of steps 1 to 4;
@@ -162,11 +163,15 @@ cross=()
 [[ "$platform" == "cm3" ]] && cross=(--cross)
 db_tidy="$out/db-tidy"   # all project code, as compiled (for clang-tidy)
 db_all="$out/db-all"     # all project code, third-party headers visible to cppcheck
-db_misra="$out/db-misra" # lib/, app/ and platform/common/ only
+db_misra="$out/db-misra" # the code that ships: misra_dirs only
+# The code that ships: lib/, app/ and the shared platform code; for the target its board layer
+# as well (platform/cm3, which only the cm3 build compiles). Its MMIO and assembly are deviated
+# file by file (config/misra-suppressions.txt).
+misra_dirs=(lib app "${FCN_BOTH_PLATFORM_DIRS[@]}")
+[[ "$platform" == "cm3" ]] && misra_dirs+=(platform/cm3)
 python3 "$filter" "${cross[@]}" "$full_db" "$db_tidy" "$FCN_ROOT" "${FCN_CODE_DIRS[@]}"
 python3 "$filter" --plain-includes "$full_db" "$db_all" "$FCN_ROOT" "${FCN_CODE_DIRS[@]}"
-python3 "$filter" --plain-includes "$full_db" "$db_misra" "$FCN_ROOT" lib app \
-    "${FCN_BOTH_PLATFORM_DIRS[@]}"
+python3 "$filter" --plain-includes "$full_db" "$db_misra" "$FCN_ROOT" "${misra_dirs[@]}"
 
 # A C file that no build target lists is not compiled and so reaches neither the compiler's
 # warnings nor any analyser below. "All project code" has to mean every file in the tree. The
@@ -237,7 +242,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 3. cppcheck MISRA
-echo "==> cppcheck MISRA C:2012 addon (lib/, app/ and ${FCN_BOTH_PLATFORM_DIRS[*]}/)"
+echo "==> cppcheck MISRA C:2012 addon ($(printf '%s/ ' "${misra_dirs[@]}"))"
 if run_cppcheck_misra "$db_misra" "$out/cppcheck-build-misra" "$out/cppcheck-misra.log"; then
     echo "    no findings outside the documented deviations"
 else

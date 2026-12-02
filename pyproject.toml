@@ -24,6 +24,7 @@ markers = [
     "socketcan: needs a SocketCAN interface (vcan0); skipped when it is not available",
     "timing: asserts on wall-clock behaviour of the host; may be repeated once in CI",
     "slow: takes more than about ten seconds",
+    "target: runs the Cortex-M3 build in QEMU (scripts/test-target.sh; not test-system.sh)",
 ]
 
 # python-can discovers bus implementations through this entry-point group. Once the package

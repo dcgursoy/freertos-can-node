@@ -25,7 +25,8 @@ add_library(fcn_header_check OBJECT
     check_plat_wdg_h.c
     check_platform_h.c
     check_retained_cell_h.c
-    check_sensor_model_h.c)
+    check_sensor_model_h.c
+    check_time_extend_h.c)
 # For the include directories only: an object library is never linked.
 target_link_libraries(fcn_header_check PRIVATE freertos_config freertos_kernel fcn_can fcn_bms
                                                fcn_flash fcn_platform_common)

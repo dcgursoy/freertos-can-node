@@ -3,18 +3,29 @@
 #   scripts/test-target.sh               # build, then every test labelled cm3
 #   scripts/test-target.sh --build-only  # build only (warnings are errors, as in every preset)
 #
-# The tests: lib/'s unit tests (every tests/unit program but the ones that start threads), each
-# run in QEMU by tools/cm3_run.py, and the planted defects of tests/cm3, which pass only if the
-# runner reports each defect with its function and file:line.
+# The tests:
+#  1. in parallel, through CTest: lib/'s unit tests (every tests/unit program but the ones that
+#     start threads) and the board layer's (tests/cm3: the write guard, the checks before the
+#     jump), each run in QEMU by tools/cm3_run.py, and the planted defects of tests/cm3, which
+#     pass only if the runner reports each defect with its function and file:line;
+#  2. serially, through pytest (marker "target", tests/target): the link contract of the ELF
+#     files and the boot scenarios, the bootloader starting the test payloads of tests/cm3/payload
+#     from flash files made by the host's flash tool (built here from the release preset, the
+#     flash tool only), and the bootloader's answer to a failed check before the jump, with the
+#     fault-injection bootloaders of tests/cm3 (<build>/test-boot). Serially, because QEMU runs without -icount: a loaded host can let a
+#     watchdog expire (the tests say "host load?" when one does unexpectedly).
 #
-# Reports: <build>/test-results/ctest-cm3.xml (JUnit), and per program the QEMU command line,
-# the program's output and the runner's report in <build>/test-results/cm3-runs/.
+# Reports in <build>/test-results/: ctest-cm3.xml and pytest-target.xml (JUnit); per unit-test
+# program the QEMU command line, the program's output and the runner's report in cm3-runs/; per
+# boot scenario the UART0 log of every QEMU run in target-logs/<test>/ (and the flash files, if
+# the test failed).
 #
 # Without the cross toolchain, newlib for it or QEMU the script says so and exits 0; with
-# FCN_REQUIRE_TARGET=1 (CI's target job) it fails instead.
+# FCN_REQUIRE_TARGET=1 (CI's target job) it fails instead. The same holds for pytest and the
+# project's Python environment (scripts/setup-python.sh), which part 2 needs.
 #
-# The tests run in parallel. QEMU is not cycle-accurate and runs as fast as the host lets it,
-# so their times say nothing about the target.
+# QEMU is not cycle-accurate and runs as fast as the host lets it, so the tests' times say
+# nothing about the target.
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
 build_only=0
@@ -42,3 +53,30 @@ mkdir -p "$dir/test-results"
 FCN_CM3_LOG_DIR="$dir/test-results/cm3-runs" \
     ctest --test-dir "$dir" -L cm3 --no-tests=error -j "$(nproc)" --output-on-failure \
     --output-junit "$dir/test-results/ctest-cm3.xml"
+
+# Part 2: the pytest tests of tests/target. The tools of this checkout, not an installed copy.
+python="$(fcn_python)"
+if ! "$python" -c 'import pytest, can' >/dev/null 2>&1; then
+    missing="pytest or python-can missing in $FCN_VENV (run scripts/setup-python.sh)"
+    if [[ "${FCN_REQUIRE_TARGET:-0}" == "1" ]]; then
+        echo "target scenarios: $missing; FCN_REQUIRE_TARGET=1 makes that a failure" >&2
+        exit 1
+    fi
+    echo "target scenarios: SKIPPED, $missing"
+    exit 0
+fi
+echo "==> the flash tool of the release preset, for the scenarios' flash files"
+release="$FCN_BUILD_ROOT/release"
+mkdir -p "$release"
+cmake --preset release -S "$FCN_ROOT" -B "$release" >"$release.configure.log" 2>&1 || {
+    cat "$release.configure.log" >&2
+    exit 1
+}
+cmake --build "$release" --target fcn_flash_program
+
+echo "==> link contract and boot scenarios in QEMU (pytest -m target, serially)"
+cd "$FCN_ROOT"
+results="$dir/test-results"
+PYTHONPATH="$FCN_ROOT/tools${PYTHONPATH:+:$PYTHONPATH}" \
+    "$python" -m pytest tests/target -m target -o cache_dir="$results/.pytest_cache" \
+    --junitxml="$results/pytest-target.xml" --artifacts "$results/target-logs"

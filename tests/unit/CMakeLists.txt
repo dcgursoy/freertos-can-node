@@ -59,6 +59,8 @@ fcn_add_unit_test(test_flash_job SOURCES test_flash_job.c
                   LIBS fcn_app_logic fcn_bootimg fcn_image fcn_sha256 fcn_flash)
 # lib/image's validation as lib/boot's validator, over a RAM flash and lib/flash's model.
 fcn_add_unit_test(test_bootimg SOURCES test_bootimg.c LIBS fcn_bootimg fcn_flash)
+# lib/bootimg's entry checks of an image that runs in place (the Cortex-M3's bootloader).
+fcn_add_unit_test(test_bootimg_entry SOURCES test_bootimg_entry.c LIBS fcn_bootimg)
 # Boot control and the slot writer (lib/boot), on the tests' own NOR model (boot_test_nor.c,
 # behind boot_test_flash.h). test_boot_cuts.c is the power-cut campaign, in three parts that are
 # three tests (BOOT_CUTS_PART): the host geometry with an empty log, the host geometry with the
@@ -111,8 +113,10 @@ fcn_add_unit_test(test_uds_download SOURCES test_uds_download.c uds_test_support
                   LIBS fcn_uds fcn_boot fcn_bootimg fcn_flash fcn_image fcn_sha256)
 # What the platforms share (platform/common): the retained cell as data, every verdict and every
 # rule of the hand-off; the bootloader's configuration, hand-off and log lines; the sensor model
-# against readings taken from the host's model before it moved there.
+# against readings taken from the host's model before it moved there; the 64-bit extension of
+# the Cortex-M3's 32-bit time base.
 fcn_add_unit_test(test_retained_cell SOURCES test_retained_cell.c LIBS fcn_platform_common)
+fcn_add_unit_test(test_time_extend SOURCES test_time_extend.c LIBS fcn_platform_common)
 fcn_add_unit_test(test_boot_common SOURCES test_boot_common.c
                   LIBS fcn_platform_common fcn_bootimg fcn_flash fcn_sha256)
 fcn_add_unit_test(test_sensor_model SOURCES test_sensor_model.c LIBS fcn_platform_common)

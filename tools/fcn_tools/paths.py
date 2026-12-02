@@ -52,5 +52,26 @@ def selftest_binary(preset: str = "release") -> Path:
     return build_root() / preset / "tests" / "platform" / "plat_selftest"
 
 
+def cm3_boot_binary() -> Path:
+    """fcn_boot_cm3.elf, the Cortex-M3 bootloader of the cm3 build (platform/cm3), the program
+    QEMU loads with -kernel; FCN_BOOT_CM3 overrides it."""
+    override = os.environ.get("FCN_BOOT_CM3")
+    if override:
+        return Path(override)
+    return build_root() / "cm3" / "platform" / "cm3" / "fcn_boot_cm3.elf"
+
+
+def cm3_fault_boot_binary(fault: str) -> Path:
+    """A fault-injection bootloader of the cm3 build (tests/cm3/CMakeLists.txt): `fault`
+    no_select_table or slot_write. For the target tests only."""
+    return build_root() / "cm3" / "test-boot" / f"fcn_boot_cm3_fault_{fault}.elf"
+
+
+def cm3_payload(kind: str, slot: str, suffix: str = ".bin") -> Path:
+    """A test payload of the cm3 build (tests/cm3/payload): `kind` good, reset, fault, hang or
+    nmihang, linked for `slot` "a" or "b"; ".bin" the raw payload to pack, ".elf" the program."""
+    return build_root() / "cm3" / "payloads" / f"payload_{kind}_{slot}{suffix}"
+
+
 def results_dir() -> Path:
     return REPO_ROOT / "results"

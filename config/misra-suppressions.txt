@@ -1,4 +1,5 @@
-// MISRA C:2012 deviations for lib/ and app/, in cppcheck suppression syntax.
+// MISRA C:2012 deviations for lib/, app/, platform/common/ and (the cm3 run only) platform/cm3/,
+// in cppcheck suppression syntax.
 // Each entry is explained in docs/misra-deviations.md. Keep the two files in step.
 // An entry is added when a finding exists and a deviation is the right answer to it, never
 // in advance: a suppression with nothing behind it would wave the first real violation through.
@@ -39,3 +40,35 @@ misra-c2012-11.5:*/app/diag_backend.c
 // needs <stdarg.h> and vsnprintf. No other file may use them.
 misra-c2012-17.1:*/lib/log/log.c
 misra-c2012-21.6:*/lib/log/log.c
+
+// The Cortex-M3 board layer (platform/cm3), in the MISRA scope of the cm3 run only
+// (scripts/static-analysis.sh --target cm3). Each entry names the files that need it.
+
+// Advisory rule 11.4 (conversion between a pointer to object and an integer) where the board
+// reaches its hardware: a register, the PSRAM that holds the flash, a linker-script address, a
+// stacked exception frame is at a fixed address, which only a conversion of the integer reaches,
+// and the vector table and the fault report hold addresses as integers. Register accesses go
+// through one macro, CM3_REG in cm3_regs.h; the other files convert where they name an address.
+misra-c2012-11.4:*/platform/cm3/cm3_regs.h
+misra-c2012-11.4:*/platform/cm3/cm3_startup.c
+misra-c2012-11.4:*/platform/cm3/cm3_jump.c
+misra-c2012-11.4:*/platform/cm3/cm3_reset.c
+misra-c2012-11.4:*/platform/cm3/cm3_uart.c
+misra-c2012-11.4:*/platform/cm3/cm3_flash.c
+
+// Advisory rule 11.5 (conversion from pointer to void) in the two adapters of the board that
+// implement a project interface with a void *ctx, as lib/flash/nor.c and lib/bootimg/bootimg.c
+// do: the flash write guard (flash_dev_t) and the bootloader's validator (boot_validator_t).
+misra-c2012-11.5:*/platform/cm3/cm3_flash.c
+misra-c2012-11.5:*/platform/cm3/cm3_validator.c
+
+// Advisory rule 8.11 (an array with external linkage declared with its size): the start code's
+// linker-script symbols (__data_start and the like) are addresses the linker defines, with no
+// size to declare; the build id is generated at build time with the length of its text.
+misra-c2012-8.11:*/platform/cm3/cm3_startup.c
+misra-c2012-8.11:*/platform/common/build_id.h
+
+// Advisory rule 2.7 (unused parameter) where a parameter is used by inline assembly only, which
+// cppcheck does not read: cm3_irq_restore() (cm3_cpu.h) and the jump (cm3_jump.c).
+misra-c2012-2.7:*/platform/cm3/cm3_cpu.h
+misra-c2012-2.7:*/platform/cm3/cm3_jump.c

@@ -6,6 +6,9 @@
 # Output in $FCN_BUILD_ROOT/system-test/: JUnit reports and logs-*/<test>/ with the node's log,
 # statistics and data files of every test.
 #
+# The tests marked "target" (tests/target: the Cortex-M3 build in QEMU) are left out of every
+# run; scripts/test-target.sh runs them.
+#
 # Three runs:
 #  1. everything not marked "timing", against the release build of the node;
 #  2. the same again against the asan build (AddressSanitizer and UndefinedBehaviorSanitizer),
@@ -57,7 +60,7 @@ run_pytest() {
 }
 
 status=0
-run_pytest functional -m "not timing" "$@" || status=1
+run_pytest functional -m "not timing and not target" "$@" || status=1
 
 # The bootloader and the flash tool of the asan build too; the images they start are packed
 # from the release build of the node (the asan node is larger than a slot, docs/update.md).
@@ -66,12 +69,12 @@ FCN_NODE="$FCN_BUILD_ROOT/asan/bin/fcn_node" \
     FCN_FLASH_TOOL="$FCN_BUILD_ROOT/asan/bin/fcn_flash" \
     ASAN_OPTIONS="detect_stack_use_after_return=1:strict_string_checks=1:detect_leaks=1" \
     UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
-    run_pytest functional-asan -m "not timing" "$@" || status=1
+    run_pytest functional-asan -m "not timing and not target" "$@" || status=1
 
 # The decision whether to repeat is made, and tested, in Python (tests/python/test_harness.py).
 timing=0
 "$python" -m fcn_tools.timing --report "$out/timing-failures.txt" -- \
-    "${pytest_command[@]}" -m timing "$@" || timing=$?
+    "${pytest_command[@]}" -m "timing and not target" "$@" || timing=$?
 if [[ "$timing" -ne 0 ]]; then
     if [[ "$status" -eq 0 && "$timing" -eq 75 ]]; then
         status=75

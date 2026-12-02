@@ -1,4 +1,5 @@
-# The cm3 build's test runtime and the runner's own tests (FCN_PLATFORM=cm3 only).
+# The cm3 build's test runtime and the runner's own tests (FCN_PLATFORM=cm3 only), and the test
+# payloads that the bootloader starts from a slot (payload/).
 #
 # fcn_cm3_unit_runtime is what a unit-test program needs to run on QEMU's mps2-an385: the
 # vector table, the reset handler, the fault handlers and newlib's hooks (unit_runtime.c), the
@@ -6,12 +7,57 @@
 # output and the exit status reach QEMU. fcn_add_unit_test() links it into every unit test. An
 # object library, so that the vector table and the handlers are always linked, which an archive
 # member nothing refers to would not be.
+add_subdirectory(payload)
+
+# The header checks of tests/headers for the two headers of platform/cm3 that no .c file of
+# their own includes first (the others are checked by their .c files): cm3-only, so here.
+add_library(fcn_cm3_header_check OBJECT check_cm3_regs_h.c check_cm3_cpu_h.c)
+target_include_directories(fcn_cm3_header_check PRIVATE "${CMAKE_SOURCE_DIR}/platform/cm3")
+fcn_target_defaults(fcn_cm3_header_check NO_COVERAGE)
+add_custom_target(fcn_cm3_header_check_all ALL DEPENDS $<TARGET_OBJECTS:fcn_cm3_header_check>)
+
 add_library(fcn_cm3_unit_runtime OBJECT unit_runtime.c)
 fcn_target_defaults(fcn_cm3_unit_runtime NO_COVERAGE)
 target_link_options(fcn_cm3_unit_runtime INTERFACE
     -nostartfiles --specs=rdimon.specs "-T${CMAKE_CURRENT_SOURCE_DIR}/unit.ld")
 set_property(TARGET fcn_cm3_unit_runtime APPEND PROPERTY
     INTERFACE_LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/unit.ld")
+
+# The board layer's checks that only the target has, in QEMU over the real device (the NOR model
+# on the PSRAM at 0x21000000): the bootloader's write guard, and its checks before the jump
+# (design section 7, step 7 a to e) on the path boot_main_cm3.c takes.
+fcn_add_unit_test(test_cm3_write_guard SOURCES test_cm3_write_guard.c LIBS fcn_cm3_board)
+fcn_add_unit_test(test_cm3_jump_checks SOURCES test_cm3_jump_checks.c LIBS fcn_cm3_board)
+
+# The fault-injection bootloaders of the target tests (tests/target/test_boot_cm3.py): fcn_boot_cm3
+# built with one fault each (boot_main_cm3.c, FAULT INJECTION), so that a test reaches the
+# bootloader's own response to a failed check before the jump (design section 7, step 7: a trial
+# resets with IMAGE_FAULT, a confirmed image halts), which the real one never meets:
+#   no_select_table  select's vector-table step lets every table pass (cm3_validator.c), so an
+#                    image linked for the other slot gets past select and only check d stops it;
+#   slot_write       after select, a program into the selected slot through the device lib/boot
+#                    was given, which the write guard must refuse and check e must then answer.
+# <build>/test-boot/fcn_boot_cm3_fault_<fault>.elf, linked as the bootloader is (ld/boot.ld). The
+# no_select_table program compiles cm3_validator.c itself, with the fault: the linker then never
+# takes fcn_cm3_board's copy, as an archive member is linked only for a symbol that nothing
+# before it defines.
+foreach(fault no_select_table slot_write)
+    string(TOUPPER "${fault}" fault_macro)
+    set(target fcn_boot_cm3_fault_${fault})
+    add_executable(${target} "${CMAKE_SOURCE_DIR}/platform/cm3/boot_main_cm3.c")
+    if(fault STREQUAL "no_select_table")
+        target_sources(${target} PRIVATE "${CMAKE_SOURCE_DIR}/platform/cm3/cm3_validator.c")
+    endif()
+    target_compile_definitions(${target} PRIVATE FCN_VERSION="${PROJECT_VERSION}"
+                                                 FCN_CM3_FAULT_${fault_macro})
+    target_link_libraries(${target} PRIVATE fcn_cm3_startup fcn_cm3_board fcn_build_id)
+    target_link_options(${target} PRIVATE "-T${FCN_CM3_LD_DIR}/boot.ld")
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${FCN_CM3_LD_DIR}/boot.ld")
+    set_target_properties(${target} PROPERTIES
+        SUFFIX ".elf"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-boot")
+    fcn_target_defaults(${target} NO_COVERAGE)
+endforeach()
 
 # Planted defects (planted.c), three tests each, because one test cannot check both the report
 # and the status: CTest ignores the exit status of a test with PASS_REGULAR_EXPRESSION.
