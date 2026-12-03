@@ -27,8 +27,10 @@ THE BUILD ID. Every host program carries the build id of the tree it was built f
 the uncommitted changes for a tree that has them, in the submodules as well (a submodule moved
 to another commit, or a tracked file changed in one). tree_build_id() computes the id a binary
 built from the tree of a provenance carries, by the same rule; binary_build_id() asks a program
-(`<program> --version`); require_tree_build() refuses (BuildIdMismatch) a set of binaries, or of
-ids they reported (a node's statistics have "build_id"), of which one is not the tree's.
+(`<program> --version`), or, for an Arm ELF of the Cortex-M3 build, which cannot run on the host,
+reads the bytes of its fcn_build_id symbol from the file; require_tree_build() refuses
+(BuildIdMismatch) a set of binaries, or of ids they reported (a node's statistics have
+"build_id"), of which one is not the tree's.
 write_result() checks again just before and just after it writes, against the provenance it
 writes, and puts the previous file back if the tree changed in between.
 
@@ -71,7 +73,7 @@ from typing import Iterable, Mapping
 
 import numpy as np
 
-from . import paths
+from . import elf, paths
 
 
 # Travels with every result, because a number that left its README is still read by someone.
@@ -397,10 +399,52 @@ class BuildIdMismatch(RuntimeError):
 _VERSION_BUILD = re.compile(r"\bbuild (\S+)\s*$")
 
 
+#: The first bytes of an ELF file, its class (1: 32-bit) and where e_machine lies: at byte 18 in
+#: either class, after e_ident (16 bytes) and e_type (2).
+_ELF_MAGIC = b"\x7fELF"
+_ELF_CLASS_32 = 1
+_ELF_MACHINE_AT = 18
+
+
+def _is_arm_elf(binary: Path) -> bool:
+    """Whether `binary` is an ELF32 file for Arm (e_machine 40), a program of the Cortex-M3
+    build; False for anything else, a file that cannot be read included (the --version path
+    then says why)."""
+    try:
+        with open(binary, "rb") as handle:
+            head = handle.read(_ELF_MACHINE_AT + 2)
+    except OSError:
+        return False
+    return (len(head) == _ELF_MACHINE_AT + 2 and head[:4] == _ELF_MAGIC
+            and head[4] == _ELF_CLASS_32
+            and int.from_bytes(head[_ELF_MACHINE_AT:], "little") == elf.EM_ARM)
+
+
+def _arm_build_id(binary: Path) -> str:
+    """The build id an Arm ELF carries: the bytes of its fcn_build_id symbol (platform/common/
+    build_id.h, an array of char in the image's read-only data) up to the first NUL.
+    BuildIdMismatch if the file is damaged, has no such symbol, or holds no build id there."""
+    try:
+        raw = elf.read(binary).symbol_bytes("fcn_build_id")
+    except (OSError, elf.ElfError, KeyError) as error:
+        raise BuildIdMismatch(f"{binary} is an Arm ELF without a readable fcn_build_id symbol "
+                              f"({error}): it is no build of this tree's Cortex-M3 programs, or "
+                              "it is damaged") from error
+    text = raw.split(b"\0", 1)[0].decode("ascii", "replace")
+    if not BUILD_ID.match(text):
+        raise BuildIdMismatch(f"{binary}: its fcn_build_id holds {text!r}, which is no build id")
+    return text
+
+
 def binary_build_id(binary: Path) -> str:
-    """The build id `binary` (fcn_node, fcn_boot or fcn_flash) reports: the last word of the
-    first line of `binary --version`, after "build". BuildIdMismatch if the program does not
-    run, does not say, or says something that is no build id."""
+    """The build id `binary` reports or carries. A host program (fcn_node, fcn_boot or
+    fcn_flash) reports it as the last word of the first line of `binary --version`, after
+    "build". An ELF32 file for Arm (e_machine 40: the bootloader and the node of the cm3 build,
+    which cannot run here) carries it in its fcn_build_id symbol, read from the file
+    (fcn_tools.elf). BuildIdMismatch if the program does not run, does not say, or says
+    something that is no build id; for an Arm ELF, if the symbol cannot be read."""
+    if _is_arm_elf(binary):
+        return _arm_build_id(binary)
     try:
         run = subprocess.run([str(binary), "--version"], capture_output=True, text=True,
                              timeout=30, check=False, stdin=subprocess.DEVNULL)
