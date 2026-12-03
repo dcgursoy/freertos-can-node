@@ -59,6 +59,27 @@ foreach(fault no_select_table slot_write)
     fcn_target_defaults(${target} NO_COVERAGE)
 endforeach()
 
+# The FreeRTOS self-test (rtos_selftest.c) and the CAN stand-in's own test (can_selftest.c): the
+# node's platform layer under the kernel, at 0x0 in place of the bootloader (ld/boot.ld), which
+# QEMU loads with -kernel; run by tests/target/test_rtos_selftest_cm3.py and
+# test_can_standin_cm3.py. <build>/test-boot/fcn_<name>_cm3.elf. The kernel and the node's
+# platform are one group: the hooks call the kernel, the kernel the hooks. The self-test defines
+# its own IRQ31_Handler and never calls plat_can_*, so the stand-in (cm3_can.o) is linked only
+# into the CAN test.
+foreach(name rtos_selftest can_selftest)
+    set(target fcn_${name}_cm3)
+    add_executable(${target} ${name}.c)
+    target_link_libraries(${target} PRIVATE fcn_cm3_startup
+        "-Wl,--start-group" fcn_cm3_node fcn_cm3_board freertos_kernel "-Wl,--end-group")
+    target_link_options(${target} PRIVATE "-T${FCN_CM3_LD_DIR}/boot.ld"
+                        "-Wl,-Map=${CMAKE_BINARY_DIR}/test-boot/${target}.map")
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${FCN_CM3_LD_DIR}/boot.ld")
+    set_target_properties(${target} PROPERTIES
+        SUFFIX ".elf"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-boot")
+    fcn_target_defaults(${target} NO_COVERAGE)
+endforeach()
+
 # Planted defects (planted.c), three tests each, because one test cannot check both the report
 # and the status: CTest ignores the exit status of a test with PASS_REGULAR_EXPRESSION.
 #   cm3_planted_<defect>         the report: passes only if tools/cm3_run.py reports the defect

@@ -1,15 +1,17 @@
 """Fixtures of the target tests: the Cortex-M3 build on QEMU's mps2-an385 (pytest marker `target`).
 
-The tests need the cm3 build (scripts/test-target.sh builds it: the bootloader fcn_boot_cm3.elf
-and the test payloads of tests/cm3/payload), the flash tool of the host's release build and
+The tests need the cm3 build (scripts/test-target.sh builds it: the bootloader fcn_boot_cm3.elf,
+the test payloads of tests/cm3/payload, the node linked for each slot (<build>/node) and the
+FreeRTOS self-test of tests/cm3), the flash tool of the host's release build and
 qemu-system-arm (the link-contract tests only the build). Without them a test is skipped, or
-fails when FCN_REQUIRE_TARGET=1 (CI's target job). scripts/test-target.sh runs them after the unit tests in QEMU; scripts/test-system.sh
-leaves the marker out.
+fails when FCN_REQUIRE_TARGET=1 (CI's target job). scripts/test-target.sh runs them after the
+unit tests in QEMU; scripts/test-system.sh leaves the marker out.
 
 TargetBoard (the `board` fixture) is one board with one flash file, in the test's work directory
 (tests/conftest.py's `workdir`): the flash file is made with the flash tool (factory, stage) or
 written raw (factory_state(), for the images the flash tool refuses), and every power_on() is
-one QEMU process (fcn_tools.qemu) whose UART0 goes to run<N>/uart0.log. A run ends with a kill,
+one QEMU process (fcn_tools.qemu) whose UART0 goes to run<N>/uart0.log (UART1, the node's CAN
+mirror, to run<N>/uart1.bin). A run ends with a kill,
 a power-off, as soon as the console shows what the test waits for.
 
 TIMES. QEMU runs without -icount, as fast as the host lets it: a time here is never a figure,
@@ -78,10 +80,15 @@ def target_build() -> dict[str, Path]:
     found = {"boot": paths.cm3_boot_binary(), "flash_tool": paths.flash_tool_binary()}
     for fault in FAULT_BOOTS:
         found[f"boot_fault_{fault}"] = paths.cm3_fault_boot_binary(fault)
+    found["rtos_selftest"] = paths.cm3_rtos_selftest_binary()
+    found["can_selftest"] = paths.cm3_can_selftest_binary()
     for kind in PAYLOAD_KINDS:
         for slot in SLOT_LETTERS:
             found[f"{kind}_{slot}"] = paths.cm3_payload(kind, slot)
             found[f"{kind}_{slot}.elf"] = paths.cm3_payload(kind, slot, ".elf")
+    for slot in SLOT_LETTERS:
+        found[f"node_{slot}"] = paths.cm3_node(slot)
+        found[f"node_{slot}.elf"] = paths.cm3_node(slot, ".elf")
     for name, path in found.items():
         if not path.exists():
             _missing(f"{path} not found")
@@ -101,7 +108,8 @@ class TargetBoard:
     # ---------------------------------------------------------------------------- the images
 
     def payload(self, kind: str, slot: str) -> bytes:
-        """The raw payload of `kind` linked for `slot` ("a" or "b"): its vector table first."""
+        """The raw payload of `kind` (a PAYLOAD_KINDS, or "node": the node itself) linked for
+        `slot` ("a" or "b"): its vector table first."""
         return self.build[f"{kind}_{slot}"].read_bytes()
 
     @staticmethod

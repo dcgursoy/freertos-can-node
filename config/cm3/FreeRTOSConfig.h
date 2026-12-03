@@ -47,4 +47,13 @@
 /* ------------------------------------------------------------------- run-time stats */
 #define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS()
 
+/* -------------------------------------------------------------- the port's handlers */
+/* The port's three exception handlers under the names of the board's vector table
+ * (platform/cm3/cm3_startup.c), which holds weak defaults for them: the port defines these
+ * names, so its handlers are the ones in the table, and xPortStartScheduler()'s check of the
+ * table (configCHECK_HANDLER_INSTALLATION, on by default) compares the same functions. */
+#define vPortSVCHandler     SVC_Handler
+#define xPortPendSVHandler  PendSV_Handler
+#define xPortSysTickHandler SysTick_Handler
+
 #endif /* FREERTOS_CONFIG_H */

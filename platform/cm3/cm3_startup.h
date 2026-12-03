@@ -17,10 +17,11 @@
  * reset handler; HardFault, MemManage, BusFault, UsageFault and DebugMonitor to the entry of
  * cm3_exception() (cm3_reset.h: a FATAL line, the reason into the cell, a reset); NMI, SVCall,
  * PendSV, SysTick and the interrupts the board uses to NMI_Handler, SVC_Handler,
- * PendSV_Handler, SysTick_Handler, UART0_TX_Handler, UART1_TX_Handler, TIMER0_Handler and
- * IRQ31_Handler, each a weak alias of that same entry, which a program replaces by defining the
- * name (cm3_exception() treats NMI as the watchdog's first expiry); every other interrupt to the
- * entry as well, as unexpected. Reserved entries are 0.
+ * PendSV_Handler, SysTick_Handler, UART0_TX_Handler, UART1_TX_Handler, TIMER0_Handler,
+ * TIMER1_Handler (defined by tests/cm3/rtos_selftest.c only) and IRQ31_Handler, each a weak
+ * alias of that same entry, which a program replaces by defining the name (cm3_exception()
+ * treats NMI as the watchdog's first expiry); every other interrupt to the entry as well, as
+ * unexpected. Reserved entries are 0.
  */
 #ifndef FCN_CM3_STARTUP_H
 #define FCN_CM3_STARTUP_H
@@ -51,6 +52,16 @@ const cm3_entry_state_t *cm3_startup_entry(void);
  *  lowest word that no longer holds the paint. */
 uint32_t cm3_msp_size_bytes(void);
 uint32_t cm3_msp_peak_bytes(void);
+
+/** The address this program's vector table is linked at: 0x0 for the bootloader, its slot's
+ *  payload (slot + 256 in the flash) for an image. */
+uint32_t cm3_vector_table(void);
+
+/** Paint the whole main stack again, from its bottom to its top. Only when nothing lives on it:
+ *  in Thread mode on the process stack (a task, once the scheduler runs) with every interrupt
+ *  masked, so that no handler is active or can push a frame while the paint is laid
+ *  (cm3_stack.h, THE MAIN STACK). */
+void cm3_msp_repaint_all(void);
 
 /** The reset handler: the entry of every program (word 1 of its table). */
 void Reset_Handler(void);

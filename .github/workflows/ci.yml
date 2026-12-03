@@ -129,13 +129,14 @@ jobs:
             build/runner-results/
 
   target:
-    name: Cortex-M3 build, unit tests and boot scenarios in QEMU (mps2-an385)
+    name: Cortex-M3 build, unit tests, boot and node scenarios in QEMU (mps2-an385)
     # In parallel with the check job: nothing here needs its results. The tools are pinned by the
     # runner image (Ubuntu 24.04's packages); the step below prints their versions, which the
     # results depend on.
     runs-on: ubuntu-24.04
-    # Stops a run that hangs. On the laptop the target's unit tests take about 30 s and the boot
-    # scenarios, serially, about 20 s, after the builds; the runner's time is not measured yet.
+    # Stops a run that hangs. On the laptop the target's unit tests take about 30 s and the
+    # pytest part (link contract, self-test, boot and node scenarios; node A alone runs 40 s of
+    # guest time), serially, about 75 s, after the builds; the runner's time is not measured yet.
     timeout-minutes: 30
     env:
       FCN_BUILD_ROOT: ${{ github.workspace }}/build
@@ -166,7 +167,7 @@ jobs:
           python3 --version
 
       # The runner (tools/cm3_run.py) and the bug log's target entries use the standard library
-      # only; the boot scenarios (tests/target, pytest) need the project's environment.
+      # only; the boot and node scenarios (tests/target, pytest) need the project's environment.
       - name: Python environment
         run: scripts/setup-python.sh
 
@@ -176,7 +177,7 @@ jobs:
       - name: Static analysis of the cm3 build (cppcheck, MISRA addon, clang-tidy, nano formats, self-test)
         run: scripts/static-analysis.sh --target cm3
 
-      - name: Unit tests, planted defects, link contract and boot scenarios in QEMU
+      - name: Unit tests, planted defects, link contract, self-test, boot and node scenarios in QEMU
         # The scenarios build the host's flash tool (release preset) for their flash files.
         run: scripts/test-target.sh
 
@@ -190,7 +191,8 @@ jobs:
           name: target-results
           if-no-files-found: warn
           # test-results/ holds the JUnit files, the runner's reports (decoded FATAL lines), and
-          # target-logs/: each scenario's UART0 logs, and its flash files when it failed.
+          # target-logs/: each scenario's UART0 logs and UART1 files (the node's CAN mirror),
+          # and its flash files when it failed.
           path: |
             build/cm3/test-results/
             build/analysis-cm3/*.log

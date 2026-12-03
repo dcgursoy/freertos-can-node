@@ -112,13 +112,9 @@ add_subdirectory(app)
 if(FCN_PLATFORM STREQUAL "posix")
     add_subdirectory(platform/posix)
 else()
-    # The target's platform layer: the board and the bootloader (platform/cm3). Nothing links
-    # the kernel or the application yet (the node is M5). Both are built anyway, so that every
-    # one of their objects compiles for the target: the application with the project's warnings
-    # as errors, the kernel with its own flags.
+    # The target's platform layer: the board, the bootloader and the node, linked once per slot
+    # (platform/cm3).
     add_subdirectory(platform/cm3)
-    add_custom_target(fcn_cm3_compile_check ALL)
-    add_dependencies(fcn_cm3_compile_check freertos_kernel fcn_app)
 endif()
 
 # ---------------------------------------------------------------- tests

@@ -12,13 +12,24 @@
 #     files and the boot scenarios, the bootloader starting the test payloads of tests/cm3/payload
 #     from flash files made by the host's flash tool (built here from the release preset, the
 #     flash tool only), and the bootloader's answer to a failed check before the jump, with the
-#     fault-injection bootloaders of tests/cm3 (<build>/test-boot). Serially, because QEMU runs without -icount: a loaded host can let a
-#     watchdog expire (the tests say "host load?" when one does unexpectedly).
+#     fault-injection bootloaders of tests/cm3 (<build>/test-boot), and the FreeRTOS self-test
+#     (tests/cm3/rtos_selftest.c: time across a wrap, critical sections, the log ring, also with
+#     a task and an interrupt against each other, the high-water mark, each fatal path sending
+#     what the ring held before its FATAL line, each fatal reason read by the next start), the
+#     CAN stand-in's own test
+#     (tests/cm3/can_selftest.c: bus order, the refusal at 8 outstanding frames, the abort
+#     mark, invalid frames, the UART1 mirror), and the node scenarios (the
+#     node linked for slot A and for slot B, <build>/node: node A adopted for 40 s across the
+#     tick wrap, its CAN frames read back from the UART1 mirror and decoded with the DBC and E2E,
+#     its stacks read by the node and from the stopped guest; node B staged and confirmed; a
+#     faulting trial rolled back behind node A). Serially, because QEMU runs without -icount: a
+#     loaded host can let a watchdog expire (the tests say "host load?" when one does
+#     unexpectedly).
 #
 # Reports in <build>/test-results/: ctest-cm3.xml and pytest-target.xml (JUnit); per unit-test
 # program the QEMU command line, the program's output and the runner's report in cm3-runs/; per
-# boot scenario the UART0 log of every QEMU run in target-logs/<test>/ (and the flash files, if
-# the test failed).
+# boot or node scenario the UART0 log and the UART1 file (the node's CAN mirror) of every QEMU run
+# in target-logs/<test>/ (and the flash files, if the test failed).
 #
 # Without the cross toolchain, newlib for it or QEMU the script says so and exits 0; with
 # FCN_REQUIRE_TARGET=1 (CI's target job) it fails instead. The same holds for pytest and the
@@ -74,7 +85,7 @@ cmake --preset release -S "$FCN_ROOT" -B "$release" >"$release.configure.log" 2>
 }
 cmake --build "$release" --target fcn_flash_program
 
-echo "==> link contract and boot scenarios in QEMU (pytest -m target, serially)"
+echo "==> link contract, boot and node scenarios in QEMU (pytest -m target, serially)"
 cd "$FCN_ROOT"
 results="$dir/test-results"
 PYTHONPATH="$FCN_ROOT/tools${PYTHONPATH:+:$PYTHONPATH}" \

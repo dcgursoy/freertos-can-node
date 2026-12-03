@@ -55,6 +55,16 @@ static inline uint32_t cm3_msp(void)
     return value;
 }
 
+/** BASEPRI as it is: the priority value at and below which a critical section of the FreeRTOS
+ *  port holds interrupts off (configMAX_SYSCALL_INTERRUPT_PRIORITY), 0 outside one. */
+static inline uint32_t cm3_basepri(void)
+{
+    uint32_t value;
+
+    __asm__ volatile("mrs %0, basepri" : "=r"(value));
+    return value;
+}
+
 /** The number of the exception being handled (IPSR), 0 in Thread mode. */
 static inline uint32_t cm3_ipsr(void)
 {

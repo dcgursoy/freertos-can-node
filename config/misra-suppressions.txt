@@ -55,6 +55,10 @@ misra-c2012-11.4:*/platform/cm3/cm3_jump.c
 misra-c2012-11.4:*/platform/cm3/cm3_reset.c
 misra-c2012-11.4:*/platform/cm3/cm3_uart.c
 misra-c2012-11.4:*/platform/cm3/cm3_flash.c
+misra-c2012-11.4:*/platform/cm3/cm3_log_ring.c
+misra-c2012-11.4:*/platform/cm3/cm3_can.c
+misra-c2012-11.4:*/platform/cm3/node_main_cm3.c
+misra-c2012-11.4:*/platform/cm3/cm3_stack.c
 
 // Advisory rule 11.5 (conversion from pointer to void) in the two adapters of the board that
 // implement a project interface with a void *ctx, as lib/flash/nor.c and lib/bootimg/bootimg.c

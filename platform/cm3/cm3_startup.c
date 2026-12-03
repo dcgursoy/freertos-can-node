@@ -37,7 +37,14 @@ void SysTick_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void UART0_TX_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void UART1_TX_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void TIMER0_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
+void TIMER1_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void IRQ31_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
+
+/* The fatal paths' flush (cm3_reset.h), for a program without the node's log ring: it writes
+ * every line polled, so there is nothing to flush. The ring (cm3_log_ring.c) replaces it. */
+__attribute__((weak)) void cm3_fatal_flush(void)
+{
+}
 
 _Noreturn void cm3_start(uint32_t msp, uint32_t primask, uint32_t control);
 
@@ -78,7 +85,7 @@ __attribute__((section(".vectors"), used)) static const uintptr_t s_vectors[48] 
     ENTRY(UART1_TX_Handler), /* 19: IRQ 3, UART1 TX */
     IRQS_4,                  /* 20-23: IRQ 4-7 */
     ENTRY(TIMER0_Handler),   /* 24: IRQ 8, timer 0 */
-    EXCEPTION,               /* 25: IRQ 9 */
+    ENTRY(TIMER1_Handler),   /* 25: IRQ 9, timer 1 (only the FreeRTOS self-test uses it) */
     EXCEPTION,               /* 26: IRQ 10 */
     EXCEPTION,               /* 27: IRQ 11 */
     IRQS_4,                  /* 28-31: IRQ 12-15 */
@@ -137,6 +144,21 @@ static void paint_stack(void)
     const size_t words = words_between(__stack_bottom, __stack_top);
 
     for (size_t i = 0U; (i < words) && (((uint32_t)(uintptr_t)&bottom[i]) < limit); i++) {
+        bottom[i] = CM3_STACK_PAINT;
+    }
+}
+
+uint32_t cm3_vector_table(void)
+{
+    return (uint32_t)(uintptr_t)s_vectors;
+}
+
+void cm3_msp_repaint_all(void)
+{
+    volatile uint32_t *const bottom = __stack_bottom;
+    const size_t words = words_between(__stack_bottom, __stack_top);
+
+    for (size_t i = 0U; i < words; i++) {
         bottom[i] = CM3_STACK_PAINT;
     }
 }

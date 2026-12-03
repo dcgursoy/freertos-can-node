@@ -63,7 +63,7 @@ step "unit tests that start threads, under ThreadSanitizer"
 step "coverage of lib/ and platform/common/"
 "$here/coverage.sh"
 
-step "target: unit tests, link contract and boot scenarios in QEMU"
+step "target: unit tests, link contract, boot and node scenarios in QEMU"
 "$here/test-target.sh"
 
 step "system tests"

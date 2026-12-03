@@ -53,13 +53,15 @@ _Noreturn void plat_reset(plat_reset_reason_t reason)
     }
     s_resetting = true;
 
-    cm3_uart_puts(UART0_BASE, "reset: ");
-    cm3_uart_puts(UART0_BASE, retained_reason_name(reason));
-    cm3_uart_puts(UART0_BASE, "\n");
-
+    /* The report first (the node's: what its log ring still holds, then the stack report), so
+     * that the reset's own line is the last one. */
     if (s_report != NULL) {
         s_report(reason);
     }
+
+    cm3_uart_puts(UART0_BASE, "reset: ");
+    cm3_uart_puts(UART0_BASE, retained_reason_name(reason));
+    cm3_uart_puts(UART0_BASE, "\n");
 
     cm3_retained_note_reset(reason);
     cm3_system_reset();
@@ -131,6 +133,9 @@ _Noreturn void cm3_exception(const uint32_t *frame, uint32_t exc_return)
     if (ipsr == EXC_NMI) {
         cm3_retained_note_reset(PLAT_RESET_WATCHDOG);
     }
+
+    /* What was logged before the failure comes out before its line (cm3_reset.h). */
+    cm3_fatal_flush();
 
     line.length = 0U;
     put_text(&line, "FATAL ");

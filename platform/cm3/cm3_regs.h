@@ -18,6 +18,9 @@
 
 /* NOLINTNEXTLINE(performance-no-int-to-ptr): memory-mapped registers */
 #define CM3_REG(address) (*(volatile uint32_t *)(address))
+/* The same for a register that is accessed a byte at a time (the NVIC's priorities). */
+/* NOLINTNEXTLINE(performance-no-int-to-ptr): memory-mapped registers */
+#define CM3_REG8(address) (*(volatile uint8_t *)(address))
 
 /** The clock of the CPU and of every peripheral below, in Hz. */
 #define CM3_CLOCK_HZ 25000000U
@@ -37,6 +40,7 @@
  * counts a shift by 8 or more as out of range. */
 #define ICSR_PENDSTCLR    0x02000000U
 #define ICSR_PENDSVCLR    0x08000000U
+#define ICSR_PENDSVSET    0x10000000U
 #define AIRCR_VECTKEY     0x05FA0000U
 #define AIRCR_SYSRESETREQ 0x00000004U
 #define CCR_DIV_0_TRP     0x00000010U
@@ -50,6 +54,24 @@
 #define NVIC_ICER0 CM3_REG(0xE000E180U)
 #define NVIC_ISPR0 CM3_REG(0xE000E200U)
 #define NVIC_ICPR0 CM3_REG(0xE000E280U)
+/* The priority of external interrupt n, one byte each: the top 3 bits are implemented on the
+ * CMSDK Cortex-M3, all 8 in QEMU. */
+#define NVIC_IPR(n) CM3_REG8(0xE000E400U + (uint32_t)(n))
+
+/* The node's interrupts, by priority (lower value, more urgent). Each is a multiple of 0x20 with
+ * bit 0 clear: the same with the 3 bits of the CMSDK Cortex-M3 and QEMU's 8.
+ * configMAX_SYSCALL_INTERRUPT_PRIORITY (config/cm3/FreeRTOSConfig.h) is 0xA0: timer 0 lies
+ * above it, is never held off by a critical section and calls no kernel function; the others
+ * lie below it and may call the FROM_ISR API. PendSV and SysTick are 0xFF (the port's). */
+#define CM3_PRIO_TIMER0 0x80U /* the time base's wrap count */
+#define CM3_PRIO_CAN    0xC0U /* IRQ 31, the CAN stand-in */
+#define CM3_PRIO_UART   0xE0U /* the console's and the CAN mirror's transmit drains */
+
+/* The bits of the node's interrupts in ISER0, ICER0, ISPR0 and ICPR0 (literals, see above). */
+#define NVIC_BIT_UART0_TX 0x00000002U /* IRQ 1 */
+#define NVIC_BIT_UART1_TX 0x00000008U /* IRQ 3 */
+#define NVIC_BIT_TIMER0   0x00000100U /* IRQ 8 */
+#define NVIC_BIT_SOFT     0x80000000U /* IRQ 31 */
 
 /* ---------------------------------------------------------------------------------- SysTick */
 #define SYST_CSR CM3_REG(0xE000E010U)
@@ -68,17 +90,45 @@
 #define TIMER_CTRL_IRQEN  0x08U
 #define TIMER0_IRQ        8U
 
+/* --------------------------------------------------------------- CMSDK timer 1 (IRQ 9) */
+/* The same timer. The product does not use it; the FreeRTOS self-test (tests/cm3/
+ * rtos_selftest.c) takes it as an interrupt that arrives independently of the code it
+ * interrupts. */
+#define TIMER1_CTRL      CM3_REG(0x40001000U)
+#define TIMER1_VALUE     CM3_REG(0x40001004U)
+#define TIMER1_RELOAD    CM3_REG(0x40001008U)
+#define TIMER1_INTSTATUS CM3_REG(0x4000100CU)
+#define TIMER1_IRQ       9U
+#define NVIC_BIT_TIMER1  0x00000200U /* IRQ 9 */
+
 /* ---------------------------------------------------------------------------- CMSDK UARTs */
 #define UART0_BASE 0x40004000U
 #define UART1_BASE 0x40005000U
 
-#define UART_DATA(base)    CM3_REG((base) + 0x000U)
-#define UART_STATE(base)   CM3_REG((base) + 0x004U)
-#define UART_CTRL(base)    CM3_REG((base) + 0x008U)
-#define UART_BAUDDIV(base) CM3_REG((base) + 0x010U)
+#define UART_DATA(base)      CM3_REG((base) + 0x000U)
+#define UART_STATE(base)     CM3_REG((base) + 0x004U)
+#define UART_CTRL(base)      CM3_REG((base) + 0x008U)
+#define UART_INTSTATUS(base) CM3_REG((base) + 0x00CU) /* read: pending; write 1: clear */
+#define UART_BAUDDIV(base)   CM3_REG((base) + 0x010U)
 
-#define UART_STATE_TXFULL 0x01U
-#define UART_CTRL_TX_EN   0x01U
+#define UART_STATE_TXFULL  0x01U
+#define UART_CTRL_TX_EN    0x01U
+#define UART_CTRL_TX_INTEN 0x04U
+#define UART_INTSTATUS_TX  0x01U
+/* The transmit interrupts. QEMU 8.2.2's hw/arm/mps2.c wires UART n's receive interrupt to IRQ
+ * 2n and its transmit interrupt to 2n + 1 (uartirq[] = {0, 2, 4, 18, 20}). Its model
+ * (hw/char/cmsdk-apb-uart.c) sets INTSTATUS.TX when a byte has been sent with CTRL.TX_INTEN set
+ * and holds the line high until INTSTATUS.TX is cleared; enabling TX_INTEN with nothing sent
+ * raises nothing, so a writer starts a drain by pending the interrupt itself (ISPR). */
+#define UART0_TX_IRQ 1U
+#define UART1_TX_IRQ 3U
+
+/* --------------------------------------------------------------- IRQ 31, software only */
+/* No device drives IRQ 31 of the AN385: QEMU 8.2.2's hw/arm/mps2.c connects IRQs 0-5 and 18-21
+ * (UARTs), 8 and 9 (timers), 10 (dual timer), 11 and 24 (SPI), 12 (UART overflows), 13
+ * (LAN9118) and 22 (ADC SPI), and nothing above 24 for this board (checked in the v8.2.2 tag).
+ * The node's CAN stand-in (cm3_can.c) pends it through ISPR0. */
+#define CM3_SOFT_IRQ 31U
 /* QEMU's model sends at once, whatever BAUDDIV says, but refuses a value below 16 with a
  * warning. 25 MHz / 115200 rounded down: the divisor a real AN385 would use. */
 #define UART_BAUDDIV_115200 217U

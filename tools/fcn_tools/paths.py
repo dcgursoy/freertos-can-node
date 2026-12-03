@@ -67,10 +67,29 @@ def cm3_fault_boot_binary(fault: str) -> Path:
     return build_root() / "cm3" / "test-boot" / f"fcn_boot_cm3_fault_{fault}.elf"
 
 
+def cm3_rtos_selftest_binary() -> Path:
+    """The FreeRTOS self-test of the cm3 build (tests/cm3/rtos_selftest.c): a program at 0x0
+    that QEMU loads in place of the bootloader. For the target tests only."""
+    return build_root() / "cm3" / "test-boot" / "fcn_rtos_selftest_cm3.elf"
+
+
+def cm3_can_selftest_binary() -> Path:
+    """The CAN stand-in's own test of the cm3 build (tests/cm3/can_selftest.c): a program at 0x0
+    that QEMU loads in place of the bootloader. For the target tests only."""
+    return build_root() / "cm3" / "test-boot" / "fcn_can_selftest_cm3.elf"
+
+
 def cm3_payload(kind: str, slot: str, suffix: str = ".bin") -> Path:
     """A test payload of the cm3 build (tests/cm3/payload): `kind` good, reset, fault, hang or
     nmihang, linked for `slot` "a" or "b"; ".bin" the raw payload to pack, ".elf" the program."""
     return build_root() / "cm3" / "payloads" / f"payload_{kind}_{slot}{suffix}"
+
+
+def cm3_node(slot: str, suffix: str = ".bin") -> Path:
+    """The node of the cm3 build (platform/cm3/node_main_cm3.c), linked for `slot` "a" or "b":
+    ".bin" the raw payload to pack for mps2-an385, ".elf" the program (its symbols, its build
+    id)."""
+    return build_root() / "cm3" / "node" / f"fcn_node_cm3_{slot}{suffix}"
 
 
 def results_dir() -> Path:

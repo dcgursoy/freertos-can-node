@@ -7,8 +7,11 @@ from an ELF. So:
     (a loaded segment over it would be restored at every reset, and the reason lost);
   - every PT_LOAD of fcn_boot_cm3, its whole memory size from p_paddr, lies in BOOT (0x0, 64
     KiB), none in the PSRAM that holds the flash; the same for the fault-injection bootloaders of
-    the tests (tests/cm3/CMakeLists.txt), which only fcn_boot_cm3 must not be;
-  - each image's vector table is at its slot + 0x100 and 192 bytes long;
+    the tests (tests/cm3/CMakeLists.txt), which only fcn_boot_cm3 must not be, and for the
+    FreeRTOS self-test, which QEMU loads in the bootloader's place;
+  - each image's vector table is at its slot + 0x100 and 192 bytes long, and nothing of it is
+    loaded outside its slot: the test payloads and the node (platform/cm3/node_main_cm3.c),
+    each linked for slot A and for slot B;
   - in each raw payload (what is packed into a slot), word 0 lies in the RAM and words 1 to 47
     are 0 or odd inside the payload: the checks of lib/bootimg/bootimg_entry.h, written again
     here from design section 7 as a second implementation.
@@ -34,9 +37,14 @@ CPU_BASE = 0x21000000
 TABLE_WORDS = 48
 TABLE_SIZE = TABLE_WORDS * 4
 KINDS = ("good", "reset", "fault", "hang", "nmihang")
+#: The images linked per slot: the test payloads, and the node itself.
+IMAGES = (*KINDS, "node")
 SLOT_INDEX = {"a": 0, "b": 1}
+#: The programs QEMU loads with -kernel: the bootloaders, and the FreeRTOS self-test
+#: (tests/cm3/rtos_selftest.c), which is loaded in their place and whose cell has to survive
+#: its own resets just the same.
 BOOTLOADERS = ("fcn_boot_cm3", "fcn_boot_cm3_fault_no_select_table",
-               "fcn_boot_cm3_fault_slot_write")
+               "fcn_boot_cm3_fault_slot_write", "fcn_rtos_selftest_cm3")
 #: What a fault-injection bootloader's first lines say (boot_main_cm3.c, FAULT INJECTION).
 FAULT_MARK = b"fault-injection build"
 
@@ -45,10 +53,16 @@ def _elves(target_build) -> dict[str, elf.ElfFile]:
     files = {"fcn_boot_cm3": elf.read(target_build["boot"])}
     for fault in ("no_select_table", "slot_write"):
         files[f"fcn_boot_cm3_fault_{fault}"] = elf.read(target_build[f"boot_fault_{fault}"])
-    for kind in KINDS:
+    files["fcn_rtos_selftest_cm3"] = elf.read(target_build["rtos_selftest"])
+    for kind in IMAGES:
         for slot in SLOT_INDEX:
-            files[f"payload_{kind}_{slot}"] = elf.read(target_build[f"{kind}_{slot}.elf"])
+            files[_image_name(kind, slot)] = elf.read(target_build[f"{kind}_{slot}.elf"])
     return files
+
+
+def _image_name(kind: str, slot: str) -> str:
+    """The name of an image's ELF: fcn_node_cm3_<slot> for the node, payload_<kind>_<slot>."""
+    return f"fcn_node_cm3_{slot}" if kind == "node" else f"payload_{kind}_{slot}"
 
 
 @pytest.fixture(scope="module")
@@ -104,9 +118,9 @@ def test_only_the_tests_bootloaders_hold_a_fault(target_build):
 
 
 def test_each_image_has_its_192_byte_table_at_its_slot_plus_0x100(elves):
-    for kind in KINDS:
+    for kind in IMAGES:
         for slot, index in SLOT_INDEX.items():
-            image = elves[f"payload_{kind}_{slot}"]
+            image = elves[_image_name(kind, slot)]
             table = CPU_BASE + flash_format.SLOTS[index][0] + image_format.HEADER_SIZE
             vectors = image.section(".vectors")
             assert (vectors.addr, vectors.size) == (table, TABLE_SIZE), f"{kind}_{slot}"
@@ -119,7 +133,7 @@ def test_each_image_has_its_192_byte_table_at_its_slot_plus_0x100(elves):
                 assert segment.paddr + segment.filesz <= slot_start + flash_format.SLOTS[index][1]
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", IMAGES)
 @pytest.mark.parametrize("slot", sorted(SLOT_INDEX))
 def test_each_payload_table_points_into_the_ram_and_its_own_code(target_build, kind, slot):
     raw = target_build[f"{kind}_{slot}"].read_bytes()
@@ -140,3 +154,20 @@ def test_each_payload_table_points_into_the_ram_and_its_own_code(target_build, k
     # The ELF's table is the payload's first 192 bytes.
     image = elf.read(target_build[f"{kind}_{slot}.elf"])
     assert image.read(table, TABLE_SIZE) == raw[:TABLE_SIZE]
+
+
+@pytest.mark.parametrize("slot", sorted(SLOT_INDEX))
+def test_the_node_keeps_its_ram_below_its_main_stack_and_the_cell(elves, slot):
+    """The node's RAM (.data, .bss, the heap and the task stacks among them) ends below the main
+    stack, which ends at the cell: what image.ld asserts at the link, read again from the ELF.
+    The RAM is 127.75 KiB below the cell (design section 4)."""
+    image = elves[_image_name("node", slot)]
+    assert image.symbol("__stack_top").value == CELL
+    ram = [section for section in image.sections
+           if section.size and RAM_START <= section.addr < CELL and section.name != ".retained"]
+    assert ram, "no section in the RAM"
+    end = max(section.addr + section.size for section in ram)
+    stack = image.symbol("__stack_bottom").value
+    assert end <= stack < CELL, (f"the RAM sections end at 0x{end:08x}, the main stack starts at "
+                                 f"0x{stack:08x}")
+    assert CELL - RAM_START == 127 * 1024 + 768
