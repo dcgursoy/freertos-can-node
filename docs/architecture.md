@@ -74,7 +74,16 @@ against the 4096 bytes (512 words of 8 bytes) it was created with, under the flo
 transports (4648 bytes in the SocketCAN download and on the idle UDP bus, 2824 bytes in the four
 other conditions, the two runs without the trace among them), and the idle task used 2072 bytes
 against its 2048 in all eight: host depths with x86-64 frames and the port's signal frames, not
-an overflow of the target, whose high-water marks phase 7 measures.
+an overflow of the target. On the target, the Cortex-M3 build in QEMU, 512 words are 2,048
+bytes (2,044 or 2,048 usable, as the port aligns the top down to 8), and the kernel's
+high-water marks (`stacks` in [results/target.json](../results/target.json), the deepest point
+seen in 15 runs of three workloads, not a bound) leave every task a margin: the flash task's
+1,340 bytes are the deepest, a margin of 644 bytes after a 64-byte reserve, in the confirm of a
+trial; then health 924 of 2,044 bytes, process 476, sensor and can_tx 292, can_rx and diag 260,
+and the idle task 196 of its 1,020. can_rx, diag and flash are marked "deep paths not
+exercised: no bus": the target has no CAN bus, so no frame was received, no diagnostic request
+served and no download written, and their peaks are those of the paths that ran
+([target.md](target.md#the-measured-figures)).
 
 **Why the flash task is the lowest.** A flash operation is synchronous and slow: the driver of a
 serial NOR polls the part's busy flag, and the host's flash blocks the calling task one tick at a
@@ -395,9 +404,15 @@ job from the node's host-only trace ([bench/node_timing.py](../bench/node_timing
 a Cortex-M3. The final run's figures per task, transport and condition are in
 [results/node_timing.json](../results/node_timing.json) (`cpu.tasks`), host figures next to the
 design budgets, not in their place. Phase 7 builds the node for a Cortex-M3 under QEMU, which
-is not cycle-accurate either. "Schedulable" therefore means: schedulable as long as no job runs
-longer than its
-budget.
+is not cycle-accurate either, so the budgets stay design figures there too. QEMU runs it without
+-icount, as fast as the host lets it: in the final run it executed a median of 1,944.6 guest
+instructions per microsecond of the board's timer, where a 25 MHz Cortex-M3 retires at most 25
+(`summary.qemu` in [results/target.json](../results/target.json), a figure of QEMU on that host,
+never of the node). -icount would not help: with sleep=off SysTick ran at half the rate of timer 0
+when it was tried, so the kernel's tick and the node's time (from timer 0) would disagree by a
+factor of 2, and with sleep=on QEMU's time is real time anyway (the module text of
+[tools/fcn_tools/qemu.py](../tools/fcn_tools/qemu.py); the finding has no figure in the results).
+"Schedulable" therefore means: schedulable as long as no job runs longer than its budget.
 
 ### How the node's tasks are modelled
 

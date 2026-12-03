@@ -659,9 +659,36 @@ simulation control command `sensor.hang on|spin|off` makes every read of the fro
   `.data`, so that neither the start-up code's zeroing nor its copying from flash touches it. The
   same magic, version and CRC tell a cell from the garbage of a power-on. The bootloader shares
   the cell with the application (the hand-off, phase 4), so both linker scripts need it at the
-  same address (phase 7).
+  same address. The Cortex-M3 build of phase 7 has it so: the cell is at 0x2001FF00 in the
+  bootloader and in both images, placed once in a NOLOAD section of
+  [platform/cm3/ld/memory.ld](../platform/cm3/ld/memory.ld), which every linker script includes,
+  with a linker ASSERT of its address (memory.ld:46), and the link contract checks in every ELF
+  that it lies there in a section no segment loads
+  ([tests/target/test_link_contract.py](../tests/target/test_link_contract.py):82).
 - **The DTCs** are read and cleared over UDS (phase 5) as they are; keeping them across a
   reset would need a function that restores a saved state, which this project does not add.
+
+The STM32 above is an example of a part with a reset-cause register. **The target of phase 7,
+QEMU's AN385** ([target.md](target.md#reset-causes-and-the-retained-cell)), has none, so there
+the cell is the only source of the reset cause:
+
+- A software reset (`plat_reset()`) writes its reason into the cell and then sets SYSRESETREQ;
+  HardFault, MemManage, BusFault, UsageFault and an unexpected exception write IMAGE_FAULT; a
+  new QEMU process starts with RAM zeroed, which fails the magic and reads as POWER_ON
+  ([platform/cm3/cm3_reset.h](../platform/cm3/cm3_reset.h),
+  [cm3_retained.h](../platform/cm3/cm3_retained.h)).
+- The watchdog is the CMSDK watchdog, whose first expiry raises the NMI and whose second resets
+  the system. The NMI handler writes WATCHDOG into the cell and seals it **first**, then flushes
+  the log and resets (cm3_reset.c:132-135), so the reason survives even if what follows fails.
+- **The known limit:** if the NMI handler fails before it has written the reason, the second
+  expiry resets the system with nothing written, and the next start reads the reason that start
+  left in the cell, POWER_ON. A reset-cause register would still say watchdog there. Writing
+  first keeps that window as short as it can be. It is tested with a test payload whose own NMI
+  handler hangs at once: its trial is rolled back with every start reading POWER_ON
+  ([tests/target/test_boot_cm3.py](../tests/target/test_boot_cm3.py):153).
+- The fault and NMI paths flush the log but print no stack report, a deviation from the design:
+  walking the kernel's task list after a fault could fault again inside the handler
+  (cm3_reset.h).
 
 ## Measured on the development laptop
 

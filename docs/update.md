@@ -37,15 +37,20 @@ node running ([the download over the bus](#the-download-over-the-bus), and
 | The image format | [lib/image](../lib/image/image.h), [lib/sha256](../lib/sha256/sha256.h) | the 256-byte header, validation in steps |
 | Boot control and the slot writer | [lib/boot](../lib/boot/boot.h) | the metadata log, every state change, the calls of a download |
 | The validator | [lib/bootimg](../lib/bootimg/bootimg.h) | lib/image's validation as lib/boot's callback, the image id |
-| The bootloader | [platform/posix/boot_main.c](../platform/posix/boot_main.c) (`fcn_boot`) | select, hand-off, jump |
+| The bootloader | [platform/posix/boot_main.c](../platform/posix/boot_main.c) (`fcn_boot`); on the Cortex-M3, [boot_main_cm3.c](../platform/cm3/boot_main_cm3.c) ([target.md](target.md)) | select, hand-off, jump |
 | The hand-off | [plat_retained.h](../platform/include/plat_retained.h) | four words of the retained cell |
 | The node's side | [app/update.h](../app/update.h), THE UPDATE in [app/app.c](../app/app.c) | the confirm of a trial, the flash task, UPDATE_ROLLBACK |
 | The flash tool | [platform/posix/flash_tool.c](../platform/posix/flash_tool.c) (`fcn_flash`) | factory, stage, info |
 | Second implementations | [tools/fcn_tools/image.py](../tools/fcn_tools/image.py), [tools/fcn_tools/flash.py](../tools/fcn_tools/flash.py) | the image format and the flash file, written from this text |
 
-Everything in `lib/` is portable C11 without an operating system, allocation or globals; what
-belongs to the host (the layout, the file, the waits, the jump) is behind the platform layer, so
-that phase 7's Cortex-M3 build replaces only that.
+Everything in `lib/` is portable C11 without an operating system or allocation, and without
+global state but lib/log's sink, clock and level (three file-scope variables, lib/log/log.c:7-9);
+what belongs to the host (the layout, the file, the waits, the jump) is behind the platform
+layer. The Cortex-M3 build of phase 7 ([target.md](target.md)) replaces only that: app/ and the
+lib/ code of the host build are unchanged, lib/bootimg gained the pure entry checks of an image
+that runs in place ([bootimg_entry.h](../lib/bootimg/bootimg_entry.h)), the pure parts both
+builds share moved to [platform/common](../platform/common), and the board's own are in
+[platform/cm3](../platform/cm3).
 
 ## The flash
 
@@ -55,7 +60,10 @@ on three things: a model of a NOR part over a buffer ([lib/flash/nor.h](../lib/f
 used by the unit tests; the host's flash, that model over a file
 ([plat_flash.h](../platform/include/plat_flash.h),
 [posix_flash.c](../platform/posix/posix_flash.c)), used by the node, the bootloader and the
-tools; and, in phase 7, the driver of a real part.
+tools; and the Cortex-M3 build's flash, the same model over the PSRAM of QEMU's AN385
+([cm3_flash.h](../platform/cm3/cm3_flash.h)). There is no driver of a real part: the AN385 has
+no flash part (every memory QEMU models for it is RAM, [target.md](target.md#the-memory-map)),
+so phase 7 has no part to drive.
 
 ### The device interface
 
@@ -178,7 +186,12 @@ tests cover every line and every branch of nor.c (286 of 286 lines, 148 of 148 b
 ### The host's flash
 
 **The layout** is a table of the platform (`plat_flash_layout()`); the update code takes every
-address from it, and the Cortex-M3 build of phase 7 has a table of its own.
+address from it. The Cortex-M3 build has a table of its own
+([cm3_flash.c](../platform/cm3/cm3_flash.c)) with the same areas on purpose, from the same
+numbers ([platform/common/flash_table.h](../platform/common/flash_table.h)), so that the host's
+flash tool and both decoders read the target's flash file. It differs in the image target, 2
+(`IMAGE_TARGET_MPS2_AN385`), and the device lies at CPU address 0x21000000
+([target.md](target.md#the-memory-map)).
 
 | Area | Offset | Size | Sectors |
 |---|---|---|---|
@@ -379,8 +392,14 @@ The payload starts at slot offset 256. On the host it is a program, a build of t
 test program that stands in for broken firmware, which fcn_boot runs. On the Cortex-M3 of
 phase 7 it begins with the vector table, which VTOR can only point at an address aligned to a
 power of two of at least 128 bytes (ARMv7-M Architecture Reference Manual, VTOR); a slot starts
-on a sector boundary, so the table is 256-byte aligned. Whether 256 is enough for the number
-of exceptions of the AN385 is checked in phase 7.
+on a sector boundary, so the table is 256-byte aligned. 256 is enough for the AN385, and is
+needed: its table has 48 words (16 exceptions and QEMU's 32 interrupts), 192 bytes, which
+rounded up to a power of two is 256. QEMU masks VTOR only to 128 bytes and would not notice a
+table that is not, so the build enforces it twice: a linker ASSERT of every image
+([image.ld](../platform/cm3/ld/image.ld):70, with the 192 bytes at :71) and the first of
+lib/bootimg's entry checks at select and before the jump
+([bootimg_entry.h](../lib/bootimg/bootimg_entry.h), check 1, tested by
+[test_bootimg_entry.c](../tests/unit/test_bootimg_entry.c); [target.md](target.md#boot-and-jump)).
 
 ### The header
 
@@ -393,7 +412,7 @@ neither on the compiler's padding nor on the byte order of the machine.
 | 0 | 4 | `magic` | the four ASCII bytes `F` `C` `N` `I` (0x494E4346 read as a little-endian word) |
 | 4 | 2 | `header_version` | the layout of the header: 1, this table |
 | 6 | 2 | `header_size` | the size of the header, which is where the payload starts: 256 |
-| 8 | 4 | `target` | the build the payload is for: 1 the host (the node on the FreeRTOS POSIX port, Linux on x86-64), 2 the Cortex-M3 of the Arm MPS2 AN385 (phase 7). 0 and 0xFFFFFFFF, a zeroed and an erased word, name no target |
+| 8 | 4 | `target` | the build the payload is for: 1 the host (the node on the FreeRTOS POSIX port, Linux on x86-64), 2 the Cortex-M3 of the Arm MPS2 AN385 in QEMU (phase 7, [target.md](target.md): the layout of [cm3_flash.c](../platform/cm3/cm3_flash.c) names it, and its bootloader refuses an image for 1 with `bad_target`, [test_boot_cm3.py](../tests/target/test_boot_cm3.py):253). 0 and 0xFFFFFFFF, a zeroed and an erased word, name no target |
 | 12 | 4 | `image_version` | the version of the image, encoded as below |
 | 16 | 4 | `payload_size` | the length of the payload in bytes, 1 to slot size − 256 |
 | 20 | 4 | `flags` | reserved for later header versions: 0 |
@@ -451,7 +470,12 @@ call; the unit tests show that the two give the same result for the same slot, a
 validations of two slots can run interleaved. A chunk of 64 bytes is one SHA-256 block: the
 payload's chunks are aligned to its start, so each goes to the hash as one block without being
 buffered, and the validator holds no more than the SHA-256 context and the header read so far
-(the chunk is on the stack of the step), which fits into the RAM of a small bootloader.
+(the chunk is on the stack of the step), which fits into the RAM of a small bootloader. The
+Cortex-M3's bootloader, which validates with this code, uses 11,384 bytes of RAM, 3,192 of
+.data and .bss and an 8,192-byte stack (`regions.ram.fcn_boot_cm3` in
+[results/target.json](../results/target.json)); the deepest its stack was seen to reach is 1,376
+bytes, in a factory adopt and a rollback, and 1,212 at the start of a confirmed image or a trial
+(`summary.bootloader_peak`, [target.md](target.md#the-measured-figures)).
 
 **The image id.** lib/boot binds the state of a slot to an image id that its validator returns
 (below). [lib/bootimg](../lib/bootimg/bootimg.h), the validator built on lib/image, gives the
@@ -472,7 +496,9 @@ lib/bootimg, each still at most one read of 64 bytes and two compressions.
 - **The rest of the slot.** The bytes after the payload are not read; they may hold whatever an
   earlier, longer image left there.
 - **The program itself.** That the payload is a program for the target is what the packer
-  states in `target`; nothing looks inside the payload.
+  states in `target`; lib/image does not look inside the payload. On the Cortex-M3 the
+  bootloader's validator adds one step that does: the vector table at the payload's start must
+  be one that can start from that slot ([target.md](target.md#every-check-and-the-test-that-fails-without-it)).
 
 ### The tool
 
@@ -489,7 +515,9 @@ fields as JSON. `verify` runs the checks above on a file as the content of a slo
 slot beyond the end of the file count as erased; with `--offset`, the slot starts at that byte
 of the file, as in a flash file), prints `ok` or the name of the check that failed, and exits 0
 for `ok`, 1 for a refused image and 2 for a usage error or a file it cannot read. `--target`
-names the target to expect (`host`, the default, or `mps2-an385`).
+names the target to expect (`host`, the default, or `mps2-an385`); the target tests and the
+target bench pack the Cortex-M3 build's images with this module's `pack()` for `mps2-an385`
+([tests/target/conftest.py](../tests/target/conftest.py), [target.md](target.md#one-image-per-slot)).
 [tests/tools/image_cli.c](../tests/tools/image_cli.c) is lib/image behind the same `pack` and a
 `check` command, so that the tests can run thousands of images through both implementations: an
 image packed by one validates in the other with the same header and step count, the C images are
@@ -513,8 +541,8 @@ leaves bits at 1 that the finished operation would have left at 0.
 ### Slots and their states
 
 The layout has two slots, A (slot 0) and B (slot 1), of whole sectors, and 2 to 8 metadata
-sectors of their own; the host table and the Cortex-M3 table of phase 7 each give theirs. The
-metadata give each slot one state:
+sectors of their own; the host table and the Cortex-M3 table each give theirs (the same areas,
+[the host's flash](#the-hosts-flash)). The metadata give each slot one state:
 
 | State | Meaning | Booted? |
 |---|---|---|
@@ -778,8 +806,9 @@ metadata sector only when it is the first of a sector: with 32 entries per secto
 metadata erase per 32 records. 100 complete updates of 192 KiB, alternating slots, made 9 metadata erases, 4800 slot erases and 77,500 programs (the same test, which asserts the 9).
 
 Endurance, with the 100,000 program and erase cycles per sector that the W25Q128JV datasheet
-gives as its minimum (the part whose timing is modelled, see [Timing](#timing); the part of
-phase 7 has its own figure):
+gives as its minimum (the part whose timing is modelled, see [Timing](#timing)). The Cortex-M3
+build has no other part: its flash is the same model with the same geometry over QEMU's PSRAM,
+so the same figures hold for it (the model itself has no wear-out):
 
 - **The slots** limit the lifetime. Updates alternate between the slots, so each sector an image
   covers is erased once every two complete updates: 200,000 complete updates.
@@ -839,8 +868,37 @@ silently writing somewhere else. The tester learns the active slot from BMS_Node
 or the flash tool. boot_slot_by_address() takes addresses of the flash device, as in the layout;
 a target that maps the device into the CPU's address space subtracts its base first.
 
+Phase 7 builds it that way ([target.md](target.md#one-image-per-slot)): the node is linked twice,
+`fcn_node_cm3_a` for slot A and `fcn_node_cm3_b` for slot B, and the bootloader refuses an image
+linked for the other slot at select, because its reset handler lies outside its own payload: a
+trial gets REJECT without an attempt used, a confirmed image is passed over as any confirmed
+image that does not validate is (FALLBACK when the other slot is PREVIOUS and validates, above),
+and one in the factory state is not adopted
+([test_boot_cm3.py](../tests/target/test_boot_cm3.py):200, :231).
+`fcn_flash factory` and `stage --target mps2-an385` refuse one too, with
+`bad_vector_table:reset` ([test_flash_target.py](../tests/python/test_flash_target.py):127,
+:142). Two parts stay open. The node's own slot writer still accepts such an image, since it
+validates with lib/bootimg alone (app/app.c:1388-1390), so a download of the wrong build would
+complete and be rejected at the next start. And no tester sends an image to the Cortex-M3:
+QEMU's AN385 has no CAN controller, the node runs without a bus ([target.md](target.md#the-can-stand-in-and-its-uart1-mirror)), and
+a download over a bus to the target is left to a later, optional milestone.
+
 All calls on one boot_t, and on the writers that use it, come from one task: nothing locks.
-Code size and stack, with arm-none-eabi-gcc `-mcpu=cortex-m3 -mthumb -Os`: lib/boot is 4794 bytes of code (boot.o 3737, boot_writer.o 1057) and no data; the largest stack frames (`-fstack-usage`) are the log's scan (448 bytes), boot_select (296), the record write (224) and the decoding of an entry (208). arm-none-eabi-gcc 13.2.1.
+
+Code size, from the Cortex-M3 build (the cm3 preset: arm-none-eabi-gcc 13.2.1, `-mcpu=cortex-m3
+-mthumb -Os -g`, newlib-nano, `-ffunction-sections -fdata-sections`; `config.flags` in
+[results/target.json](../results/target.json)): compiled, lib/boot is 4,794 bytes of code and
+read-only data, boot.c.obj 3,735 and boot_writer.c.obj 1,059
+(`summary.lib_boot_object_text_compiled`), and no program links any .data or .bss of it
+(`sizes.<program>.libraries`, `libfcn_boot.a`). What a program links is less, since
+`--gc-sections` drops what it never reaches and its strings are merged across the program and
+counted apart (`summary.lib_boot_object_text_linked`): the bootloader keeps 3,258 bytes of boot.c.obj and none
+of the slot writer, each node image 2,542 and 920. Stack, from phase 4 and not in the
+results (the cm3 preset does not compile with `-fstack-usage`): the largest frames of lib/boot,
+compiled then with arm-none-eabi-gcc 13.2.1 `-mcpu=cortex-m3 -mthumb -Os -fstack-usage`, are the
+log's scan (448 bytes), boot_select (296), the record write (224) and the decoding of an entry
+(208). The stacks the target measured, these frames' callers among them, are in
+[target.md](target.md#the-measured-figures).
 
 ### Limits of boot control
 
@@ -862,8 +920,11 @@ Code size and stack, with arm-none-eabi-gcc `-mcpu=cortex-m3 -mthumb -Os`: lib/b
 - **A healthy trial can be rolled back** by a cut in the confirm of its third attempt (see
   confirm above).
 - **The image header does not say which slot an image was linked for.** On the host that does
-  not matter (images run from a copy); phase 7 has to check it before the jump (for example that
-  the reset vector lies inside the slot).
+  not matter (images run from a copy). The Cortex-M3's bootloader checks the vector table
+  instead, at select and again before the jump: the reset handler and every handler must lie in
+  the slot's own payload (lib/bootimg's entry checks 4 and 6,
+  [target.md](target.md#every-check-and-the-test-that-fails-without-it)). The node's slot writer
+  does not, on either build ([the slot writer](#the-slot-writer)).
 
 ## The bootloader: fcn_boot
 
@@ -985,10 +1046,36 @@ interrupts, sets VTOR to the slot's vector table (the payload, at slot offset 25
 main stack pointer from the table's first word and branches to the reset handler in its second,
 so that the image starts as from a reset with the bootloader's RAM given up. The image is linked
 for its slot's address, and the retained cell, with the hand-off, has to be at the same address
-in both linker scripts. Phase 7 builds and tests this; the host's memfd is the stand-in, and the
-checks the host makes before the hand-off and `fexecve()` would have their counterparts there:
-the header read back, the digest checked again (or the flash kept from writes since the
-validation), and the reset vector inside the slot.
+in both linker scripts. The host's memfd is the stand-in. Phase 7 builds and tests the jump in
+QEMU ([boot_main_cm3.c](../platform/cm3/boot_main_cm3.c), [cm3_jump.c](../platform/cm3/cm3_jump.c);
+[target.md](target.md#boot-and-jump) has every step), with these counterparts of the host's
+checks before the hand-off and `fexecve()`:
+
+- **The header read back** from the device and decoded, with its target the expected one, its
+  payload size within the slot and its version the one select reported, and **the image id
+  recomputed** from it and compared with the id select validated (lib/bootimg's jump check,
+  checks a to c of [bootimg_entry.h](../lib/bootimg/bootimg_entry.h)).
+- **The flash kept from writes since the validation**, in place of a second digest of the
+  payload: between the validation and the jump the bootloader writes the flash only through a
+  guard that refuses every program and erase outside the metadata
+  ([cm3_flash.h](../platform/cm3/cm3_flash.h), THE WRITE GUARD), and the jump is refused if the
+  guard refused anything (check e). The payload runs in place, so only a write could change it.
+- **The reset vector inside the slot**, and every other vector, checked at select and again
+  before the jump (checks 1 to 6, and d).
+- **A clean entry**: every interrupt source disabled and un-pended, SysTick, timer 0 and the
+  UARTs back at their reset values, and the image entered with PRIMASK 0 and CONTROL 0, which
+  the good test payload reports ([test_boot_cm3.py](../tests/target/test_boot_cm3.py):67).
+- **The watchdog armed for the image's start** (2 s), so that an image that hangs before it
+  starts the watchdog itself is reset and uses its attempt (test_boot_cm3.py:147, the hang
+  payload, three WATCHDOG resets and a rollback).
+
+Each check has a test that fails without it
+([target.md](target.md#every-check-and-the-test-that-fails-without-it)). The cell is at
+0x2001FF00 in the bootloader and in both images: one definition in
+[ld/memory.ld](../platform/cm3/ld/memory.ld), which every linker script includes, a linker
+ASSERT of its address (memory.ld:46), and the link contract
+([test_link_contract.py](../tests/target/test_link_contract.py):82), which checks in every ELF
+that it lies there in a section no segment loads.
 
 ## The hand-off
 
@@ -1034,7 +1121,12 @@ command line the node cannot parse, or `--help` and `--version`, ends it before 
 cell's path is one of its options. A node started directly on that cell, without fcn_boot,
 would take that hand-off as its own; the next start through fcn_boot zeroes it when it opens the
 cell (step 1 above). On a target the bootloader runs at every reset, so there is no start
-without it.
+without it. On the Cortex-M3 that holds by construction: the harness loads nothing but the
+bootloader, with `-kernel` ([qemu.py](../tools/fcn_tools/qemu.py)), QEMU writes it back at 0x0
+at every reset, and its table there is the reset vector of every start
+([target.md](target.md#the-memory-map)). The link contract checks that its segments lie in BOOT
+only and that its table at 0x0 holds its own stack and reset handler
+([test_link_contract.py](../tests/target/test_link_contract.py):98).
 
 The lock of the cell is the other part of the window. fcn_boot releases it (and the flash's)
 directly before the exec (step 6 above), and the image locks the cell again when it opens it.
@@ -1044,7 +1136,8 @@ if that program had come first, and that program finds the hand-off: a node star
 takes it as its own (as above), another fcn_boot zeroes it. If the exec failed, fcn_boot cannot
 take the lock back, writes nothing into the cell and says that the hand-off could not be taken
 back. Only two programs started on one cell at the same moment get there; a target has one
-reset vector.
+reset vector, and on the Cortex-M3 the cell has no lock: one program at a time runs on the board,
+the bootloader until its jump and the image after it.
 
 ## The node's side of an update
 
@@ -1460,8 +1553,13 @@ image leaves the device without an image to start. A product adds at least the f
 
 - **The flash is a model.** No weak bits, retention errors, read disturb, suspend, wear-out or
   ECC (the NOR model's list above), and typical times only.
-- **The bootloader is a host program.** It starts its image with `fexecve()` from a sealed copy;
-  the jump on a target, and a bootloader that cannot be updated, are phase 7's.
+- **The host's bootloader is a host program.** It starts its image with `fexecve()` from a
+  sealed copy. The Cortex-M3 build, in QEMU, has the jump on a target and a bootloader that
+  cannot be updated ([target.md](target.md#boot-and-jump)). The jump is real (VTOR, the main
+  stack pointer, a branch). The bootloader lies in BOOT, outside the flash device, so no
+  write of the update code reaches it, and QEMU writes it back from its ELF at every reset, which
+  stands for a write-protected boot sector. That is QEMU's, not a protection the build sets up:
+  on a real part the boot sector's write protection is the product's to configure (above).
 - **No access control on the download.** Any tester on the bus can erase the other slot and write
   an image into it: there is no SecurityAccess (0x27) in front of the programming session
   ([diagnostics.md](diagnostics.md#not-implemented-and-what-a-product-adds)).

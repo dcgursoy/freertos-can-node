@@ -498,8 +498,9 @@ let the node do in the run's duration (a host that makes the node give up ticks 
   of padding when it realigns the stack to 8 bytes) onto the stack in use, under FreeRTOS the
   task's process stack (PSP); the handler then runs on the main stack (MSP), and so does any
   exception nested in it; a context switch saves r4 to r11, 8 words more, on the task's stack. A
-  host peak above a task's configured size is therefore no overflow of the target; the target's
-  own high-water marks are for phase 7's Cortex-M3 build.
+  host peak above a task's configured size is therefore no overflow of the target. The target's
+  own high-water marks are measured on the Cortex-M3 build in QEMU, in
+  [target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) below.
 
 **Results.** The final run is [results/node_timing.json](../results/node_timing.json), drawn in
 [results/node_timing.png](../results/node_timing.png). Every time below is host timing of the
@@ -591,7 +592,13 @@ The host stack depth, the maximum over every run (`stack_max`, `own_bytes` again
 4,648 in the SocketCAN downloads and the UDP idle run, 2,824 in the other two conditions), IDLE
 2,072 against 2,048 in every condition, flash 3,368 of 4,096, and the other tasks 2,248 to 2,536
 of 4,096. These are host threads with x86-64 frames and the port's signal frames (above), not an
-overflow of the target; phase 7 measures the target's.
+overflow of the target. The target's, measured on the Cortex-M3 build in QEMU
+([results/target.json](../results/target.json), `stacks`: the deepest point seen in 15 runs of
+three workloads, not a bound), are all inside their stacks: flash 1,340 of 2,048 bytes, a margin
+of 644 bytes after the 64-byte reserve, then health 924 of 2,044, process 476, sensor and can_tx
+292, can_rx and diag 260, and IDLE 196 of 1,020. can_rx, diag and flash are marked "deep paths
+not exercised: no bus": the target has no CAN bus, so their peaks are those of the paths that
+ran ([target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) below).
 
 **Command.** `python bench/node_timing.py`; `--transport`, `--seconds`, `--downloads`,
 `--control-seconds`, `--flood-load` and `--sensor-seed` change the plan, and each is recorded in
@@ -1365,8 +1372,9 @@ newlib-nano) and run on QEMU's mps2-an385, as the target tests run them
 ([tests/target](../tests/target), [tools/fcn_tools/qemu.py](../tools/fcn_tools/qemu.py)): every
 QEMU process is a power-on of the board, the bootloader is loaded at 0x0 and the images reach
 their slots only through the flash file, made by fcn_flash or, for the factory state, by
-`fcn_tools.flash.factory_state()`. Three workloads, each `--runs` times (default 5), each run
-on a new flash file:
+`fcn_tools.flash.factory_state()` ([target.md](target.md) describes the target, its boot and
+what QEMU cannot show). Three workloads, each `--runs` times (default 5), each run on a new flash
+file:
 
 - *W1*: node A in lib/boot's factory state, adopted by the bootloader, running `--seconds` of
   guest time (default 60), across the tick count's wrap at 20 s;
@@ -1498,6 +1506,27 @@ build. A start after a WATCHDOG reset that no workload causes is taken for the h
 stall of about 0.4 s lets the node's 500 ms watchdog expire, as the target tests describe): that
 run is repeated once and recorded (`repeated`); a second one writes no result.
 
+**Results.** The final run is [results/target.json](../results/target.json), drawn in
+[results/target.png](../results/target.png), from the committed tree 10be65f (`build.tree`)
+with the defaults (`config.runs` 5) and nothing repeated (`repeated` empty);
+[target.md](target.md#the-measured-figures) has every figure with its member. In short: methods A
+and B agreed exactly in every run (`summary.method_b_minus_a_min` and `_max`, 0), and every stack
+peak's spread within a workload was 0 (`stacks.<task>.peak_[ab]_bytes.by_workload.<W>.spread`,
+and so were the main stack's and the bootloader's cases'). Of the counters, only the CAN
+stand-in's frames done differ between the runs of a workload (`counters.can.done`, spreads 13, 8
+and 17 in W1, W2 and W3). No margin is below 0 (`margins_below_zero` empty); the smallest is the
+flash task's, 644 bytes, its peak 1,340 of 2,048 reached in W2's confirm
+(`summary.smallest_task_margin`), and can_rx, diag and flash carry the mark "deep paths not
+exercised: no bus". The main stack, 4,096 bytes, peaked at 832 in main() before the scheduler and
+at 224 in the handlers (`summary.msp_main_before_scheduler_peak`, `msp_handler_peak`), the
+bootloader's 8,192 at 1,376 (`summary.bootloader_peak`). heap_4 was never set up in any run
+(`summary.heap_set_up_in_runs` 0), so there is no heap figure. The log ring dropped nothing
+(`summary.log_dropped_lines` 0), and the CAN stand-in aborted and refused no frame and its mirror
+dropped none (`counters.can`: `aborted`, `refused`, `mirror_dropped`). The regions
+(`regions`): BOOT 22,788 of 65,536 bytes, RAM 11,384 (the bootloader) and 65,096 (each node) of
+130,816, a slot 63,980 of 1,048,320. QEMU ran a median of 1,944.6 guest instructions per
+microsecond of timer 0 (`summary.qemu`), QEMU's figure on that host, never the node's.
+
 **Command.** `python bench/target.py` (5 runs of W1 with 60 s of guest time, W2 and W3, and the
 loop; `--runs`, `--seconds`).
 
@@ -1507,8 +1536,16 @@ loop; `--runs`, `--seconds`).
   for a Cortex-M3 class target, and phase 6 has no target: it runs on the host. What it measures
   instead is the host run time per task, from FreeRTOS's run-time statistics and the node's trace
   (node_timing), which says nothing about a Cortex-M3. Phase 7 builds the node for a Cortex-M3
-  under QEMU, which is not cycle-accurate either. "Schedulable" therefore still means: schedulable
-  as long as no job runs longer than its budget ([docs/architecture.md](architecture.md#schedulability)).
+  under QEMU, which is not cycle-accurate either: without -icount it runs as fast as the host
+  lets it, a median of 1,944.6 guest instructions per microsecond of timer 0 in the final run,
+  where a 25 MHz Cortex-M3 retires at most 25 (`summary.qemu` in
+  [results/target.json](../results/target.json), QEMU's speed on that host and never the node's;
+  [target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu)). -icount does not mend
+  it: with sleep=off SysTick ran at half the rate of timer 0 when it was tried, so the kernel's
+  tick and the node's time would disagree by a factor of 2, and sleep=on is real time anyway
+  ([tools/fcn_tools/qemu.py](../tools/fcn_tools/qemu.py)'s module text; the finding has no
+  figure in the results). "Schedulable" therefore still means: schedulable as long as no job
+  runs longer than its budget ([docs/architecture.md](architecture.md#schedulability)).
 - **A release can come before its tick was due.** As described under node_timing, a tick that
   posix_tick.c made up for one that was only late puts the kernel's tick count one tick ahead of
   CLOCK_MONOTONIC from the moment the late one is taken to the next tick boundary, where it is
@@ -1521,7 +1558,9 @@ loop; `--runs`, `--seconds`).
   downloads on both transports, and one health job in the UDP downloads, each less than a tick
   early, and none on the idle bus. The platform's long-run tick period (platform_timing) is not
   affected.
-- **Host stacks are not target stacks** (node_timing), **the recovery sequence is the model's**
+- **Host stacks are not target stacks** (node_timing), and the target's are the deepest points
+  its runs reached, not bounds, with the paths a bus would drive not run (target),
+  **the recovery sequence is the model's**
   (bus_off), **the 2048-byte block is a projection** (isotp_throughput), and **the power-loss
   counts hold under lib/flash's tear model** (power_loss).
 - **A failure can be the host's; a success is the node's.** A stall of the host past the node's
