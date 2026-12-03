@@ -52,7 +52,7 @@ from pathlib import Path
 
 import pytest
 
-from fcn_tools import canmirror, e2e, elf, qemu
+from fcn_tools import canmirror, cm3node, e2e, elf, qemu
 from fcn_tools import flash as flash_format
 from fcn_tools import image as image_format
 from fcn_tools.decode import DecodedFrame, Decoder
@@ -73,22 +73,12 @@ ALIVE = r"I app: alive: {} s, "
 #: symbol of its stack in the node ELF. The idle task's stack is the kernel's own
 #: (configKERNEL_PROVIDED_STATIC_MEMORY): a static inside a function of tasks.c, which GCC
 #: names with a suffix, so it is found by its prefix.
-TASK_STACKS = {
-    "can_rx": "s_rx_stack",
-    "sensor": "s_sensor_stack",
-    "process": "s_process_stack",
-    "can_tx": "s_tx_stack",
-    "health": "s_health_stack",
-    "flash": "s_flash_stack",
-    "IDLE": "uxIdleTaskStack",
-    "diag": "s_diag_stack",
-}
-#: tskSTACK_FILL_BYTE: the kernel paints every stack with it when the task is created.
-STACK_FILL = 0xA5
+#: (Shared with bench/target.py: fcn_tools.cm3node.)
+TASK_STACKS = cm3node.TASK_STACKS
 #: Methods A and B may differ by this much (B >= A, see STACKS): what the task can push after
 #: A's last frame without reaching deeper code than before, an exception frame and the context
 #: the port saves (design section 8 allows the same 64 B in the margin). Measured: 0.
-STACK_TOLERANCE = 64
+STACK_TOLERANCE = cm3node.STACK_TOLERANCE
 #: The cyclic slots of the transmit queue whose counters are read (app.c: SLOT_HEARTBEAT and the
 #: others), by message: the heartbeat and every message protected with E2E.
 SLOTS = {"BMS_Heartbeat": 0, "BMS_PackStatus": 1, "BMS_CellVoltages1": 2, "BMS_CellVoltages2": 3,
@@ -147,23 +137,15 @@ def named(frames: list[DecodedFrame], name: str) -> list[DecodedFrame]:
     return found
 
 
-def build_id(path: Path) -> str:
-    """The build id the ELF at `path` carries (platform/common/build_id.h: fcn_build_id)."""
-    return elf.read(path).symbol_bytes("fcn_build_id").split(b"\0", 1)[0].decode("ascii")
+#: The build id the ELF at a path carries (platform/common/build_id.h: fcn_build_id).
+build_id = cm3node.elf_build_id
 
 
 # ----------------------------------------------------------------------- node A, 40 s, adopted
 
 
-@dataclass
-class StackB:
-    """A task's stack as method B reads it: its lowest address, its configured bytes (from its
-    lowest word to the top the port aligns down to 8, as cm3_stack.c counts them), and its
-    peak (the configured bytes less the 0xA5 paint left at its bottom, in whole words, as the
-    kernel counts the high-water mark)."""
-    address: int
-    configured: int
-    peak: int
+#: A task's stack as method B reads it (fcn_tools.cm3node).
+StackB = cm3node.StackB
 
 
 @dataclass
@@ -204,18 +186,14 @@ def slot_counts(board: qemu.Board, image: elf.ElfFile, slot: int, path: Path) ->
 
 
 def _stack_symbol(image: elf.ElfFile, name: str) -> elf.Symbol:
-    found = [s for s in image.symbols
-             if s.size and (s.name == name or s.name.startswith(name + "."))]
-    assert len(found) == 1, f"{name}: {len(found)} symbols in the node ELF"
-    return found[0]
+    try:
+        return cm3node.stack_symbol(image, name)
+    except cm3node.NodeImageError as error:
+        raise AssertionError(str(error)) from None
 
 
-def method_b(data: bytes, address: int) -> StackB:
-    """The figures of a stack whose bytes are `data`, at `address` (see StackB)."""
-    size = len(data)
-    configured = ((address + size - 4) & ~7) - address + 4
-    painted = len(data) - len(data.lstrip(bytes([STACK_FILL])))
-    return StackB(address, configured, configured - (painted // 4) * 4)
+#: The figures of a stack's bytes at an address (fcn_tools.cm3node).
+method_b = cm3node.method_b
 
 
 def _run_node_a(target_build, work: Path, image: elf.ElfFile):
