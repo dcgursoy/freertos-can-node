@@ -10,7 +10,9 @@
  * before the slots, so that an erase of a slot never touches them. Every area starts at a
  * sector and is a whole number of sectors. The update code takes the areas from the table and
  * never computes an address of its own, so a target with another part has only its own table:
- * the host's is below, the Cortex-M3 build of phase 7 will have its own.
+ * the host's is below. The Cortex-M3 build has its own (platform/cm3/cm3_flash.c) with the same
+ * areas on purpose, so that the host's flash tool and decoders read its file; it differs in the
+ * image target (IMAGE_TARGET_MPS2_AN385) and lies at CPU address 0x21000000 (docs/target.md).
  *
  * THE HOST (platform/posix/posix_flash.c, its numbers in platform/common/flash_table.h, which the
  * Cortex-M3 build shares): 2 MiB and 8 KiB, the geometry of a 3 V serial NOR

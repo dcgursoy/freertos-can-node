@@ -6,7 +6,8 @@
  * boot_select() decided, the text of an image version and of a slot, and the lines of the boot
  * log about the metadata, the selection and why nothing is bootable. The host's bootloader
  * (platform/posix/boot_main.c) and flash tool (flash_tool.c) use them, through boot_host.h; the
- * Cortex-M3's bootloader will use them as they are, so that both write the same log.
+ * Cortex-M3's bootloader (platform/cm3/boot_main_cm3.c) uses them as they are, so that both
+ * write the same log.
  *
  * Pure C11: no host header and no allocation. The log lines go through lib/log, tagged "boot",
  * into whatever sink the program installed. Built by both platforms and unit-tested on the host

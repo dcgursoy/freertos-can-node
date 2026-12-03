@@ -104,7 +104,9 @@
 /** The header layout this module reads and writes. */
 #define IMAGE_HEADER_VERSION 1U
 
-/** Target identifiers. 0 and 0xFFFFFFFF name no target (a zeroed or an erased word). */
+/** Target identifiers. 0 and 0xFFFFFFFF name no target (a zeroed or an erased word). The
+ *  Cortex-M3 build's layout names IMAGE_TARGET_MPS2_AN385 (platform/cm3/cm3_flash.c,
+ *  docs/target.md). */
 #define IMAGE_TARGET_HOST       1U /**< the node on the FreeRTOS POSIX port (Linux, x86-64) */
 #define IMAGE_TARGET_MPS2_AN385 2U /**< Cortex-M3 on the Arm MPS2 AN385 (QEMU), phase 7 */
 

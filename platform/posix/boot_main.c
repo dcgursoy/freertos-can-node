@@ -38,8 +38,9 @@
  *      (posix_retained_clear_handoff()) before the run ends with 42. If another process locked
  *      the cell in between, fcn_boot writes nothing into it and says that the hand-off could
  *      not be taken back (plat_retained.h, THE REMAINING WINDOW).
- *      Phase 7's bootloader on the Cortex-M3 sets VTOR and the main stack pointer from the
- *      slot's vector table and branches to its reset handler instead.
+ *      The Cortex-M3's bootloader (platform/cm3/boot_main_cm3.c, docs/target.md) sets VTOR and
+ *      the main stack pointer from the slot's vector table and branches to its reset handler
+ *      instead (platform/cm3/cm3_jump.c), after the checks of lib/bootimg/bootimg_entry.h.
  *
  * EXIT STATUS (only when it does not jump): 0 after --help or --version; 1 for a usage or
  * start-up error; 12 when a power cut armed with --flash-cut fired (posix_flash.c ends the

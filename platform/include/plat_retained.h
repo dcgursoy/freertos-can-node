@@ -80,7 +80,20 @@
  * into the cell, then triggers the reset (SCB AIRCR SYSRESETREQ). A watchdog reset writes
  * nothing, because no code runs before it: the start-up code finds IWDGRSTF set in RCC_CSR and
  * reports PLAT_RESET_WATCHDOG, and reads the cell for the software reasons; PORRSTF set means
- * power-on whatever the cell says. Then it clears the flags (RMVF).
+ * power-on whatever the cell says. Then it clears the flags (RMVF). That is an STM32's, an
+ * example of a part with a reset-cause register.
+ *
+ * ON QEMU'S AN385 (platform/cm3/cm3_retained.h, cm3_reset.h; docs/target.md). The board has no
+ * reset-cause register, so the cell is the only source of the cause. A software reset writes its
+ * reason, then sets SYSRESETREQ; a HardFault, MemManage, BusFault or UsageFault, or an
+ * unexpected exception, writes PLAT_RESET_IMAGE_FAULT. The watchdog's first expiry raises the
+ * NMI, whose handler writes PLAT_RESET_WATCHDOG and seals the cell first, before it prints or
+ * resets. The known limit: if the NMI handler fails before it has written, the watchdog's
+ * second expiry resets the system with nothing written, and the next start reads the reason the
+ * last start left, POWER_ON (tests/target/test_boot_cm3.py, payload nmihang). The cell is at 0x2001FF00 in the bootloader
+ * and in both images, from one linker script (platform/cm3/ld/memory.ld), asserted there and
+ * checked by tests/target/test_link_contract.py. A new QEMU process starts with RAM zeroed: a
+ * power-on.
  *
  * ON THE HOST (platform/posix/posix_retained.c). The cell is a file of exactly
  * sizeof(plat_retained_cell_t) bytes that the node maps shared (mmap MAP_SHARED), named with

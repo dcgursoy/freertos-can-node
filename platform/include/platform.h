@@ -3,8 +3,10 @@
  * @file
  * What the application expects from whatever it runs on.
  *
- * platform/posix implements this for the Linux host under the FreeRTOS POSIX port. A target
- * build provides its own implementation; nothing in app/ or lib/ may include a host header.
+ * platform/posix implements this for the Linux host under the FreeRTOS POSIX port, and
+ * platform/cm3 for the Cortex-M3 of QEMU's AN385 under the ARM_CM3 port (docs/target.md). A
+ * target build provides its own implementation; nothing in app/ or lib/ may include a host
+ * header.
  */
 #ifndef FCN_PLATFORM_H
 #define FCN_PLATFORM_H
@@ -18,6 +20,9 @@
  * process, which is how the supervising test harness learns what happened, and plat_reset()
  * also writes it into the retained-RAM cell (plat_retained.h), from which the next start
  * learns it; on a target it would be stored in a reset-cause register or a no-init RAM cell.
+ * The AN385 has no reset-cause register, so there the cell alone holds it: plat_reset() writes
+ * it before SYSRESETREQ, the fault handlers (and an unexpected exception) write PLAT_RESET_IMAGE_FAULT
+ * and the watchdog's NMI PLAT_RESET_WATCHDOG (platform/cm3/cm3_reset.h, plat_retained.h).
  *
  * PLAT_RESET_POWER_ON is not a reason for a reset but the cause of a start that follows none:
  * the supply came up, or the retained cell held nothing valid. plat_reset_cause() returns it;
@@ -28,7 +33,8 @@ typedef enum {
     PLAT_RESET_REQUESTED = 10,   /**< commanded: UDS ECUReset or a command frame */
     PLAT_RESET_WATCHDOG = 11,    /**< a task stopped checking in */
     PLAT_RESET_POWER_LOSS = 12,  /**< simulated loss of supply (host only) */
-    PLAT_RESET_IMAGE_FAULT = 13, /**< the running image crashed (simulated on the host) */
+    PLAT_RESET_IMAGE_FAULT = 13, /**< the running image crashed (simulated on the host; on the
+                                      AN385 a fault or an unexpected exception) */
     PLAT_RESET_ASSERT = 20,      /**< configASSERT() failed */
     PLAT_RESET_STACK_OVERFLOW = 21,
     PLAT_RESET_MALLOC_FAILED = 22
@@ -63,7 +69,9 @@ _Noreturn void plat_reset(plat_reset_reason_t reason);
  *  A target has no such thing and returns false. */
 bool plat_shutdown_requested(void);
 
-/** Stop the scheduler so that the platform's start function returns. Call from a task. */
+/** Stop the scheduler so that the platform's start function returns. Call from a task. Host
+ *  only in effect: on the AN385 the node never stops (app_start() with run_seconds 0), and a
+ *  call is a fault of the program that asserts (platform/cm3/cm3_hooks.c). */
 void plat_end_scheduler(void);
 
 /**
@@ -104,7 +112,10 @@ typedef struct {
 } plat_stack_info_t;
 
 /** Fill `out` with one entry per registered task; returns the number of entries written.
- *  After plat_end_scheduler() it reports the depths recorded at that moment. */
+ *  After plat_end_scheduler() it reports the depths recorded at that moment. On the AN385 a
+ *  task runs on the stack it was created with: peak_bytes is the kernel's high-water mark of it,
+ *  start_bytes is 0 and size_bytes is configured_bytes (platform/cm3/cm3_stack.c; the measured
+ *  peaks are in results/target.json, docs/target.md). */
 size_t plat_stack_report(plat_stack_info_t *out, size_t max_entries);
 
 #endif /* FCN_PLATFORM_H */

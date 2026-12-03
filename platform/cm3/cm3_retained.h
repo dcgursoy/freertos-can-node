@@ -11,9 +11,9 @@
  * reason, then sets SYSRESETREQ; a fault writes PLAT_RESET_IMAGE_FAULT; the watchdog's first
  * expiry raises NMI, whose handler writes PLAT_RESET_WATCHDOG and seals the cell before it does
  * anything else (cm3_reset.c). A reset that writes nothing (the watchdog's second expiry, when the
- * NMI handler itself failed) leaves the reason the image's start wrote, PLAT_RESET_POWER_ON. QEMU
- * keeps the RAM across SYSRESETREQ and the watchdog's reset and starts a new process with it
- * zeroed, which fails the magic: a power-on.
+ * NMI handler failed before its write) leaves the reason the image's start wrote,
+ * PLAT_RESET_POWER_ON. QEMU keeps the RAM across SYSRESETREQ and the watchdog's reset and starts
+ * a new process with it zeroed, which fails the magic: a power-on.
  */
 #ifndef FCN_CM3_RETAINED_H
 #define FCN_CM3_RETAINED_H

@@ -137,7 +137,9 @@
  */
 #define APP_WDG_TIMEOUT_MS 500U
 
-/* Stack of every application task, in words (StackType_t): the size meant for the target. */
+/* Stack of every application task, in words (StackType_t): the size meant for the target. On
+ * the Cortex-M3 build (4-byte words, 2,048 bytes) the deepest use seen of each task's stack and
+ * its margin are in results/target.json ("stacks"; docs/target.md, the measured figures). */
 #define APP_TASK_STACK_WORDS 512U
 
 /** One entry of the task table, in the fields of fcn.task_table/1 (docs of

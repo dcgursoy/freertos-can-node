@@ -9,7 +9,9 @@
  *    buffer FreeRTOS allocates only to store its per-thread record. The stack sizes (in
  *    config/common and app/) are therefore the sizes intended for the MCU build; on the host
  *    the overflow check and uxTaskGetStackHighWaterMark() cannot see real usage
- *    (platform/posix/posix_stack.c measures it instead).
+ *    (platform/posix/posix_stack.c measures it instead). On the MCU build, the Cortex-M3 of
+ *    QEMU's AN385 (config/cm3), both see it, and the high-water marks of every task in that
+ *    build are measured in results/target.json ("stacks"; docs/target.md).
  *
  *  - Tick. The port's tick comes from a thread, not a hardware timer
  *    (platform/posix/posix_tick.c keeps it locked to the wall clock).

@@ -16,10 +16,13 @@
  * those.
  *
  * WHAT A KICK COSTS. On a target, one store to the key register (0xAAAA to IWDG_KR): a few
- * cycles, no wait, any context. On the host, one read of CLOCK_MONOTONIC through the vDSO and
- * two atomic operations (a store of the time stamp, an add to the kick count): no lock, no
- * system call in the usual case, nothing that can block, so a FreeRTOS task, a simulated
- * interrupt handler, a critical section and a thread outside the scheduler may all call it.
+ * cycles, no wait, any context. On the Cortex-M3 of QEMU's AN385 (platform/cm3/cm3_wdg.c, the
+ * CMSDK watchdog, whose first expiry raises the NMI) it is three stores under a saved PRIMASK:
+ * unlock (0x1ACCE551), INTCLR, lock; no wait, any context. On the host, one read of
+ * CLOCK_MONOTONIC through the vDSO and two atomic operations (a store of the time stamp, an add
+ * to the kick count): no lock, no system call in the usual case, nothing that can block, so a
+ * FreeRTOS task, a simulated interrupt handler, a critical section and a thread outside the
+ * scheduler may all call it.
  * tests/platform/wdg_selftest.c (`kick-cost`) measures it on the host.
  *
  * THE HOST MODEL (platform/posix/posix_wdg.c). A thread outside the scheduler, created by
@@ -46,7 +49,8 @@
  *  reload register at the maximum (4096 counts), the largest prescaler (256) and the nominal
  *  40 kHz of its LSI clock, 4096 x 256 / 40000 Hz = 26.2144 s, rounded down. The LSI varies
  *  widely from part to part (see the device's datasheet), so a target sets the timeout for its
- *  fastest LSI; the host model keeps time exactly. */
+ *  fastest LSI; the host model keeps time exactly. The range stays the interface's on the
+ *  AN385, whose CMSDK watchdog counts at 25 MHz (LOAD = timeout in ms x 25,000, cm3_wdg.h). */
 #define PLAT_WDG_TIMEOUT_MAX_MS 26214U
 
 /**
@@ -55,9 +59,13 @@
  * `timeout_ms` after it.
  *
  * Returns false and changes nothing if the timeout is out of range or the watchdog already
- * runs (a second start does not change the timeout). Call it once, from a task or from main()
- * before the scheduler starts, not from an interrupt handler; it may take a lock of the C
- * library on the host (it creates the model's thread inside a critical section).
+ * runs (a second start does not change the timeout). On the AN385 the watchdog already runs
+ * when the image starts, armed by the bootloader for the image's start, and the image's first
+ * plat_wdg_start() takes it over with its own timeout; platform/cm3/cm3_wdg.c does not refuse a
+ * second start in the same run, but reprograms the timeout (the node starts it once, app.c).
+ * Call it once, from a task or from main() before the scheduler starts, not from an interrupt
+ * handler; it may take a lock of the C library on the host (it creates the model's thread
+ * inside a critical section).
  */
 bool plat_wdg_start(uint32_t timeout_ms);
 
