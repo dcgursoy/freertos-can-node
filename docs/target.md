@@ -1,0 +1,599 @@
+# The Cortex-M3 target (QEMU's mps2-an385)
+
+Phase 7 builds the node and its bootloader for a real Cortex-M3: the Arm MPS2 board with the
+AN385 image as QEMU 8.2.2 models it (`mps2-an385`), FreeRTOS V11.3.3's GCC/ARM_CM3 port,
+arm-none-eabi-gcc 13.2.1 with newlib-nano, -Os. The bootloader decides with lib/boot which image
+to start, checks it, and jumps into it for real: VTOR, the main stack pointer, a branch. A/B
+updates (trial, confirm, rollback, reject) happen across real resets of the board, and the node
+measures its own stacks. lib/ and app/ are the host build's code, unchanged; what belongs to the
+board is in [platform/cm3](../platform/cm3), and the pure parts both builds share are in
+[platform/common](../platform/common).
+
+QEMU is not cycle-accurate, and it runs here without -icount, as fast as the host lets it. **No
+time measured under QEMU is a figure of the node**: the target's figures are bytes, counts and
+boot facts ([results/target.json](../results/target.json)), the node's times stay host figures
+([measurements.md](measurements.md)), and the task table's execution-time budgets stay design
+figures ([architecture.md](architecture.md#schedulability)).
+
+| Part | Where | What |
+|---|---|---|
+| The memory map | [platform/cm3/ld/memory.ld](../platform/cm3/ld/memory.ld) | BOOT, RAM, the retained cell, the flash; included by every linker script |
+| The bootloader | [boot_main_cm3.c](../platform/cm3/boot_main_cm3.c), [ld/boot.ld](../platform/cm3/ld/boot.ld) (`fcn_boot_cm3.elf`) | select, the checks before the jump, hand-off, jump |
+| The entry checks | [lib/bootimg/bootimg_entry.h](../lib/bootimg/bootimg_entry.h) | the vector table (checks 1 to 6), the jump check (a to e); pure, tested on the host too |
+| The validator | [cm3_validator.h](../platform/cm3/cm3_validator.h) | lib/bootimg plus the vector-table step, behind lib/boot's select |
+| The flash and the write guard | [cm3_flash.h](../platform/cm3/cm3_flash.h) | lib/flash's NOR model over the PSRAM; programs and erases outside the metadata refused |
+| The switch | [cm3_jump.h](../platform/cm3/cm3_jump.h) | the machine as a reset leaves it, then VTOR, MSP, branch |
+| Start-up | [cm3_startup.h](../platform/cm3/cm3_startup.h) | the 48-word vector table and the reset handler of every program |
+| Resets and faults | [cm3_reset.h](../platform/cm3/cm3_reset.h), [cm3_retained.h](../platform/cm3/cm3_retained.h), [cm3_wdg.h](../platform/cm3/cm3_wdg.h) | plat_reset(), the fault and NMI handlers, the cell, the watchdog |
+| The node | [node_main_cm3.c](../platform/cm3/node_main_cm3.c), [ld/image.ld](../platform/cm3/ld/image.ld) (`fcn_node_cm3_a.elf`, `fcn_node_cm3_b.elf`) | the host's start order; one link per slot |
+| The node's board | [cm3_log.h](../platform/cm3/cm3_log.h), [cm3_stack.h](../platform/cm3/cm3_stack.h), [cm3_can.h](../platform/cm3/cm3_can.h), [cm3_time.h](../platform/cm3/cm3_time.h) | the log ring, the stack marks, the CAN stand-in and its mirror, the time base |
+| The configuration | [config/cm3/FreeRTOSConfig.h](../config/cm3/FreeRTOSConfig.h) | the port's settings over the shared [config/common](../config/common/FreeRTOSConfig_app.h) |
+| The harness | [tools/fcn_tools/qemu.py](../tools/fcn_tools/qemu.py), [cm3node.py](../tools/fcn_tools/cm3node.py), [canmirror.py](../tools/fcn_tools/canmirror.py) | QEMU's command line, QMP, the flash file; the stacks of a stopped guest; the UART1 mirror |
+| The tests | [tests/target](../tests/target), [tests/cm3](../tests/cm3), [scripts/test-target.sh](../scripts/test-target.sh) | see [how the target tests run](#how-the-target-tests-run) |
+| The measurements | [bench/target.py](../bench/target.py), [results/target.json](../results/target.json) | see [the measured figures](#the-measured-figures) |
+
+## The memory map
+
+QEMU models every memory of the AN385 as RAM: there is no flash part, no ROM, no CAN controller
+and no reset-cause register. [ld/memory.ld](../platform/cm3/ld/memory.ld) gives the programs
+four regions (memory.ld:24-30), and every linker script INCLUDEs it, so that the retained cell
+has one address in the bootloader and in both images:
+
+| Region | Address | Size | Contents | At a reset / in a new QEMU process |
+|---|---|---|---|---|
+| BOOT | 0x00000000 | 64 KiB | the bootloader: its vector table at 0x0, code, constants, .data's initial values | written back by QEMU from the ELF (-kernel) at every reset: it cannot be changed |
+| RAM | 0x20000000 | 128 KiB - 256 (130,816 B) | .data and .bss of the program that runs, its main stack at the top | kept / zeroed |
+| RETAINED | 0x2001FF00 | 256 B | the retained cell (`plat_retained_cell_t`, 36 B), NOLOAD and in no segment | kept / zeroed, which reads as a power-on |
+| FLASH | 0x21000000 | 0x202000 B | the flash device over the 16 MiB PSRAM, which the harness backs with a file | kept, in the file, across resets, QEMU runs and a kill |
+
+- **The main stack** is the top of RAM, directly below the cell (memory.ld:33, :47): 8 KiB for
+  the bootloader (boot.ld:19), 4 KiB for an image (image.ld:20), where main() runs before the
+  scheduler and every handler after it. The reset handler paints it, so that the program can
+  report its peak.
+- **The cell** is placed once, in memory.ld's `.retained` section, `(NOLOAD)` and in no segment
+  (`:NONE`, memory.ld:41-43), and `ASSERT(ADDR(.retained) == 0x2001FF00)` (memory.ld:46) fails a
+  link that moves it. No ELF describes it to QEMU's loader, which writes every loaded segment
+  back at a reset and would erase the reason a reset left.
+- **The flash** has the host's layout
+  ([platform/common/flash_table.h](../platform/common/flash_table.h)): sectors of 4 KiB, pages of
+  256 B, write units of 8 B; the metadata at device address 0x000000 (2 sectors), slot A at 0x002000
+  and slot B at 0x102000, 1 MiB each. At CPU address 0x21000000 + device address, so slot A's header
+  is at 0x21002000 and its payload, which begins with the image's vector table, at 0x21002100; slot
+  B's at 0x21102000 and 0x21102100. The same layout on purpose: the host's flash tool and both
+  decoders (`fcn_flash info`, `fcn_tools.flash`) read the target's flash file, and the flash task's
+  design figures in the task table (FLASH_SCAN_ENTRIES, FLASH_WCET_US, app/task_table.c:301-306)
+  keep their basis. The device is lib/flash's NOR model ([lib/flash/nor.h](../lib/flash/nor.h), used
+  in place) over the PSRAM ([cm3_flash.h](../platform/cm3/cm3_flash.h)), so the PSRAM follows every
+  rule of a NOR part, with the host's modelled times (a page program 0.4 ms, a sector erase 45 ms)
+  waited after each operation: by a busy wait on timer 0 in the bootloader, by a task delay in the
+  node. Images are for `IMAGE_TARGET_MPS2_AN385` (2, [lib/image/image.h](../lib/image/image.h)):
+  lib/image refuses the host's images here and the target's on the host.
+- **QEMU's file** must be exactly 16 MiB, the PSRAM's size, while the device is 0x202000 bytes:
+  `qemu.pad_flash()` pads a device file with erased bytes before a run and `trim_flash()` cuts it
+  back after one, refusing if the guest wrote beyond the device (a stray store, which the flash
+  being RAM would otherwise hide).
+- **The rest of the board's memory** (SSRAM1 above 64 KiB, SSRAM2/3 above 0x20020000) is not used by
+  the product. The unit tests of [tests/cm3](../tests/cm3), in runs of their own, use SSRAM1 as code
+  memory and all 4 MiB of SSRAM2/3 for their data ([tests/cm3/unit.ld](../tests/cm3/unit.ld)).
+
+The board's peripherals the programs use, at the addresses of
+[cm3_regs.h](../platform/cm3/cm3_regs.h): timer 0 (0x40000000, IRQ 8), the 25 MHz time base,
+extended to 64 bits by counting its wraps ([cm3_time.h](../platform/cm3/cm3_time.h)); UART0
+(0x40004000, transmit IRQ 1), the console; UART1 (0x40005000, transmit IRQ 3), the node's CAN
+mirror; the CMSDK watchdog (0x40008000), whose interrupt is the NMI; and IRQ 31, which no device
+of the AN385 drives (cm3_regs.h:127-131, from QEMU 8.2.2's hw/arm/mps2.c), pended by the CAN
+stand-in itself.
+
+### One image per slot
+
+Images execute in place, and the code is not position-independent: one set of objects is
+linked twice, for slot A ([ld/image_a.ld](../platform/cm3/ld/image_a.ld): the payload at
+0x21002100, 1 MiB - 256 long) and for slot B ([ld/image_b.ld](../platform/cm3/ld/image_b.ld):
+0x21102100), both through [ld/image.ld](../platform/cm3/ld/image.ld). image.ld asserts that the
+vector table starts the payload, that the payload's address is 256-aligned, that the table is 192
+bytes, that the image fits its slot and that .data and .bss stay below the main stack
+(image.ld:69-73). A release of the node is therefore two images, `fcn_node_cm3_a` and
+`fcn_node_cm3_b`.
+
+The ELF never goes to QEMU. `objcopy -O binary` makes the raw payload, which starts with word 0
+of the vector table; `fcn_tools.image pack --target mps2-an385` puts lib/image's header in
+front of it, and `fcn_flash factory` or `fcn_flash stage --target mps2-an385` writes it into the
+flash file. QEMU would write a loaded blob back at every reset, so nothing but the bootloader is
+loaded, and its loaded segments lie in BOOT only (boot.ld:25-29, :67-70), which
+[tests/target/test_link_contract.py](../tests/target/test_link_contract.py) checks in every
+ELF together with the cell.
+
+**Which slot an image is linked for** is not in lib/image's header (the format is the host's).
+The bootloader finds it from the vector table: an image linked for the other slot has its reset
+handler 1 MiB away, outside its own payload, and fails check 4 below. The flash tool runs the same
+check at `factory` and `stage` for `--target mps2-an385` and refuses such an image with
+`bad_vector_table:reset` ([platform/posix/flash_tool.c](../platform/posix/flash_tool.c)). The
+node's own slot writer does not: it validates with plain lib/bootimg (app/app.c:1388-1393), as on
+the host, so a tester that sent the image linked for the wrong slot over UDS would get a download
+that completes and a trial the bootloader rejects at its next start, without an attempt used.
+That stays a limit of this phase; the download over the bus is not part of it (see
+[the CAN stand-in](#the-can-stand-in-and-its-uart1-mirror)).
+
+## Boot and jump
+
+[boot_main_cm3.c](../platform/cm3/boot_main_cm3.c) is the bootloader of the target. Steps 2 to 8
+are those of the host's fcn_boot ([update.md](update.md#the-bootloader-fcn_boot)), on the same
+lib/ code and with the same log lines, through [platform/common](../platform/common)'s
+`boot_common` and `retained_cell`.
+
+1. **Reset.** The Cortex-M3 takes the stack pointer and the reset handler from the table at
+   VTOR, which is 0x0 after every reset: the bootloader's own table. The reset handler
+   ([cm3_startup.c](../platform/cm3/cm3_startup.c)) reads the entry state (MSP, PRIMASK and
+   CONTROL, before any push), sets VTOR to its own table if it differs, copies .data, zeroes
+   .bss and paints the 8 KiB main stack (cm3_startup.c:167-189).
+2. **The retained cell**, opened keeping the reset reason for the image
+   (`cm3_retained_open(true)`, boot_main_cm3.c:226). A cell that is not valid is a power-on and is
+   written afresh; a hand-off an earlier start left in it is cleared.
+3. **The console and the time base**: timer 0 polled, UART0 polled, then
+   `fcn_boot <version> starting: reset cause <REASON> (retained cell: <verdict>, <n> resets since
+   power-on)` and `build <id>` (boot_main_cm3.c:229-239).
+4. **The flash**: the NOR model over the PSRAM, behind the write guard, which passes reads and
+   passes programs and erases only inside the metadata; anything else changes nothing, answers
+   FLASH_E_RANGE and is counted (boot_main_cm3.c:148-159, cm3_flash.c:109-178).
+5. **The select**: lib/boot's `boot_select()` with [cm3_validator](../platform/cm3/cm3_validator.h)
+   behind it, for IMAGE_TARGET_MPS2_AN385 (boot_main_cm3.c:161-190). The validator is lib/bootimg
+   (lib/image's ten checks and the image id) followed by one step of its own, the vector-table check
+   of the slot's payload (checks 1 to 6 below, cm3_validator.c:55-75). A slot passes only if both
+   accept it, so select never chooses an image that cannot start from its slot: a trial linked for
+   the other slot is REJECTed without an attempt used, a confirmed one FALLs BACK, and one in the
+   factory state is not adopted. After a REJECT or a FALLBACK the bootloader logs the refused slot's
+   own verdict (`select: the image in slot B: bad_vector_table:reset`).
+6. **Nothing bootable**: `nothing bootable: slot A <verdict>, slot B <verdict>, and the metadata
+   allow neither`, the stack peak, `halted until a power-off`; the watchdog stays unarmed and
+   the CPU waits in WFI until the harness kills QEMU (boot_main_cm3.c:85-95, :173-180).
+7. **The jump check** (bootimg_entry.h, a to e, through `cm3_validator_check_jump()`,
+   boot_main_cm3.c:103-104), the last thing before the hand-off. A failure is unreachable unless
+   the flash changed after select: a trial then resets with IMAGE_FAULT, so that its attempt is
+   used and its attempts run out; the confirmed image is logged (`jump refused: slot A fails the
+   check before the jump: <check>`) and the bootloader halts (boot_main_cm3.c:106-116).
+8. **The hand-off** into the cell, sealed: the last write before the jump
+   (boot_main_cm3.c:118-124). Its words are the host's ([update.md](update.md#the-hand-off)).
+9. **The report**: `jump: slot <X> at <device address>, payload <n> bytes, table <address>, stack
+   <msp>, reset <handler>`, `jump: flash not written since the validation (the write guard
+   refused 0)` and `stack peak <n> of 8192 bytes`; then UART0 is drained
+   (boot_main_cm3.c:126-136).
+10. **The switch** ([cm3_jump.c](../platform/cm3/cm3_jump.c)), in this order: `cpsid i`;
+    SysTick, timer 0 and both UARTs back to their reset values; every NVIC line disabled and
+    un-pended (ICER0, ICPR0) and PendSV and SysTick un-pended (ICSR); the watchdog armed for the
+    image's start (2 s, interrupt and reset enabled, [cm3_wdg.h](../platform/cm3/cm3_wdg.h)); VTOR
+    set to the image's table, `dsb`, `isb`; and in one asm block, so that no compiled code runs on
+    the stack it gives up, `msr msp, <word 0>; isb; cpsie i; bx <word 1>` (cm3_jump.c:8-47). The
+    image starts as from a reset, in Thread mode on the main stack with PRIMASK 0 and CONTROL 0,
+    with VTOR at its own table and the bootloader's RAM given up.
+11. **The image's reset handler** is the same code as in step 1: it records the VTOR it was
+    entered with (0x21002100 or 0x21102100), sets VTOR again only if it differs, copies .data from
+    the slot, zeroes .bss and paints its 4 KiB main stack. The node then logs its entry state
+    (`linked for slot A: vector table 0x21002100, entry VTOR 0x21002100 MSP 0x2001ff00 PRIMASK 0
+    CONTROL 0`) and asserts that the hand-off names the slot it is linked for
+    (node_main_cm3.c:156-202). The kernel needs VTOR at the image's table: the ARM_CM3 port
+    (third_party/FreeRTOS-Kernel/portable/GCC/ARM_CM3/port.c) reloads MSP from its word 0 when
+    the first task starts (port.c:250-253) and asserts that the table holds its SVC and PendSV
+    handlers (port.c:299-300).
+
+**The payload's digest is not computed again before the jump.** The host's fcn_boot checks the
+digest of the copy it executes; on the target the image runs in place, and the bootloader keeps
+the flash from writes instead: between the validation and the jump it writes only through the
+guard, which lets nothing but the metadata be written, and check e refuses the jump if the guard
+refused anything. Check c ties the slot to the validated image by its id, the SHA-256 of the
+header, which names the payload's digest.
+
+**The watchdog armed for the image's start** catches an image that hangs before it starts the
+watchdog itself (the node's `plat_wdg_start(500)` reprograms it): the reset is a WATCHDOG, and a
+trial's attempt is used. On the host nothing resets such a hang.
+
+### Every check, and the test that fails without it
+
+The vector-table checks run at select (step 5) and again in the jump check (d). They are pure
+code in [lib/bootimg/bootimg_entry.c](../lib/bootimg/bootimg_entry.c), with the CPU base and the
+RAM bounds as parameters (0x21000000, 0x20000000 and 0x2001FF00 on the AN385), so the host tests
+every refusal under its sanitizers and coverage
+([tests/unit/test_bootimg_entry.c](../tests/unit/test_bootimg_entry.c)), and QEMU runs the same
+code on the bootloader's own path
+([tests/cm3/test_cm3_jump_checks.c](../tests/cm3/test_cm3_jump_checks.c): the NOR model over the
+PSRAM, the guard, lib/boot's select with the validator, then `cm3_validator_check_jump()`; each
+test changes the slot after select and passes every check before the one it targets). The boot
+scenarios ([tests/target/test_boot_cm3.py](../tests/target/test_boot_cm3.py)) run whole boards.
+Each check has a test that fails when the check is removed, which was shown once by mutation
+when the bootloader was built (commit ee44973).
+
+| Check | Code | Tests that fail without it |
+|---|---|---|
+| 1. the table is 256-aligned (QEMU masks VTOR only to 128) | bootimg_entry.c:77-78; also image.ld:70 and flash_table.h:70-73 at build time | test_bootimg_entry.c:135 |
+| 2. the payload holds the table and one byte of code | bootimg_entry.c:79-80 | test_bootimg_entry.c:142 |
+| 3. word 0 (MSP) 8-aligned, in (0x20000000, 0x2001FF00] | bootimg_entry.c:81-83 | test_bootimg_entry.c:151; test_cm3_jump_checks.c:212 (d); test_boot_cm3.py:237-250, `stack_in_the_retained_cell` |
+| 4. word 1 odd, inside the payload's code after the table | bootimg_entry.c:84-85 | test_bootimg_entry.c:164; test_cm3_jump_checks.c:219 (d); test_boot_cm3.py:200 (an A-linked trial in B: REJECT), :231 (a B-linked image in A: not adopted), :237-250 (`thumb_bit_of_the_reset_handler_cleared`) |
+| 5. words 2 and 3 (NMI, HardFault) not 0 | bootimg_entry.c:86-87 | test_bootimg_entry.c:187 |
+| 6. every word 2 to 47 is 0 or a handler in the code | bootimg_entry.c:88-89 | test_bootimg_entry.c:196; test_cm3_jump_checks.c:226 (d) |
+| the table step at select | cm3_validator.c:94-104 | test_cm3_jump_checks.c:247; the select scenarios of 3 and 4 |
+| a. the header read back decodes | bootimg_entry.c:142-145 | test_bootimg_entry.c:282, :294; test_cm3_jump_checks.c:162 |
+| b. target, payload size, version as selected | bootimg_entry.c:146-152 | test_bootimg_entry.c:305, :315, :337; test_cm3_jump_checks.c:169, :176, :183 |
+| c. the image id equals the one select validated | bootimg_entry.c:153-154; the id kept per slot, cm3_validator.c:29-42, :139-153 | test_bootimg_entry.c:349; test_cm3_jump_checks.c:192, :203 |
+| d. the vector table again (checks 1 to 6) | bootimg_entry.c:175-178 | test_bootimg_entry.c:364; test_cm3_jump_checks.c:212-226; test_boot_cm3.py:268 and :281 (the fault-injection bootloader without the table step at select: a confirmed image halts the bootloader, a trial uses its attempts and is rolled back) |
+| e. the write guard refused nothing | bootimg_entry.c:180-182; the count, cm3_validator.c:172; the guard, cm3_flash.c:125-150 | test_bootimg_entry.c:379; test_cm3_jump_checks.c:235; [tests/cm3/test_cm3_write_guard.c](../tests/cm3/test_cm3_write_guard.c); test_boot_cm3.py:302 (the fault-injection bootloader that programs the selected slot after select: refused by the guard, then every jump refused, and both slots unchanged) |
+
+The real bootloader never fails a check before the jump, so two fault-injection builds reach its
+answer to one: `fcn_boot_cm3_fault_no_select_table`, without the table step at select, and
+`fcn_boot_cm3_fault_slot_write`, which programs the selected slot through lib/boot's device after
+select, as a bug of lib/boot's would ([tests/cm3/CMakeLists.txt](../tests/cm3/CMakeLists.txt),
+boot_main_cm3.c:36-42). Each says so in its first line, which the link contract checks
+`fcn_boot_cm3.elf` does not hold (test_link_contract.py:114).
+
+The state the jump leaves is tested too: the factory adopt of the good test payload in slot A
+(test_boot_cm3.py:67) asserts the jump line (table 0x21002100, stack 0x2001ff00, a reset handler
+inside the payload, the guard's 0), and the payload's own report `entry VTOR 0x21002100 MSP
+0x2001ff00 PRIMASK 0 CONTROL 0` and hand-off; slot B's trial (:95) asserts the same entry
+report and hand-off at 0x21102100, and its confirm. The
+watchdog armed for the image's start resets the hang payload, which masks interrupts and never
+kicks, three times, and its trial is rolled back (:147).
+
+## Interrupt priorities
+
+The Cortex-M3 of the CMSDK implements 3 priority bits (CMSDK_CM3.h's `__NVIC_PRIO_BITS`); QEMU
+implements all 8. Every priority the node sets is therefore a multiple of 0x20 with bit 0 clear,
+which means the same with either ([cm3_regs.h](../platform/cm3/cm3_regs.h):57-68,
+[config/cm3/FreeRTOSConfig.h](../config/cm3/FreeRTOSConfig.h):10-12, :37-45). A lower value is
+more urgent:
+
+| Source | IRQ | Priority | Use |
+|---|---|---|---|
+| the watchdog | NMI | fixed, above all | its first expiry: the reason WATCHDOG into the cell, then a reset |
+| timer 0 | 8 | 0x80 (`CM3_PRIO_TIMER0`) | counts the time base's wraps; above every critical section, calls no kernel function |
+| configMAX_SYSCALL_INTERRUPT_PRIORITY | | 0xA0 | BASEPRI inside a critical section |
+| the CAN stand-in | 31 (pended through ISPR0) | 0xC0 (`CM3_PRIO_CAN`) | completes the loaded frames, calls the driver's ISR, yields |
+| UART0 transmit | 1 | 0xE0 (`CM3_PRIO_UART`) | drains the log ring |
+| UART1 transmit | 3 | 0xE0 | drains the CAN mirror |
+| PendSV, SysTick | | 0xFF (port.c:390-391) | the kernel |
+
+A critical section of the port sets BASEPRI to 0xA0: interrupts from 0xA0 to 0xFF are held off
+and may call the FROM_ISR API, those from 0x00 to 0x80 are never held off and must not call the
+kernel. The port probes the implemented bits and, finding QEMU's 8, asserts that bit 0 of
+configMAX_SYSCALL_INTERRUPT_PRIORITY is clear (port.c:369). The FreeRTOS self-test in QEMU
+([tests/target/test_rtos_selftest_cm3.py](../tests/target/test_rtos_selftest_cm3.py):188, with
+[tests/cm3/rtos_selftest.c](../tests/cm3/rtos_selftest.c)) reads BASEPRI 0xA0 inside a critical
+section, finds IRQ 31 held off in every round until the exit and taken at the exit, and, as the
+control, taken at once outside one. The bootloader runs with every interrupt disabled; it
+enables none.
+
+## Reset causes and the retained cell
+
+The cell is [faults.md](faults.md#the-retained-ram-cell-plat_retainedh)'s: the same 36 bytes, the
+same rules ([platform/common/retained_cell.h](../platform/common/retained_cell.h)), at 0x2001FF00
+in every program. **On the AN385 it is the only source of the reset cause**, because the board has
+no reset-cause register ([cm3_retained.h](../platform/cm3/cm3_retained.h),
+[cm3_reset.h](../platform/cm3/cm3_reset.h)):
+
+| Reset | What writes the reason | The next start reads |
+|---|---|---|
+| a new QEMU process (power-on) | nothing: RAM starts zeroed, which fails the magic | POWER_ON |
+| `plat_reset(reason)`: a request, an assert, a stack overflow, malloc failed | plat_reset(): the node's report (the log ring flushed, the stack report, a line of counts), `reset: <REASON>`, the reason into the cell, SYSRESETREQ (cm3_reset.c:44-68) | that reason |
+| HardFault, MemManage, BusFault, UsageFault, an unexpected exception | the handler: the log ring flushed, `FATAL <fault>: cfsr .. hfsr .. mmfar .. bfar .. pc .. lr ..` with the stacked PC and LR, IMAGE_FAULT into the cell, SYSRESETREQ (cm3_reset.c:126-169) | IMAGE_FAULT |
+| the watchdog's first expiry | the NMI handler: WATCHDOG into the cell and sealed **first**, then the ring flushed and `FATAL watchdog: ...`, SYSRESETREQ (cm3_reset.c:132-135) | WATCHDOG |
+| the watchdog's second expiry (the NMI handler failed before its write) | nothing: the watchdog resets with RESEN | POWER_ON (the known limit) |
+| newlib's `_sbrk()` | FATAL, as malloc failed ([cm3_syscalls.c](../platform/cm3/cm3_syscalls.c)) | MALLOC_FAILED |
+
+QEMU implements SYSRESETREQ and the watchdog's reset as a system reset that keeps the RAM and
+writes the bootloader back at 0x0, so the bootloader runs again at every reset and finds the
+cell as it was left. The fault and NMI paths work before .data and .bss are set up, using only
+their stack, the cell and UART0's registers. The second-expiry limit is the one thing a
+software-written reason cannot cover: a real part's reset-cause register would still say
+watchdog there ([faults.md](faults.md#what-a-target-would-use) describes the STM32's RCC_CSR
+flags; on the AN385 there are none to read).
+
+Tested in QEMU: the FreeRTOS self-test resets itself through every fatal path in one QEMU process,
+and each start reads the reason the one before left: POWER_ON, ASSERT, STACK_OVERFLOW,
+MALLOC_FAILED (pvPortMalloc, then _sbrk) and IMAGE_FAULT, each fatal path first sending the line
+the ring still held (test_rtos_selftest_cm3.py:110-147). The boot scenarios roll back a trial
+after three IMAGE_FAULTs (`payload_fault`), three WATCHDOGs (`payload_hang`) and three
+REQUESTED resets (`payload_reset`), and a trial whose NMI handler hangs (`payload_nmihang`) is
+rolled back with every start reading POWER_ON: the limit above, tested
+(test_boot_cm3.py:141-163). QEMU never leaves a damaged cell, so the paths for a bad magic,
+version, size or CRC run only in the host's unit tests of
+[platform/common/retained_cell.c](../platform/common/retained_cell.c)
+([tests/unit/test_retained_cell.c](../tests/unit/test_retained_cell.c)), which also run in
+QEMU.
+
+**The watchdog** is the CMSDK watchdog: LOAD = timeout in ms x 25,000, and a kick is three stores
+under a saved PRIMASK, unlock (0x1ACCE551), INTCLR, lock ([cm3_wdg.h](../platform/cm3/cm3_wdg.h));
+the range of `plat_wdg_start()` stays the interface's, 1 to 26,214 ms. The node starts it with
+500 ms, as on the host.
+
+## The CAN stand-in and its UART1 mirror
+
+QEMU's AN385 has no CAN controller, and QEMU's CAN devices need a PCI bus the board does not have. A
+bus would have to come in through a UART (or the board's Ethernet controller) from a bridge process
+on the host, together with lib/can's controller model in the node: a design of its own, left to a
+later, optional milestone. Phase 7 runs the node without a bus.
+[cm3_can.c](../platform/cm3/cm3_can.c) stands for a controller on a bus that acknowledges every
+frame and carries nothing else, and keeps the contract of
+[plat_can.h](../platform/include/plat_can.h) ([cm3_can.h](../platform/cm3/cm3_can.h), THE CONTRACT):
+
+- 8 mailboxes; `plat_can_tx()` refuses a frame while 8 accepted frames have no event taken.
+- Every accepted frame gets exactly one event: TX_DONE for a valid frame, TX_ABORTED for one that
+  is not a valid CAN frame or that `plat_can_abort_tx()` removed. The frames complete in bus
+  order (arbitration key, then load order) in the controller's interrupt, IRQ 31 at 0xC0, which
+  the stand-in pends itself. The events go into lib/ring's 64-entry SPSC ring, and the driver's
+  ISR (app/can_io.c) is called with PLAT_CAN_IRQ_EVENT, as on the host.
+- An abort takes the frames loaded before it, by their load serial, as posix_can.c does.
+- Always error active, TEC and REC 0; `plat_can_rx()` never returns a frame;
+  `plat_can_request_restart()` does nothing. No bit timing is modelled.
+
+**The mirror.** Every frame completed with TX_DONE is written to UART1 as one packet: a type byte,
+the UDP bus's 16-byte frame layout (platform/posix/can_backend.h) and a CRC-8/SAE-J1850 of both,
+encoded with COBS and ended by a zero byte, 20 bytes on the wire. The bytes go through a 2 KiB
+ring drained by UART1's transmit interrupt; a packet that does not fit is dropped whole and
+counted. [tools/fcn_tools/canmirror.py](../tools/fcn_tools/canmirror.py) reads the file back into
+python-can messages, so the DBC decoder and its E2E check judge the node's telemetry offline, as
+the system tests judge it on the host; a packet cut short or damaged is counted as bad, never
+turned into a frame.
+
+What this tests on the Cortex-M3: can_tx, the transmit queue and the driver's ISR in a real NVIC
+interrupt; the event FIFO and the abort contract
+([tests/target/test_can_standin_cm3.py](../tests/target/test_can_standin_cm3.py) with
+[tests/cm3/can_selftest.c](../tests/cm3/can_selftest.c): bus order, the ninth frame refused,
+the abort mark, invalid frames, a mirror that holds exactly the frames sent); and all telemetry,
+Heartbeat, PackStatus, NodeInfo, BootInfo and TaskStats, decoded, the protected ones E2E-checked
+([tests/target/test_node_cm3.py](../tests/target/test_node_cm3.py):309).
+
+What it does not test: reception, ISO-TP and UDS, a download over the bus, bus faults and bus off.
+The confirm of a trial needs CAN conditions (error active, no bus off, an acknowledged frame in
+every health period, [app/update.h](../app/update.h)), and the stand-in makes them true by
+construction, so a confirm on the target proves the supervision part only. The deep stack paths
+of can_rx, diag and the flash task's slot writer do not run either, which the results mark
+"deep paths not exercised: no bus".
+
+## The measured figures
+
+Every figure in this section is from [results/target.json](../results/target.json), with the
+member it comes from; [target.png](../results/target.png) plots the stacks and the regions.
+[bench/target.py](../bench/target.py) made it from the committed tree 10be65f (`build.tree`;
+every binary's and every reported build id is that tree's) with its defaults: three workloads,
+each run 5 times, every run on a new flash file (`config.runs`):
+
+- *W1*: node A in lib/boot's factory state, adopted, 60 s of guest time across the tick wrap at
+  20 s;
+- *W2*: node B staged behind node A, its trial confirmed, then started confirmed after a second
+  power-on;
+- *W3*: the payload that faults staged behind node A, rolled back after 3 attempts, node A
+  running on.
+
+[measurements.md](measurements.md#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) says
+how each figure is measured. The build is the cm3 preset (`config.flags`: -Os -g, -mcpu=cortex-m3
+-mthumb, newlib-nano, -ffunction-sections -fdata-sections, --gc-sections), on QEMU 8.2.2 with
+`config.icount` "off". No figure here is a time but the one under "qemu", which is QEMU's.
+
+**Task stacks.** Method A is the node's own report, the kernel's high-water mark of each task
+(`plat_stack_report()`, [cm3_stack.c](../platform/cm3/cm3_stack.c)), read from the last
+BMS_TaskStats in the UART1 mirror; method B is the host's, a scan of the 0xA5 paint in a copy of
+each stack taken from the stopped guest over QMP. They agreed exactly in all 15 runs: B - A is 0
+in every task and run (`summary.method_b_minus_a_min`, `summary.method_b_minus_a_max`). The
+margin is configured - maximum peak - 64 B, the 64 B for an exception frame and the port's
+context save that may not have landed at the deepest point. Each peak was the same in every run
+of a workload (`stacks.<task>.peak_a_bytes.by_workload.<W>.spread` 0).
+
+| Task | Configured (`configured_bytes`) | Peak, A and B (`peak_a_bytes.max`, `peak_b_bytes.max`) | Margin (`margin_bytes`) | Note |
+|---|---|---|---|---|
+| can_rx | 2,044 | 260 | 1,720 | deep paths not exercised: no bus |
+| sensor | 2,044 | 292 | 1,688 | |
+| process | 2,044 | 476 | 1,504 | |
+| can_tx | 2,044 | 292 | 1,688 | |
+| health | 2,044 | 924 | 1,056 | |
+| flash | 2,048 | 1,340 (W2; 1,020 in W1 and W3) | 644 | deep paths not exercised: no bus |
+| IDLE | 1,020 | 196 | 760 | |
+| diag | 2,048 | 260 | 1,724 | deep paths not exercised: no bus |
+
+The members are under `stacks.<task>`; the note is `stacks.<task>.not_exercised`, and
+`not_exercised` says why: no frame was received, no diagnostic request was served, no download
+ran. The configured size is what the task really has: 2,044 or 2,048 of a 2,048-byte stack, and
+1,020 of IDLE's 1,024, because the port aligns the stack's top down to 8 bytes
+([cm3_stack.h](../platform/cm3/cm3_stack.h)). The smallest margin is the flash task's 644 B
+(`summary.smallest_task_margin`, `smallest_margin`), reached in W2, where the flash task
+confirms the trial; no margin is below 0 (`margins_below_zero` empty). A peak is the deepest point
+these runs reached, not a bound: the paths a bus would drive did not run, so the peaks of can_rx,
+diag and flash are those of the paths that ran, not those tasks' needs.
+
+**The main stack** (4,096 B, `msp.size_bytes`): main() before the scheduler 832 B
+(`summary.msp_main_before_scheduler_peak`), the handlers since the first task started 224 B
+(`summary.msp_handler_peak`), margin 3,200 B (`summary.msp_margin`), the same in every run.
+
+**The bootloader's stack** (8,192 B, `bootloader.stack_bytes`), its own "stack peak" line at every
+start, by the case its select line names (`summary.bootloader_peak`, margins in
+`bootloader.cases.<case>.margin_bytes`):
+
+| Case | Peak | Margin |
+|---|---|---|
+| factory adopt (W1) | 1,376 | 6,752 |
+| rollback (W3) | 1,376 | 6,752 |
+| confirmed (W2) | 1,212 | 6,916 |
+| trial (W2, W3) | 1,212 | 6,916 |
+
+**Region use** against the budgets of the memory map (`regions`):
+
+| Region | Program | Used | Budget | Share |
+|---|---|---|---|---|
+| BOOT (the bootloader's loaded bytes) | fcn_boot_cm3 | 22,788 | 65,536 | 34.8 % |
+| RAM (.data, .bss and the main stack) | fcn_boot_cm3 | 11,384 (3,192 + 8,192) | 130,816 | 8.7 % |
+| RAM | fcn_node_cm3_a, fcn_node_cm3_b | 65,096 each (61,000 + 4,096) | 130,816 | 49.8 % |
+| a slot's payload (the raw payload) | fcn_node_cm3_a, fcn_node_cm3_b | 63,980 each | 1,048,320 | 6.1 % |
+
+(`regions.boot.used_bytes`, `regions.ram.<program>.used_bytes`, `.data_and_bss_bytes`,
+`.main_stack_bytes`, `regions.slot.<program>.used_bytes`, and each `share`; the summary has the
+same as `boot_region_use`, `ram_use` and `slot_use`.) The node's largest .bss symbol is heap_4's
+heap, `ucHeap`, 16,384 B (`sizes.fcn_node_cm3_a.top_bss`). heap_4 sets it up at the first
+pvPortMalloc(), and no run did (`summary.heap_set_up_in_runs` 0), so the result gives no heap
+minimum.
+
+**Sizes.** `size -A` of each program is under `sizes.<program>.size_a`: the bootloader's .text is
+22,504 B, the node's 63,688 B in either slot. Per library, the bytes each takes in the link are
+under `sizes.<program>.libraries`, with the merged strings and constants and the alignment fill
+in rows of their own. lib/boot's two objects are given in two figures that are not the same
+thing (`sizes.lib_boot_objects`):
+
+- *compiled*, `arm-none-eabi-size` of each object file of the cm3 build, the code and read-only
+  data of every function in it: boot.c.obj 3,735 B and boot_writer.c.obj 1,059 B
+  (`summary.lib_boot_object_text_compiled`);
+- *linked*, the .text each object takes in a program's link, after --gc-sections and with its
+  strings merged across the program: in the bootloader boot.c.obj 3,258 B and boot_writer.c.obj
+  0 B (it writes no slot), in each node 2,542 B and 920 B
+  (`summary.lib_boot_object_text_linked`).
+
+**Counters**, per run: the log ring dropped no line (`summary.log_dropped_lines` 0) and filled to
+at most 143 B of its 4 KiB (`summary.log_ring_peak`); the CAN stand-in aborted and refused no
+frame and its mirror dropped none (`counters.can.aborted`, `.refused`, `.mirror_dropped`, max 0).
+How many frames and lines a run of fixed guest time holds depends on the host.
+
+**Boot records** (`boot_records`, one per start): every W1 run adopted node A (VTOR at entry
+0x21002100, hand-off slot A confirmed, event adopt); every W2 run started node B as a trial,
+attempt 1, at 0x21102100, and after the second power-on as the confirmed image; every W3 run
+started the faulting payload in B for attempts 1 to 3, the second and third after an
+IMAGE_FAULT, then node A with the hand-off ROLLBACK and reset cause IMAGE_FAULT. No run was
+repeated (`repeated` empty).
+
+**The one QEMU figure.** The test payload `loop` runs 40,000,000 instructions (`subs; bne`,
+written in assembly) against timer 0, five times a run. QEMU without -icount ran a median of
+1,944.6 guest instructions per microsecond of timer 0 on the development laptop
+(`summary.qemu.guest_instructions_per_virtual_us`; 1,401.4 to 2,039.7 over the 25 loops,
+`qemu.instructions_per_virtual_us`): 77.8 times what a 25 MHz Cortex-M3 retires at most
+(`qemu.times_a_25_mhz_m3_at_most`). It is how fast QEMU ran guest code on that host, never a
+figure of the node, and the measured reason why no time of the node on QEMU is one: timer 0
+follows the host's clock, and the guest runs as fast as the host lets it.
+
+-icount would not fix that. With `-icount` and sleep=off, SysTick ran at half the rate of timer 0
+when it was tried, so the FreeRTOS tick and the platform's clock would disagree by a factor of
+two; with sleep=on virtual time is real time again, and neither mode is cycle-accurate
+([tools/fcn_tools/qemu.py](../tools/fcn_tools/qemu.py):16-20). The finding has no figure in the
+results.
+
+## How the target tests run
+
+[scripts/test-target.sh](../scripts/test-target.sh) builds the cm3 preset (warnings are errors)
+and runs every test labelled for the target, in two parts:
+
+1. **In parallel, through CTest**, each program run in QEMU by
+   [tools/cm3_run.py](../tools/cm3_run.py): lib/'s unit tests (every program of
+   [tests/unit](../tests/unit) but the two that start threads), the board layer's
+   ([tests/cm3](../tests/cm3): the write guard, the checks before the jump), and the planted
+   defects of tests/cm3/planted.c (a division by zero, a bus fault, a stack overflow, a hang),
+   which pass only if the runner reports each with its function and file:line.
+2. **Serially, through pytest** (marker `target`, [tests/target](../tests/target)): the link
+   contract of every ELF and raw payload; the boot scenarios with the test payloads of
+   [tests/cm3/payload](../tests/cm3/payload) and the fault-injection bootloaders; the FreeRTOS
+   self-test (time across a wrap from a task and an interrupt, a critical section against IRQ 31,
+   the log ring paced, flooded and with a task and an interrupt against each other, the
+   high-water mark of a known 600-byte frame, every fatal path); the CAN stand-in's test; and the
+   node scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror decoded
+   with the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's; node B
+   staged, confirmed after its window and started confirmed after a power-off; a faulting trial
+   rolled back behind node A. The flash files are made by the host's flash tool (the release
+   preset's, which the script builds).
+
+A test asserts what happened, never how long it took, and waits for an outcome with a timeout far
+above what it needs. Without the cross toolchain, newlib or QEMU the script says so and exits 0;
+with `FCN_REQUIRE_TARGET=1` it fails instead. The reports are in
+`$FCN_BUILD_ROOT/cm3/test-results/`: the JUnit files, each unit-test program's QEMU command line
+and output, and each scenario's UART0 log and UART1 file (and its flash files when it failed).
+`scripts/test-system.sh` leaves the `target` marker out.
+
+**CI's `target` job** ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) runs on
+ubuntu-24.04 in parallel with the `check` job, with a 30-minute timeout and
+`FCN_REQUIRE_TARGET=1`, so a missing tool fails it. It installs gcc-arm-none-eabi,
+libnewlib-arm-none-eabi (named, since it is only a recommendation of the compiler) and
+qemu-system-arm, prints their versions, builds the cm3 preset, runs
+`scripts/static-analysis.sh --target cm3`, `scripts/test-target.sh` and
+`scripts/buglog-verify.sh --target` (bug
+[013](bug-log.md#013-a-test-read-a-window-of-one-byte-enums-as-an-array-of-int) is the
+target's), and always uploads the test results.
+
+**Host load.** QEMU without -icount keeps its guest clock running while its CPU thread is held
+up, so a stall of the host can let a watchdog expire with nothing wrong in the guest: the
+bootloader's 2 s for an image's start, the node's 500 ms. The target tests therefore run
+serially, and a reset cause WATCHDOG that a test does not cause fails it with a "host load?" hint
+([tests/target/conftest.py](../tests/target/conftest.py)), so that it is not mistaken for a
+bootloader bug. Node A's 40 s run, the longest, is repeated once when its only fault is such a
+reset, with a warning in pytest's summary and the first attempt's files kept; a second one fails
+(test_node_cm3.py:12-18, :31-41). The self-test's contention phase waits for enough lines from
+timer 1's interrupt and gives the same hint when a loaded host holds it off to its cap. The bench
+does the same with a start after a WATCHDOG reset no workload causes: the run is repeated once and
+recorded (`repeated`), and a second one writes no result.
+
+## Deviations from the design
+
+- **The fault and NMI paths print no stack report.** The design (decision 15) has the platform
+  print the stack report before every reset. plat_reset() does; the exception paths flush the
+  log ring and print their FATAL line, but no stack report, because it walks the kernel's task
+  list, which the fault may have broken, and a fault inside the handler would lock the CPU up
+  with no reset ([cm3_reset.h](../platform/cm3/cm3_reset.h):23-27).
+- **Node A's 40 s run is repeated once on a host-stall watchdog**, with a warning, as described
+  under [host load](#how-the-target-tests-run): QEMU runs without -icount, and a stall of the
+  host has let the node's 500 ms watchdog expire on a quiet host
+  ([test_node_cm3.py](../tests/target/test_node_cm3.py):31-38).
+- **The flash task's smallest margin, 644 B, comes from W2's confirm path**: its peak is 1,340 B
+  in W2, where it confirms the trial, and 1,020 B in W1 and W3
+  (`stacks.flash.peak_a_bytes.by_workload`). The path of its slot writer, which a download over
+  the bus would drive, did not run, so this is not the flash task's need.
+- **No heap figure.** The design lists heap_4's minimum ever free among the measurements; heap_4
+  never set its heap up in any run (`counters.heap.set_up_in_runs` 0), so there is no minimum
+  to report, and the result gives none.
+- **The bootloader's peak is given in four cases**, not three: rollback, which W3 reaches, besides
+  factory adopt, confirmed and trial.
+- **A second plat_wdg_start() is not refused on the Cortex-M3.** The interface says a second
+  start returns false and changes nothing ([plat_wdg.h](../platform/include/plat_wdg.h)). On the
+  AN385 the watchdog already runs when the image starts, armed by the bootloader, and the
+  image's first start must take it over, so
+  [cm3_wdg.c](../platform/cm3/cm3_wdg.c):20-34 reprograms the timeout at every start. The node
+  starts it once (app.c), so the difference does not show in the node; plat_wdg.h says so.
+
+## What QEMU cannot show
+
+The target tests prove what the code does on a Cortex-M3 as QEMU models it. Where QEMU is weaker
+than silicon, the build and the code enforce what silicon would, and no test here is proof for
+hardware:
+
+- **VTOR is masked only to 128 bytes.** QEMU accepts any 128-aligned table address, while ARMv7-M
+  requires a table aligned to its size rounded up to a power of two: 256 for the AN385's 48
+  words. A table aligned to 128 but not 256 runs in QEMU, so QEMU cannot show that the alignment
+  is right, and a real part is not required to take its vectors from such a table. So the
+  alignment is enforced where QEMU would not notice it: image.ld:70,
+  the static asserts of flash_table.h:70-73 and check 1 (bootimg_entry.h:18-20), tested on the
+  host (test_bootimg_entry.c:135), since no image the build can link fails it.
+- **8 priority bits against 3.** QEMU implements 8, the CMSDK Cortex-M3 3. Priorities that differ
+  only in the low bits would be distinct in QEMU and equal on the part, and the port's probe and
+  its bit-0 assert see QEMU's 8. Every priority here is a multiple of 0x20, which means the same
+  with 3 bits; that the part implements 3 is CMSDK_CM3.h's statement, not checked on hardware.
+- **RAM is zeroed at a power-on.** A new QEMU process starts with every RAM zeroed, so the cell
+  of a power-on always fails its magic, never its CRC or its version, and holds no garbage that
+  could pass. A real part's RAM after power-on holds whatever it powers up with; the cell's
+  magic, version and CRC are there for that, and their paths run only in the host's unit tests
+  of retained_cell.
+- **Code runs from the memory being programmed.** The flash is RAM: the node runs from one slot
+  while its flash task writes the metadata (and would write the other slot), and nothing stalls.
+  A single serial NOR cannot be read, and so cannot execute in place, while it programs or
+  erases, and a single-bank internal flash stalls the fetch. A real part needs the program and
+  erase routines in RAM, with nothing executing from the flash meanwhile, or a dual-bank part.
+  The flash being RAM also means a stray store changes it silently: no MPU protects the slots in
+  this phase, so a store into a slot is found only when the slot is next validated (its digest),
+  and one beyond the device only by the harness's check (`qemu.trim_flash()`).
+- **Interrupts are taken only between translated blocks.** QEMU runs guest code in blocks it has
+  translated and takes a pending interrupt between two of them, not between any two instructions (a
+  property of QEMU's translator, not measured here), so a window of a few instructions that a real
+  Cortex-M3, which takes an interrupt at almost any instruction boundary, could hit is rarely or
+  never hit. The tests in QEMU (a critical section against IRQ 31, the log ring with a task and an
+  interrupt against each other, the time base's read across a wrap) show the mechanisms work, not
+  that no such race exists; the arguments are in the code (cm3_can.c, cm3_log_ring.c, cm3_time.h),
+  and the pure parts have host unit tests.
+- **No baud timing.** QEMU's UART sends a byte as soon as DATA is written, whatever BAUDDIV says
+  ([cm3_uart.h](../platform/cm3/cm3_uart.h), cm3_regs.h:132-134). The log ring and the mirror's
+  ring never meet a UART slower than the code, so the log ring's peak of 143 B
+  (`summary.log_ring_peak`) says nothing about what a UART at 115,200 baud would leave in it. A
+  real part's UART takes 10 bit times a byte, about 87 µs at 115,200 baud (computed, not
+  measured): whether the log's 4 KiB ring and the mirror's 2 KiB ring keep up with the node at
+  that rate is not shown here.
+
+Beyond these, every time (QEMU is not cycle-accurate, [above](#the-measured-figures)), the bus
+(no CAN controller), the reset cause (no register: the cell only) and power cuts on the target
+(lib/boot's cut behaviour is proven on the host with the same code) are outside what this phase
+shows.
