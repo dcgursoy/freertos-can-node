@@ -25,6 +25,15 @@
  *   NMIHANG  as HANG, with an NMI handler of its own that hangs too: the watchdog's second
  *            expiry resets the system with no reason written, so the next start reads the
  *            reason this start left in the cell, POWER_ON (the documented limit, cm3_retained.h).
+ *   LOOP     bench/target.py's one QEMU figure (never a figure of the node): a loop of a known
+ *            number of instructions, LOOP_ITERATIONS times "subs; bne" (2 instructions each, the
+ *            last bne falling through), counted against timer 0 (25 MHz, 40 ns a count), done
+ *            LOOP_REPEATS times, each logged as "payload loop: <n> instructions in <c> counts
+ *            of timer 0", then "payload loop: done". It carries the tree's build id and logs it
+ *            ("payload loop: build <id>"), so that the bench can tie the figure to the tree.
+ *            Then, as GOOD, it keeps the watchdog kicked until the harness ends the run. QEMU
+ *            runs without -icount: timer 0 follows the host's clock, so the figure is how fast
+ *            QEMU ran guest code on this host, which is why no time of the node is a figure.
  *
  * Test code, like the rest of tests/: out of the MISRA scope.
  */
@@ -54,8 +63,14 @@
 #define KIND "hang"
 #elif defined(PAYLOAD_NMIHANG)
 #define KIND "nmihang"
+#elif defined(PAYLOAD_LOOP)
+#define KIND "loop"
 #else
-#error "define one of PAYLOAD_GOOD, PAYLOAD_RESET, PAYLOAD_FAULT, PAYLOAD_HANG, PAYLOAD_NMIHANG"
+#error "define one PAYLOAD_<KIND>: GOOD, RESET, FAULT, HANG, NMIHANG or LOOP"
+#endif
+
+#if defined(PAYLOAD_LOOP)
+#include "build_id.h"
 #endif
 
 #ifndef PAYLOAD_SLOT
@@ -74,6 +89,58 @@ void NMI_Handler(void)
     for (;;) {
         /* no reason written, no reset requested */
     }
+}
+#endif
+
+#if defined(PAYLOAD_GOOD) || defined(PAYLOAD_LOOP)
+/* Keep the bootloader's watchdog from expiring: plat_wdg_start() takes it over (500 ms, as the
+ * node's), and a kick every 100 ms. */
+_Noreturn static void run(void)
+{
+    (void)plat_wdg_start(500U);
+    LOG_INF(TAG, "payload " KIND ": running");
+
+    for (;;) {
+        plat_wdg_kick();
+        cm3_time_wait_ns(100000000U);
+    }
+}
+#endif
+
+#if defined(PAYLOAD_LOOP)
+/* The loop's size: 2 x 20,000,000 instructions take some tens of milliseconds in QEMU (map 1
+ * measured about 1,800 instructions per virtual microsecond), far below the 500 ms watchdog that
+ * is kicked between two of them, and timer 0 counts tens of thousands of times meanwhile. */
+#define LOOP_ITERATIONS                 20000000U
+#define LOOP_INSTRUCTIONS_PER_ITERATION 2U
+#define LOOP_REPEATS                    5U
+
+/* One loop of LOOP_ITERATIONS x "subs; bne": the counts of timer 0 it took. The loop is in
+ * assembly so that its instructions are exactly these two, whatever the compiler's flags. */
+static uint32_t counted_loop(void)
+{
+    uint32_t remaining = LOOP_ITERATIONS;
+    const uint64_t start = cm3_time_counts();
+
+    __asm__ volatile("1:\n\tsubs %0, %0, #1\n\tbne 1b" : "+r"(remaining) : : "cc");
+
+    return (uint32_t)(cm3_time_counts() - start);
+}
+
+static void count_loops(void)
+{
+    (void)plat_wdg_start(500U);
+    LOG_INF(TAG, "payload " KIND ": build %s", fcn_build_id);
+
+    for (uint32_t i = 0U; i < LOOP_REPEATS; i++) {
+        plat_wdg_kick();
+        const uint32_t counts = counted_loop();
+
+        LOG_INF(TAG, "payload " KIND ": %lu instructions in %lu counts of timer 0",
+                (unsigned long)(LOOP_ITERATIONS * LOOP_INSTRUCTIONS_PER_ITERATION),
+                (unsigned long)counts);
+    }
+    LOG_INF(TAG, "payload " KIND ": done");
 }
 #endif
 
@@ -96,19 +163,6 @@ static void confirm(const plat_boot_handoff_t *handoff)
 
     LOG_INF(TAG, "payload " KIND ": confirmed slot %s: %s", boot_common_slot_name(handoff->slot),
             boot_status_name(status));
-}
-
-/* Keep the bootloader's watchdog from expiring: plat_wdg_start() takes it over (500 ms, as the
- * node's), and a kick every 100 ms. */
-_Noreturn static void run(void)
-{
-    (void)plat_wdg_start(500U);
-    LOG_INF(TAG, "payload " KIND ": running");
-
-    for (;;) {
-        plat_wdg_kick();
-        cm3_time_wait_ns(100000000U);
-    }
 }
 #endif
 
@@ -150,6 +204,9 @@ int main(void)
     if (have_handoff && (handoff.mode == PLAT_BOOT_TRIAL)) {
         confirm(&handoff);
     }
+    run();
+#elif defined(PAYLOAD_LOOP)
+    count_loops();
     run();
 #elif defined(PAYLOAD_RESET)
     plat_reset(PLAT_RESET_REQUESTED);

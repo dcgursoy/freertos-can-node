@@ -36,7 +36,7 @@ PSRAM_START, PSRAM_SIZE = 0x21000000, 16 << 20
 CPU_BASE = 0x21000000
 TABLE_WORDS = 48
 TABLE_SIZE = TABLE_WORDS * 4
-KINDS = ("good", "reset", "fault", "hang", "nmihang")
+KINDS = ("good", "reset", "fault", "hang", "nmihang", "loop")
 #: The images linked per slot: the test payloads, and the node itself.
 IMAGES = (*KINDS, "node")
 SLOT_INDEX = {"a": 0, "b": 1}

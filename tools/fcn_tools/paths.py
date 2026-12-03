@@ -80,8 +80,9 @@ def cm3_can_selftest_binary() -> Path:
 
 
 def cm3_payload(kind: str, slot: str, suffix: str = ".bin") -> Path:
-    """A test payload of the cm3 build (tests/cm3/payload): `kind` good, reset, fault, hang or
-    nmihang, linked for `slot` "a" or "b"; ".bin" the raw payload to pack, ".elf" the program."""
+    """A test payload of the cm3 build (tests/cm3/payload): `kind` good, reset, fault, hang,
+    nmihang or loop (bench/target.py's QEMU figure), linked for `slot` "a" or "b"; ".bin" the
+    raw payload to pack, ".elf" the program."""
     return build_root() / "cm3" / "payloads" / f"payload_{kind}_{slot}{suffix}"
 
 

@@ -40,7 +40,7 @@ from fcn_tools import image as image_format
 from fcn_tools import paths, qemu
 
 #: The kinds of tests/cm3/payload.
-PAYLOAD_KINDS = ("good", "reset", "fault", "hang", "nmihang")
+PAYLOAD_KINDS = ("good", "reset", "fault", "hang", "nmihang", "loop")
 SLOT_LETTERS = ("a", "b")
 #: The fault-injection bootloaders (tests/cm3/CMakeLists.txt), for power_on(boot=...).
 FAULT_BOOTS = ("no_select_table", "slot_write")
