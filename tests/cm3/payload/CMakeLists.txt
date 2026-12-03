@@ -17,11 +17,9 @@ foreach(kind good reset fault hang nmihang loop)
         endif()
         target_compile_definitions(${target} PRIVATE PAYLOAD_${kind_macro}
                                                      PAYLOAD_SLOT=${slot_index})
-        target_link_libraries(${target} PRIVATE fcn_cm3_startup fcn_cm3_board)
-        if(kind STREQUAL "loop")
-            # bench/target.py ties its QEMU figure to the tree by the build id the loop logs.
-            target_link_libraries(${target} PRIVATE fcn_build_id)
-        endif()
+        # Every kind logs the tree's build id (payload.c): bench/target.py ties the payloads it
+        # starts (the faulting trial of W3, the loop of its QEMU figure) to the tree by it.
+        target_link_libraries(${target} PRIVATE fcn_cm3_startup fcn_cm3_board fcn_build_id)
         target_link_options(${target} PRIVATE "-T${FCN_CM3_LD_DIR}/image_${slot}.ld"
                             "-Wl,-Map=${CMAKE_BINARY_DIR}/payloads/${name}.map")
         set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS

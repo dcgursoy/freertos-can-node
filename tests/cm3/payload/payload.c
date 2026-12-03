@@ -9,9 +9,12 @@
  * Every kind opens the retained cell as an image does (taking the reset reason and the hand-off)
  * and logs on UART0, polled:
  *   payload <kind> (linked for slot <X>): entry VTOR 0x........ MSP 0x........ PRIMASK n CONTROL n
+ *   payload <kind>: build <id>
  *   payload <kind>: hand-off slot <X> <trial|confirmed> attempt n, image a.b.c, event <NAME>;
  *   reset cause <REASON>
- * or "payload <kind>: no hand-off; reset cause <REASON>". Then:
+ * or "payload <kind>: no hand-off; reset cause <REASON>". Every kind carries the tree's build id
+ * (platform/common/build_id.h) and logs it, so that a run that starts a payload (bench/target.py's
+ * W3 and its QEMU figure) ties what the payload's console shows to the tree. Then:
  *
  *   GOOD     a trial confirms itself (lib/boot's boot_confirm() on the flash, as the node does
  *            after its health window): "payload good: confirmed slot <X>: <status>". Then it
@@ -29,11 +32,10 @@
  *            number of instructions, LOOP_ITERATIONS times "subs; bne" (2 instructions each, the
  *            last bne falling through), counted against timer 0 (25 MHz, 40 ns a count), done
  *            LOOP_REPEATS times, each logged as "payload loop: <n> instructions in <c> counts
- *            of timer 0", then "payload loop: done". It carries the tree's build id and logs it
- *            ("payload loop: build <id>"), so that the bench can tie the figure to the tree.
- *            Then, as GOOD, it keeps the watchdog kicked until the harness ends the run. QEMU
- *            runs without -icount: timer 0 follows the host's clock, so the figure is how fast
- *            QEMU ran guest code on this host, which is why no time of the node is a figure.
+ *            of timer 0", then "payload loop: done". Then, as GOOD, it keeps the watchdog
+ *            kicked until the harness ends the run. QEMU runs without -icount: timer 0
+ *            follows the host's clock, so the figure is how fast QEMU ran guest code on this
+ *            host, which is why no time of the node is a figure.
  *
  * Test code, like the rest of tests/: out of the MISRA scope.
  */
@@ -42,6 +44,7 @@
 
 #include "boot/boot.h"
 #include "boot_common.h"
+#include "build_id.h"
 #include "cm3_cpu.h"
 #include "cm3_flash.h"
 #include "cm3_log.h"
@@ -67,10 +70,6 @@
 #define KIND "loop"
 #else
 #error "define one PAYLOAD_<KIND>: GOOD, RESET, FAULT, HANG, NMIHANG or LOOP"
-#endif
-
-#if defined(PAYLOAD_LOOP)
-#include "build_id.h"
 #endif
 
 #ifndef PAYLOAD_SLOT
@@ -130,7 +129,6 @@ static uint32_t counted_loop(void)
 static void count_loops(void)
 {
     (void)plat_wdg_start(500U);
-    LOG_INF(TAG, "payload " KIND ": build %s", fcn_build_id);
 
     for (uint32_t i = 0U; i < LOOP_REPEATS; i++) {
         plat_wdg_kick();
@@ -183,6 +181,7 @@ int main(void)
             boot_common_slot_name((uint8_t)PAYLOAD_SLOT), (unsigned long)entry->vtor,
             (unsigned long)entry->msp, (unsigned long)entry->primask,
             (unsigned long)entry->control);
+    LOG_INF(TAG, "payload " KIND ": build %s", fcn_build_id);
 
     const bool have_handoff = plat_boot_handoff(&handoff);
 
