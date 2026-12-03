@@ -7,10 +7,10 @@ measurements on CAN and takes fail-safe A/B firmware updates over the same bus. 
 as a Linux process on the FreeRTOS POSIX port, and its CAN controller, flash and sensors are
 simulated around it, so that all of it builds, runs and is tested on a laptop and in CI.
 
-> **Work in progress: phases 0 to 6 of 8 are done; phase 6's final runs are measured and
-> committed.** This page is a placeholder until the last phase. The sections below describe
-> only what exists today, and only the section on phase 6 quotes results, its headline figures;
-> the final README will take every number from `results/*.json`.
+> **Work in progress: phases 0 to 7 of 8 are done; the final runs of phases 6 and 7 are
+> measured and committed.** This page is a placeholder until the last phase. The sections below
+> describe only what exists today, and only the sections on phases 6 and 7 quote results, their
+> headline figures; the final README will take every number from `results/*.json`.
 
 ## Where the project stands
 
@@ -23,7 +23,7 @@ simulated around it, so that all of it builds, runs and is tested on a laptop an
 | 4 | Simulated NOR flash, bootloader, A/B update logic | done |
 | 5 | ISO-TP, UDS download, end-to-end update | done |
 | 6 | Measurements and plots | done |
-| 7 | Cortex-M3 build in QEMU with a real bootloader jump | |
+| 7 | Cortex-M3 build in QEMU with a real bootloader jump | done |
 | 8 | Final README and documentation | |
 
 ## What phase 0 contains
@@ -182,7 +182,7 @@ holds the final runs' figures, and [the section on phase 6](#what-phase-6-adds) 
 The node now notices when something goes wrong, keeps it as a diagnostic trouble code, tells
 the bus, and resets itself when one of its tasks hangs. [docs/faults.md](docs/faults.md)
 describes all of it; as in phase 2, no timing of the application has been measured for a
-target yet.
+target (nor is any in phase 7: QEMU is not cycle-accurate).
 
 - **Diagnostic trouble codes** ([lib/dtc](lib/dtc/dtc.h)). DTCs shaped for UDS, so that phase 5
   can serve them over ReadDTCInformation and ClearDiagnosticInformation: 24-bit DTC numbers,
@@ -273,8 +273,10 @@ measured for a target.
   reads the reset cause, selects the slot, copies the payload into a sealed memory file, checks
   its digest again, writes a hand-off into the retained cell (slot, trial or confirmed, attempt,
   version, the rollback it made) and replaces itself with the copy (`fexecve`), so the test
-  harness still sees one process. Phase 7's bootloader on the Cortex-M3 sets VTOR and the
-  stack pointer and branches instead.
+  harness still sees one process. On the Cortex-M3 the image runs in place, and phase 7's
+  bootloader ([platform/cm3/boot_main_cm3.c](platform/cm3/boot_main_cm3.c)) checks its vector
+  table, sets VTOR and the stack pointer and branches instead
+  ([the section on phase 7](#what-phase-7-adds)).
 - **The node's side** ([app/update.h](app/update.h)). A trial confirms itself once it has run
   5 s with the watchdog manager OK, its CAN controller error active and never bus off, and frames
   of its own acknowledged in every 100 ms period (a node alone on the bus stays error passive and
@@ -468,7 +470,131 @@ none more than 4.25 ms too long in any other condition (UDP flood)
 reaches 4712 bytes (SocketCAN flood, UDP flood), more than the 4096 bytes it was created with,
 and 4648 bytes in the SocketCAN downloads and on the idle UDP bus; the idle task's is 2072 bytes
 against its 2048 in every condition, because host threads have x86-64 frames; that is no
-overflow of the target's stacks, which phase 7 measures.
+overflow of the target's stacks. Phase 7 measures those on the Cortex-M3 in QEMU: the deepest
+points seen in its workloads W1 to W3 are 924 of the health task's 2,044 usable bytes and 196 of
+the idle task's 1,020, and the smallest margin of any task is the flash task's 644 bytes, a task
+whose deep paths, like those of can_rx and diag, did not run, since the target has no bus
+([results/target.json](results/target.json) `stacks`; every task in
+[the section on phase 7](#what-phase-7-adds)).
+
+## What phase 7 adds
+
+The node and its bootloader now also run on a real Cortex-M3: the Arm MPS2 board with the AN385
+image as QEMU 8.2.2 models it (`mps2-an385`), on FreeRTOS's GCC/ARM_CM3 port, built with
+arm-none-eabi-gcc 13.2.1 and newlib-nano at -Os (the `cm3` preset,
+[cmake/toolchain-arm-none-eabi.cmake](cmake/toolchain-arm-none-eabi.cmake)). app/ and lib/ are the
+host build's code; phase 7 added only lib/bootimg's entry checks to them, pure code that both
+builds test. What belongs to the board is in [platform/cm3](platform/cm3), what both platforms
+share in [platform/common](platform/common) and [config/common](config/common/FreeRTOSConfig_app.h).
+[docs/target.md](docs/target.md) describes all of it, and what QEMU cannot show. QEMU is not
+cycle-accurate and runs here without -icount, as fast as the host lets it, so no time measured
+under it is a figure of the node: the target's results are bytes, counts and boot facts, and the
+node's times stay those of phase 6.
+
+- **The memory map** ([platform/cm3/ld/memory.ld](platform/cm3/ld/memory.ld)). QEMU models every
+  memory of the AN385 as RAM: there is no flash part, no CAN controller and no reset-cause
+  register. Of the product, only the bootloader is loaded into QEMU, at 0x0, and QEMU writes it
+  back at every reset, so no write can change it, which stands for a write-protected boot
+  sector. The flash is lib/flash's NOR model, with the host's layout, over the 16 MiB PSRAM at
+  0x21000000, which the harness backs with a file that keeps it across resets, QEMU runs and a
+  kill. The retained cell has one address in every program, 0x2001FF00, asserted at link time.
+- **A bootloader with a real jump** (`fcn_boot_cm3`,
+  [platform/cm3/boot_main_cm3.c](platform/cm3/boot_main_cm3.c)). The host's steps and log lines
+  on the same lib/boot, behind a validator that adds a check of the slot's vector table to
+  lib/bootimg's ([lib/bootimg/bootimg_entry.h](lib/bootimg/bootimg_entry.h)), so that select never
+  chooses an image that cannot start from its slot. Before the jump it reads the header back,
+  recomputes the image id and compares it with the one select validated, and checks the vector
+  table again; the payload's digest is not computed a second time, because a write guard lets
+  nothing but the metadata be written after the validation, and the jump is refused if the guard
+  refused anything. Then the switch ([platform/cm3/cm3_jump.c](platform/cm3/cm3_jump.c)):
+  interrupts masked, the peripherals and the NVIC back as a reset leaves them, the watchdog armed
+  for the image's start, VTOR set to the image's table, and in one asm block the main stack
+  pointer loaded, interrupts enabled and a branch to the image's reset handler; the image starts
+  with PRIMASK 0 and CONTROL 0. Every check has a test that fails without it
+  ([docs/target.md](docs/target.md#every-check-and-the-test-that-fails-without-it)).
+- **Images that execute in place, one per slot.** The node is linked twice, for slot A (its
+  vector table at 0x21002100) and for slot B (0x21102100); `fcn_tools.image pack --target
+  mps2-an385` packs the raw payload, and `fcn_flash factory|stage --target mps2-an385` writes it
+  into the flash file and refuses an image linked for the other slot. The bootloader refuses one
+  at select (a trial is rejected without an attempt used; a confirmed image is treated as one
+  that does not validate, so the previous image starts if it validates). The
+  node's own slot writer still accepts such an image, a documented limit
+  ([docs/update.md](docs/update.md#the-slot-writer)).
+- **A/B updates across real resets.** A factory image adopted; a trial that confirms itself and
+  starts as the confirmed image after a power-off; trials that fault, hang or reset themselves,
+  each rolled back after exactly three starts; through SYSRESETREQ and the watchdog's reset,
+  which in QEMU keep the RAM, so every start reads the cell the one before left.
+- **Reset causes from the cell alone** ([platform/cm3/cm3_reset.h](platform/cm3/cm3_reset.h)). A
+  software reset writes its reason, the fault handlers write IMAGE_FAULT, and the watchdog's first
+  expiry raises the NMI, whose handler writes WATCHDOG and seals the cell first. If that handler
+  fails before it has written the reason, the second expiry resets with nothing written and the
+  next start reads POWER_ON, a known limit that a scenario tests
+  ([docs/faults.md](docs/faults.md)); one that fails after the write leaves WATCHDOG in the cell.
+- **The node on the Cortex-M3** ([platform/cm3/node_main_cm3.c](platform/cm3/node_main_cm3.c)),
+  in the host's start order, with all its tasks, a 32-bit tick that wraps 20 s after every start,
+  and the log through a ring that UART0's interrupt drains. There is no CAN bus: a stand-in
+  ([platform/cm3/cm3_can.h](platform/cm3/cm3_can.h)) keeps plat_can.h's contract for a bus that
+  acknowledges every frame and carries nothing else, and mirrors every frame it completes as sent
+  to UART1, so that the DBC decoder and its E2E check judge the telemetry offline
+  ([tools/fcn_tools/canmirror.py](tools/fcn_tools/canmirror.py)). Reception, ISO-TP, UDS and a
+  download over the bus do not run on the target, and the stand-in makes the confirm's CAN
+  conditions true by construction, so a confirm there proves the supervision part only.
+- **The target's own stack marks** ([bench/target.py](bench/target.py),
+  [results/target.json](results/target.json) and [its plot](results/target.png)), by two
+  methods: the kernel's high-water mark of each task, which the node sends in BMS_TaskStats
+  (method A), and the host's scan of the 0xA5 paint in a copy of each stack taken from the stopped
+  guest over QMP (method B); also the main stack, the bootloader's stack, the use of each memory
+  region and the sizes.
+  [docs/measurements.md](docs/measurements.md#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu)
+  says how.
+- **Tests** ([scripts/test-target.sh](scripts/test-target.sh), CI's `target` job). lib/'s unit
+  tests compiled for the Cortex-M3 and run in QEMU, with planted defects (a division by zero, a bus
+  fault, a stack overflow, a hang) that the runner must report with their function and file:line;
+  the link contract of every ELF and payload; boot scenarios with test payloads and two
+  fault-injection bootloaders; a FreeRTOS self-test (time across a wrap, a critical section
+  against an interrupt, the log ring, a known frame seen by the high-water mark, every fatal
+  path's reason read by the next start); the CAN stand-in's contract; and the node scenarios, in
+  which node A runs 40 s of guest time across the tick wrap with its mirror decoded, its stacks
+  read by both methods and its build id the ELF's. Static analysis covers the cm3 build too, and
+  [bug 013](docs/bug-log.md#013-a-test-read-a-window-of-one-byte-enums-as-an-array-of-int) is
+  the target's.
+
+The headline figures of the target, from [results/target.json](results/target.json), made by
+`python bench/target.py` from the committed clean tree 10be65f on the development laptop: three
+workloads of 5 runs each, every run on a new flash file. *W1* is node A in lib/boot's factory
+state, adopted and run 60 s of guest time across the tick wrap; *W2* node B staged behind node A,
+its trial confirmed, then started as the confirmed image after a second power-on; *W3* the payload
+that faults, staged behind node A, rolled back after its three attempts, with node A running on.
+A peak is the deepest point these 15 runs reached, not a bound, and the margin is the usable
+stack less the peak less 64 bytes for an exception frame that may not have landed at the deepest
+point. "No bus" marks a task whose deep paths need a bus that the target does not have: no frame
+was received, no diagnostic request served, no download run.
+
+| Measurement | Result | Kind | Source |
+|---|---|---|---|
+| Task stacks: peak (methods A and B) of the usable bytes, and margin | can_rx 260 of 2,044, margin 1,720 (no bus); sensor 292 of 2,044, 1,688; process 476 of 2,044, 1,504; can_tx 292 of 2,044, 1,688; health 924 of 2,044, 1,056; flash 1,340 of 2,048, 644 (no bus); diag 260 of 2,048, 1,724 (no bus); IDLE 196 of 1,020, 760 | bytes, deepest seen under W1 to W3 | `stacks.<task>.configured_bytes`, `.max_peak_bytes`, `.margin_bytes`, `.not_exercised` |
+| Smallest task margin | the flash task's 644 bytes, from its peak of 1,340 in W2, where it confirms the trial (1,020 in W1 and W3); no margin below 0 | bytes; no bus | `summary.smallest_task_margin`, `stacks.flash.peak_a_bytes.by_workload`, `margins_below_zero` |
+| Method B less method A | 0 bytes for every task in all 15 runs; every peak the same in all 5 runs of a workload | bytes | `summary.method_b_minus_a_min`, `summary.method_b_minus_a_max`, `stacks.<task>.peak_a_bytes.by_workload.<W>.spread` |
+| The node's main stack, 4,096 bytes | main() before the scheduler 832, the handlers 224, margin 3,200 | bytes | `msp.size_bytes`, `summary.msp_main_before_scheduler_peak`, `summary.msp_handler_peak`, `summary.msp_margin` |
+| The bootloader's stack, 8,192 bytes | peak 1,376 for a factory adopt and a rollback, 1,212 for a trial and a confirmed start | bytes | `bootloader.stack_bytes`, `summary.bootloader_peak` |
+| Memory use | BOOT 22,788 of 65,536 bytes (34.8 %); RAM 11,384 of 130,816 for the bootloader (8.7 %) and 65,096 for each node image (49.8 %), main stack included; a slot's payload 63,980 of 1,048,320 (6.1 %) | bytes | `regions.boot`, `regions.ram.<program>`, `regions.slot.<program>` |
+| Counters | log lines dropped 0; frames the CAN stand-in aborted or refused, and mirror packets dropped, 0 in every run; heap_4's heap never set up (no figure for it) | count | `summary.log_dropped_lines`, `counters.can`, `summary.heap_set_up_in_runs` |
+| Boot records | every W1 run adopted node A (VTOR at entry 0x21002100); every W2 run started node B as a trial, attempt 1, at 0x21102100, and then as the confirmed image; every W3 run started the faulting payload for attempts 1 to 3, then node A with the hand-off ROLLBACK; no run repeated | functional facts | `boot_records`, `repeated` |
+| QEMU's speed on the development laptop, a loop of 40,000,000 instructions against timer 0 | median 1,944.6 guest instructions per µs (1,401.4 to 2,039.7 over 25 loops), 77.8 times what a 25 MHz Cortex-M3 retires at most | QEMU, not the node | `summary.qemu.guest_instructions_per_virtual_us`, `qemu.instructions_per_virtual_us`, `qemu.times_a_25_mhz_m3_at_most` |
+
+The last row is the measured reason why no time of the node on QEMU is a figure: timer 0 follows
+the host's clock, and the guest runs as fast as the host lets it. -icount does not help: with
+sleep=off SysTick ran at half the rate of timer 0 when it was tried, so the FreeRTOS tick and the
+platform's clock would disagree by a factor of two, and with sleep=on virtual time is real time
+again ([tools/fcn_tools/qemu.py](tools/fcn_tools/qemu.py); that finding has no figure in the
+results). The stack marks hold for the code that ran: the paths a bus would drive did not run, so
+the peaks of can_rx, diag and flash are not those tasks' needs. QEMU's guest clock runs on while
+its CPU thread is held up, so a stall of the host can expire a watchdog with nothing wrong in the
+guest: node A's 40 s run in the tests is repeated once, with a warning, when that is its only
+fault, and the bench repeats such a run once and records it; the final runs needed no
+repetition (`repeated` is empty). The fault and NMI paths flush the log but print no
+stack report, a deviation from the design recorded in
+[docs/target.md](docs/target.md#deviations-from-the-design), which lists the others.
 
 ## Build and test
 
@@ -496,11 +622,16 @@ AddressSanitizer and UndefinedBehaviorSanitizer, the tests of code shared betwee
 under ThreadSanitizer (the lock-free ring, the watchdog manager's alive counters, the CAN
 driver against the controller's hardware thread, the sensor model read by one thread while
 another serves its simulation control commands, and the host's flash, operated by one thread
-while another serves `flash.status` and `flash.cut`), coverage of `lib/`, the system tests and the
-verification of the bug log. The
-individual steps are `scripts/codegen-check.sh`, `scripts/static-analysis.sh`,
-`scripts/build.sh`, `scripts/test-unit.sh`, `scripts/test-tsan.sh`, `scripts/coverage.sh`,
-`scripts/test-system.sh` and `scripts/buglog-verify.sh`. A test whose verdict depends on the
+while another serves `flash.status` and `flash.cut`), coverage of `lib/` and `platform/common/`,
+the system tests and the verification of the bug log, and the Cortex-M3 target's steps: its
+static analysis, its build, its tests in QEMU and its bug-log entries. The
+individual steps are `scripts/codegen-check.sh`, `scripts/static-analysis.sh` (with
+`--target cm3` for the target), `scripts/build.sh`, `scripts/test-unit.sh`,
+`scripts/test-tsan.sh`, `scripts/coverage.sh`, `scripts/test-target.sh`,
+`scripts/test-system.sh` and `scripts/buglog-verify.sh` (with `--target`). The target's steps
+need `gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm`; without them they say so and
+pass, unless `FCN_REQUIRE_TARGET=1`, which CI's `target` job sets
+([docs/target.md](docs/target.md#how-the-target-tests-run)). A test whose verdict depends on the
 host keeping time reports a missed timing tolerance on its own, apart from every other failure:
 a C self-test exits with status 75, a Python test raises `TimingToleranceMissed`
 ([tools/fcn_tools/timing.py](tools/fcn_tools/timing.py)). Such a test, and nothing else, is
@@ -537,23 +668,33 @@ app/             the FreeRTOS application: tasks and their IPC (app.c), the conv
 dbc/             the CAN messages (fcn.dbc), the source of app/gen/ and of the Python decoders
 platform/        include/ is what the application expects from a platform;
                  posix/ implements it on Linux under the FreeRTOS POSIX port, and holds the
-                 host's bootloader (fcn_boot) and flash tool (fcn_flash)
-config/          FreeRTOSConfig.h, MISRA deviation list
-cmake/           the compiler settings every project target gets
+                 host's bootloader (fcn_boot) and flash tool (fcn_flash); cm3/ implements it
+                 on QEMU's Cortex-M3 (mps2-an385), with that target's bootloader
+                 (fcn_boot_cm3), node images and linker scripts; common/ is the pure code
+                 both share
+config/          FreeRTOSConfig.h per platform (posix/, cm3/) over the shared common/;
+                 MISRA suppressions
+cmake/           the compiler settings every project target gets; the cross toolchain
 tests/           unit/ (Unity), platform/ (tests of the host layer), python/ (pytest, tools),
-                 system/ (pytest, the node as a process), tools/ (C helpers the tests call)
+                 system/ (pytest, the node as a process), tools/ (C helpers the tests call),
+                 headers/ (each header compiled alone), cm3/ (the runtime of the unit tests
+                 in QEMU, the board layer's tests, the test payloads), target/ (pytest, the
+                 Cortex-M3 build in QEMU)
 tools/           Python package: node and bus control, UDP bus for python-can, decoding and
                  E2E checks, the schedulability check, the image format and the flash file,
                  the UDS tester and the flasher, result files and what the benches share
-                 (the runner, the bus observer, the analyses); the codec generator
+                 (the runner, the bus observer, the analyses), QEMU and the UART1 mirror for
+                 the target; the codec generator; cm3_run.py, the runner of the target's
+                 unit tests
 bench/           the benches (one script per measurement, bench/README.md) and run_all.py, the
                  final runs; they write results/
 results/         measured data (JSON with provenance and the build ids) and plots of the final
                  runs; no microcontroller timing
 scripts/         one script per build, test and analysis step
 docs/            the application, the CAN protocol, the simulated CAN bus, the sensor model,
-                 fault handling, the update, diagnostics (ISO-TP and UDS), the measurements,
-                 bug log, MISRA deviations, notes on WSL
+                 fault handling, the update, diagnostics (ISO-TP and UDS), the Cortex-M3
+                 target in QEMU (docs/target.md), the measurements, bug log, MISRA
+                 deviations, notes on WSL
 third_party/     FreeRTOS-Kernel and Unity, pinned submodules
 ```
 
