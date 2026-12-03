@@ -1,11 +1,13 @@
 """The build id of a Cortex-M3 program (tools/fcn_tools/results.py, binary_build_id()'s ELF
 branch): an Arm ELF cannot be run with --version on the host, so its id is read from the bytes of
 its fcn_build_id symbol. On files made here byte by byte (test_elf.make_elf), on the real ELF
-files of the cm3 build when there is one, and through require_tree_build() and write_result(),
-which must refuse an ELF of another tree before anything is measured or written."""
+files of the cm3 build when there is one (against the id that build generated), and through
+require_tree_build() and write_result(), which must refuse an ELF of another tree before anything
+is measured or written, naming the preset that builds it again."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 
 import pytest
@@ -86,6 +88,32 @@ def test_require_tree_build_refuses_a_stale_arm_elf_and_takes_the_tree_s(tmp_pat
     message = str(raised.value)
     assert f"fcn_node_cm3_b ({stale}) is build {'f' * 40}" in message
     assert "fcn_node_cm3_a" not in message
+    # An Arm ELF is built by the cm3 preset: the refusal says so, not the host's release.
+    assert "build them from this tree (scripts/build.sh cm3)," in message
+
+
+def test_the_refusal_names_the_preset_of_each_stale_binary(tmp_path):
+    """The command a refusal gives builds what is stale: the cm3 preset for an Arm ELF, the
+    release preset for a host program, both for both."""
+    stale_elf = arm_elf(tmp_path, "f" * 40, "stale.elf")
+    host = tmp_path / "fcn_flash"
+    host.write_text(f"#!/bin/sh\necho 'fcn_flash 0.1.0 build {'e' * 40}'\n")
+    host.chmod(0o755)
+    hints = {}
+    for name, binaries in (("cm3", {"fcn_node_cm3_a": stale_elf}),
+                           ("release", {"fcn_flash": host}),
+                           ("both", {"fcn_flash": host, "fcn_node_cm3_a": stale_elf})):
+        hints[name] = results.binaries_mismatch(binaries, CLEAN)
+    assert "(scripts/build.sh cm3)," in hints["cm3"]
+    assert "(scripts/build.sh release)," in hints["release"]
+    assert "(scripts/build.sh cm3 release)," in hints["both"]
+    # An id a run reported, with no stale binary: the presets of the binaries that ran, or the
+    # release build's when the bench named none (a phase-6 bench that only reports ids).
+    assert "(scripts/build.sh release)," in results.binaries_mismatch({}, CLEAN,
+                                                                     {"node": "f" * 40})
+    current = arm_elf(tmp_path, COMMIT, "current.elf")
+    assert "(scripts/build.sh cm3)," in results.binaries_mismatch(
+        {"fcn_node_cm3_a": current}, CLEAN, {"node A": "f" * 40})
 
 
 def test_write_result_refuses_a_stale_arm_elf_and_writes_nothing(tmp_path, monkeypatch):
@@ -116,14 +144,23 @@ CM3_ELFS = {"fcn_boot_cm3": paths.cm3_boot_binary(), "fcn_node_cm3_a": paths.cm3
             "fcn_node_cm3_b": paths.cm3_node("b", ".elf")}
 
 
-@pytest.mark.skipif(not all(path.exists() for path in CM3_ELFS.values()),
+#: The source the cm3 build generated for fcn_build_id (cmake/FcnBuildId.cmake): the id the
+#: build put into every program it linked, written by CMake, not read from an ELF.
+CM3_BUILD_ID_SOURCE = paths.build_root() / "cm3" / "fcn_build_id.c"
+_GENERATED_ID = re.compile(r'^const char fcn_build_id\[\] = "([^"]*)";$', re.MULTILINE)
+
+
+@pytest.mark.skipif(not all(path.exists() for path in CM3_ELFS.values())
+                    or not CM3_BUILD_ID_SOURCE.exists(),
                     reason="no cm3 build (scripts/test-target.sh --build-only makes one)")
 @pytest.mark.parametrize("name", list(CM3_ELFS))
-def test_the_build_id_of_a_real_cm3_elf_is_the_one_it_prints(name):
-    """The real bootloader and node: the id read from the file is a build id (the one the
-    program prints in its console line "build <id>", which the target tests compare)."""
-    path = CM3_ELFS[name]
-    found = results.binary_build_id(path)
+def test_the_build_id_read_from_a_real_cm3_elf_is_the_one_its_build_generated(name):
+    """The real bootloader and node: the id binary_build_id() reads from the ELF is the id the
+    cm3 build generated for it (its fcn_build_id.c, which CMake writes at every build and every
+    program links), a source independent of the ELF's bytes. The program prints the same symbol
+    in its console line "build <id>", which the target tests compare with the tree's."""
+    generated = _GENERATED_ID.search(CM3_BUILD_ID_SOURCE.read_text())
+    assert generated is not None, CM3_BUILD_ID_SOURCE.read_text()
+    found = results.binary_build_id(CM3_ELFS[name])
     assert results.BUILD_ID.match(found) and found != "unknown"
-    raw = elf.read(path).symbol_bytes("fcn_build_id")
-    assert raw.split(b"\0", 1)[0].decode("ascii") == found
+    assert found == generated[1]

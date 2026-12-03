@@ -526,6 +526,19 @@ def test_the_data_cannot_take_a_member_of_the_skeleton(tmp_path, key):
     assert not (tmp_path / "probe.json").exists()
 
 
+def test_a_bench_that_is_not_the_posix_port_s_gives_its_own_preamble(tmp_path):
+    """bench/target.py measured QEMU's Cortex-M3, where HOST_TIMING_NOTE's first sentence is
+    false: its preamble takes that sentence's place, before the bench's own; without one, the
+    note is HOST_TIMING_NOTE as every phase-6 result has it."""
+    path = results.write_result("probe", {}, out_dir=tmp_path, preamble="Measured on QEMU.",
+                                timing_note="No figure is a time.")
+    note = json.loads(path.read_text())["host_timing_note"]
+    assert note == "Measured on QEMU. No figure is a time."
+    assert "POSIX" not in note
+    path = results.write_result("probe", {}, out_dir=tmp_path, preamble="Measured on QEMU.")
+    assert json.loads(path.read_text())["host_timing_note"] == "Measured on QEMU."
+
+
 def test_a_summary_without_units_writes_nothing(tmp_path):
     with pytest.raises(ValueError):
         results.write_result("probe", {}, {"updates": 50}, out_dir=tmp_path)

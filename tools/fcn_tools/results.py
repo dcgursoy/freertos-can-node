@@ -6,12 +6,12 @@ machine it ran on.
 
 THE SKELETON. write_result() writes <name>.json with, in this order: "schema"
 ("fcn.result/<name>/<version>"), "provenance" (provenance(): command, commit, modified files,
-host, load averages at the start and at the end), "host_timing_note" (HOST_TIMING_NOTE and a
-sentence of the bench's own), then for a bench of phase 6 "loaded" and "load_limit" (see A
-LOADED HOST), "build" (the build ids, see THE BUILD ID), "config" (every parameter that shapes the
-numbers), "summary" (the figures the README may quote, each with its unit: check_summary()) and
-the bench's own data. The file is written whole or not at all (a temporary file renamed over
-it).
+host, load averages at the start and at the end), "host_timing_note" (HOST_TIMING_NOTE, or the
+preamble of a bench whose figures are not the POSIX port's, and a sentence of the bench's own),
+then for a bench of phase 6 "loaded" and "load_limit" (see A LOADED HOST), "build" (the build
+ids, see THE BUILD ID), "config" (every parameter that shapes the numbers), "summary" (the
+figures the README may quote, each with its unit: check_summary()) and the bench's own data.
+The file is written whole or not at all (a temporary file renamed over it).
 
 DISTRIBUTIONS. distribution() gives n, min, p50, p90, p99, p99.9, max, mean and the sample
 standard deviation of a sample, with its unit. A percentile p is given only when at least
@@ -459,6 +459,17 @@ def binary_build_id(binary: Path) -> str:
     return found.group(1)
 
 
+#: The presets that build the binaries a bench checks, in the order scripts/build.sh is given
+#: them: the Cortex-M3 programs (Arm ELFs) and the host programs.
+BUILD_PRESETS = ("cm3", "release")
+
+
+def _preset_of(binary: Path) -> str:
+    """The preset that builds `binary`: cm3 for an Arm ELF (the Cortex-M3 programs), release for
+    a host program; what a refusal tells the user to build again."""
+    return "cm3" if _is_arm_elf(binary) else "release"
+
+
 def sha256_of(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -477,22 +488,32 @@ def binaries_mismatch(binaries: Mapping[str, Path], provenance: dict,
     if expected == "unknown":
         return "the tree's build id is unknown (no git?), so no binary can be tied to it"
     wrong = []
+    presets = set()
     for name, binary in binaries.items():
         try:
             found = binary_build_id(binary)
         except BuildIdMismatch as error:
             wrong.append(str(error))
+            presets.add(_preset_of(binary))
             continue
         if found != expected:
             wrong.append(f"{name} ({binary}) is build {found}")
+            presets.add(_preset_of(binary))
     for name, found in (reported or {}).items():
         if found != expected:
             wrong.append(f"{name} reports build {found}")
     if not wrong:
         return None
+    # A mismatch in reported ids alone names the presets of the binaries the bench ran (the
+    # programs that printed them), or the release build's when it named none (phase 6's
+    # benches that only report ids run the release build).
+    if not presets:
+        presets = {_preset_of(binary) for binary in binaries.values()} or {"release"}
+    command = " ".join(["scripts/build.sh",
+                        *[preset for preset in BUILD_PRESETS if preset in presets]])
     return (f"the tree is build {expected}, but " + "; ".join(wrong) + ". The result would name "
-            "a tree its binaries were not built from: build them from this tree "
-            "(scripts/build.sh release), or commit or undo the changes made since")
+            f"a tree its binaries were not built from: build them from this tree ({command}), "
+            "or commit or undo the changes made since")
 
 
 def require_tree_build(binaries: Mapping[str, Path], reported: Mapping[str, str] | None = None,
@@ -617,19 +638,22 @@ def _write_atomically(path: Path, payload: dict) -> None:
 
 def write_result(name: str, data: dict, summary: dict | None = None, config: dict | None = None,
                  out_dir: Path | None = None, *, version: int = 1, timing_note: str | None = None,
-                 load: LoadCheck | None = None, binaries: Mapping[str, Path] | None = None,
+                 preamble: str = HOST_TIMING_NOTE, load: LoadCheck | None = None,
+                 binaries: Mapping[str, Path] | None = None,
                  reported_build_ids: Mapping[str, str] | None = None,
                  binary_sha256: Mapping[str, str] | None = None) -> Path:
     """Write <out_dir>/<name>.json (out_dir: results/ by default) and return its path; see the
     module text for the members and their order.
 
-    `timing_note`: the bench's own sentence after HOST_TIMING_NOTE. `load`: check_load()'s
-    verdict ("loaded" and "load_limit"). `binaries` (name -> path) and `reported_build_ids`
-    (name -> id): what the bench ran; with either, the result is only written if all of them
-    are the build of the tree the provenance names (BuildIdMismatch otherwise, and nothing is
-    written), and "build" records the tree's id, each binary's path, id and SHA-256.
-    `binary_sha256` (name -> digest taken before the bench measured): a binary that changed
-    since is refused as well, and so is a bench script that is not this checkout's
+    `timing_note`: the bench's own sentence after the preamble. `preamble`: what the note says
+    first, HOST_TIMING_NOTE unless the bench measured something other than the FreeRTOS POSIX
+    port (bench/target.py: the Cortex-M3 build on QEMU), for which that sentence would be false.
+    `load`: check_load()'s verdict ("loaded" and "load_limit"). `binaries` (name -> path) and
+    `reported_build_ids` (name -> id): what the bench ran; with either, the result is only
+    written if all of them are the build of the tree the provenance names (BuildIdMismatch
+    otherwise, and nothing is written), and "build" records the tree's id, each binary's path,
+    id and SHA-256. `binary_sha256` (name -> digest taken before the bench measured): a binary
+    that changed since is refused as well, and so is a bench script that is not this checkout's
     (require_tree_build()). `summary` must give every figure with its unit (check_summary()).
     Without these arguments the file is what bench/platform_timing.py has always written:
     schema, provenance, host timing note and the data."""
@@ -659,8 +683,8 @@ def write_result(name: str, data: dict, summary: dict | None = None, config: dic
                  "reported": dict(reported_build_ids or {})}
 
     payload: dict = {"schema": f"fcn.result/{name}/{version}", "provenance": prov,
-                     "host_timing_note": HOST_TIMING_NOTE if timing_note is None
-                     else f"{HOST_TIMING_NOTE} {timing_note}"}
+                     "host_timing_note": preamble if timing_note is None
+                     else f"{preamble} {timing_note}"}
     if load is not None:
         payload["loaded"] = load.loaded
         payload["load_limit"] = load.limit
