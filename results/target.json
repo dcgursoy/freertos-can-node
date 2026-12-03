@@ -1,0 +1,6182 @@
+{
+  "schema": "fcn.result/target/1",
+  "provenance": {
+    "generated_utc": "2026-12-03T19:04:24+00:00",
+    "command": "python bench/target.py",
+    "git_commit": "10be65f3818cf4e47b71add97d961efeb72657fa",
+    "git_modified_files": [],
+    "host": {
+      "kernel": "6.6.87.2-microsoft-standard-WSL2",
+      "is_wsl": true,
+      "machine": "x86_64",
+      "cpu": "Intel(R) Core(TM) Ultra 7 258V",
+      "logical_cpus": 8,
+      "python": "3.12.3",
+      "load_average_at_start": 0.59,
+      "load_average_at_end": 0.09
+    }
+  },
+  "host_timing_note": "Measured on QEMU's model of a Cortex-M3 board (mps2-an385), not on a microcontroller: the bootloader and the node are the Cortex-M3 build's own programs, but QEMU executes them at the pace of the host, so their sizes, stack depths, counts and boot facts are the build's and their times are not. Here the node ran on QEMU's Cortex-M3 (mps2-an385), without -icount, as fast as the host let it: no figure in this file is a time, apart from the one under \"qemu\", which is QEMU's speed on this host and never a figure of the node. Stack peaks, sizes, counts and boot records are the Cortex-M3 build's own; what a run of fixed guest time holds (the frames, the log lines) depends on the host, and a high-water mark is the deepest point these runs reached, not a bound; the CAN stand-in has no bus, so the deep paths of can_rx, diag and flash did not run (see not_exercised).",
+  "loaded": false,
+  "load_limit": 1.0,
+  "build": {
+    "tree": "10be65f3818cf4e47b71add97d961efeb72657fa",
+    "binaries": {
+      "fcn_boot_cm3": {
+        "path": "/home/dev/fcn-build/cm3/platform/cm3/fcn_boot_cm3.elf",
+        "build_id": "10be65f3818cf4e47b71add97d961efeb72657fa",
+        "sha256": "f44e4e9dc679905e9034ba8aa66ddb6b0d19863b2875c109f2af307aef6c3f6d"
+      },
+      "fcn_node_cm3_a": {
+        "path": "/home/dev/fcn-build/cm3/node/fcn_node_cm3_a.elf",
+        "build_id": "10be65f3818cf4e47b71add97d961efeb72657fa",
+        "sha256": "930f446696c78fcc27861831caea28ebfb2f94c971fda5da445d2b771f40e104"
+      },
+      "fcn_node_cm3_b": {
+        "path": "/home/dev/fcn-build/cm3/node/fcn_node_cm3_b.elf",
+        "build_id": "10be65f3818cf4e47b71add97d961efeb72657fa",
+        "sha256": "62ef5510b329ef0ff9e267e640365a90cd7e1e07cacd25638eaef4a54213b99b"
+      },
+      "payload_loop_a": {
+        "path": "/home/dev/fcn-build/cm3/payloads/payload_loop_a.elf",
+        "build_id": "10be65f3818cf4e47b71add97d961efeb72657fa",
+        "sha256": "3630e6e1cfa4e288fcb8eae6dc3256cc366effb59126c66dccbadd29d02f1c7d"
+      },
+      "payload_fault_b": {
+        "path": "/home/dev/fcn-build/cm3/payloads/payload_fault_b.elf",
+        "build_id": "10be65f3818cf4e47b71add97d961efeb72657fa",
+        "sha256": "bbb80ed90a853368f0271a9d22af7a9f7ff0f02f9fe03a3ff5597a12bd2460e9"
+      },
+      "fcn_flash": {
+        "path": "/home/dev/fcn-build/release/bin/fcn_flash",
+        "build_id": "10be65f3818cf4e47b71add97d961efeb72657fa",
+        "sha256": "44aa969e7f29cdf8c8eba9549e30500c4de7cabfbf86f4158507919c350a28ea"
+      }
+    },
+    "reported": {
+      "W1 run 1 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W1 run 1 build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 1 trial build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 1 trial build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 1 confirmed build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 1 confirmed build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 1 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 1 build line 2 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 1 build line 3 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 1 build line 4 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 1 build line 5 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 1 build line 6 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 1 build line 7 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 1 build line 8 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "QEMU loop run 1 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "QEMU loop run 1 build line 2 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W1 run 2 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W1 run 2 build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 2 trial build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 2 trial build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 2 confirmed build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 2 confirmed build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 2 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 2 build line 2 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 2 build line 3 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 2 build line 4 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 2 build line 5 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 2 build line 6 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 2 build line 7 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 2 build line 8 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "QEMU loop run 2 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "QEMU loop run 2 build line 2 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W1 run 3 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W1 run 3 build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 3 trial build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 3 trial build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 3 confirmed build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 3 confirmed build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 3 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 3 build line 2 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 3 build line 3 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 3 build line 4 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 3 build line 5 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 3 build line 6 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 3 build line 7 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 3 build line 8 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "QEMU loop run 3 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "QEMU loop run 3 build line 2 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W1 run 4 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W1 run 4 build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 4 trial build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 4 trial build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 4 confirmed build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 4 confirmed build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 4 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 4 build line 2 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 4 build line 3 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 4 build line 4 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 4 build line 5 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 4 build line 6 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 4 build line 7 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 4 build line 8 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "QEMU loop run 4 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "QEMU loop run 4 build line 2 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W1 run 5 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W1 run 5 build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 5 trial build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 5 trial build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 5 confirmed build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W2 run 5 confirmed build line 2 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 5 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 5 build line 2 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 5 build line 3 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 5 build line 4 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 5 build line 5 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 5 build line 6 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 5 build line 7 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "W3 run 5 build line 8 (main)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "QEMU loop run 5 build line 1 (boot)": "10be65f3818cf4e47b71add97d961efeb72657fa",
+      "QEMU loop run 5 build line 2 (payload)": "10be65f3818cf4e47b71add97d961efeb72657fa"
+    }
+  },
+  "config": {
+    "runs": 5,
+    "w1_guest_seconds": 60,
+    "w2_alive_s": 8,
+    "w2_confirmed_alive_s": 2,
+    "w3_alive_s": 4,
+    "quick": false,
+    "binaries": "scripts/build.sh cm3 release",
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)",
+    "machine": "mps2-an385",
+    "icount": "off",
+    "toolchain": "arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009",
+    "preset": "cm3",
+    "flags": {
+      "CMAKE_BUILD_TYPE": "MinSizeRel",
+      "CMAKE_C_FLAGS": "-mcpu=cortex-m3 -mthumb --specs=nano.specs -ffunction-sections -fdata-sections",
+      "CMAKE_C_FLAGS_MINSIZEREL": "-Os -g",
+      "CMAKE_EXE_LINKER_FLAGS": "-Wl,--gc-sections"
+    },
+    "c_library": "newlib-nano (--specs=nano.specs)",
+    "margin_reserve_bytes": 64,
+    "budgets_bytes": {
+      "boot": 65536,
+      "ram": 130816,
+      "slot_payload": 1048320
+    },
+    "payload_fault_b_sha256": "94bc6de8787e0272e5a0382c3bf46fe22226d43cf04f2b3cc529ae16218662a5"
+  },
+  "summary": {
+    "smallest_task_margin": {
+      "bytes": {
+        "value": 644,
+        "unit": "bytes"
+      },
+      "task_index": {
+        "value": 5,
+        "unit": "index"
+      }
+    },
+    "task_margin": {
+      "can_rx": {
+        "value": 1720,
+        "unit": "bytes"
+      },
+      "sensor": {
+        "value": 1688,
+        "unit": "bytes"
+      },
+      "process": {
+        "value": 1504,
+        "unit": "bytes"
+      },
+      "can_tx": {
+        "value": 1688,
+        "unit": "bytes"
+      },
+      "health": {
+        "value": 1056,
+        "unit": "bytes"
+      },
+      "flash": {
+        "value": 644,
+        "unit": "bytes"
+      },
+      "IDLE": {
+        "value": 760,
+        "unit": "bytes"
+      },
+      "diag": {
+        "value": 1724,
+        "unit": "bytes"
+      }
+    },
+    "task_peak_max": {
+      "can_rx": {
+        "value": 260,
+        "unit": "bytes"
+      },
+      "sensor": {
+        "value": 292,
+        "unit": "bytes"
+      },
+      "process": {
+        "value": 476,
+        "unit": "bytes"
+      },
+      "can_tx": {
+        "value": 292,
+        "unit": "bytes"
+      },
+      "health": {
+        "value": 924,
+        "unit": "bytes"
+      },
+      "flash": {
+        "value": 1340,
+        "unit": "bytes"
+      },
+      "IDLE": {
+        "value": 196,
+        "unit": "bytes"
+      },
+      "diag": {
+        "value": 260,
+        "unit": "bytes"
+      }
+    },
+    "method_b_minus_a_min": {
+      "value": 0,
+      "unit": "bytes"
+    },
+    "method_b_minus_a_max": {
+      "value": 0,
+      "unit": "bytes"
+    },
+    "msp_main_before_scheduler_peak": {
+      "value": 832,
+      "unit": "bytes"
+    },
+    "msp_handler_peak": {
+      "value": 224,
+      "unit": "bytes"
+    },
+    "msp_margin": {
+      "value": 3200,
+      "unit": "bytes"
+    },
+    "heap_set_up_in_runs": {
+      "value": 0,
+      "unit": "runs"
+    },
+    "log_dropped_lines": {
+      "value": 0,
+      "unit": "lines"
+    },
+    "log_dropped_bytes": {
+      "value": 0,
+      "unit": "bytes"
+    },
+    "log_ring_peak": {
+      "value": 143,
+      "unit": "bytes"
+    },
+    "bootloader_peak": {
+      "confirmed": {
+        "value": 1212,
+        "unit": "bytes"
+      },
+      "factory adopt": {
+        "value": 1376,
+        "unit": "bytes"
+      },
+      "rollback": {
+        "value": 1376,
+        "unit": "bytes"
+      },
+      "trial": {
+        "value": 1212,
+        "unit": "bytes"
+      }
+    },
+    "boot_region_use": {
+      "value": 22788,
+      "unit": "bytes"
+    },
+    "ram_use": {
+      "fcn_boot_cm3": {
+        "value": 11384,
+        "unit": "bytes"
+      },
+      "fcn_node_cm3_a": {
+        "value": 65096,
+        "unit": "bytes"
+      },
+      "fcn_node_cm3_b": {
+        "value": 65096,
+        "unit": "bytes"
+      }
+    },
+    "slot_use": {
+      "fcn_node_cm3_a": {
+        "value": 63980,
+        "unit": "bytes"
+      },
+      "fcn_node_cm3_b": {
+        "value": 63980,
+        "unit": "bytes"
+      }
+    },
+    "lib_boot_object_text_compiled": {
+      "boot.c.obj": {
+        "value": 3735,
+        "unit": "bytes"
+      },
+      "boot_writer.c.obj": {
+        "value": 1059,
+        "unit": "bytes"
+      }
+    },
+    "lib_boot_object_text_linked": {
+      "fcn_boot_cm3": {
+        "boot.c.obj": {
+          "value": 3258,
+          "unit": "bytes"
+        },
+        "boot_writer.c.obj": {
+          "value": 0,
+          "unit": "bytes"
+        }
+      },
+      "fcn_node_cm3_a": {
+        "boot.c.obj": {
+          "value": 2542,
+          "unit": "bytes"
+        },
+        "boot_writer.c.obj": {
+          "value": 920,
+          "unit": "bytes"
+        }
+      },
+      "fcn_node_cm3_b": {
+        "boot.c.obj": {
+          "value": 2542,
+          "unit": "bytes"
+        },
+        "boot_writer.c.obj": {
+          "value": 920,
+          "unit": "bytes"
+        }
+      }
+    },
+    "qemu": {
+      "guest_instructions_per_virtual_us": {
+        "value": 1944.6,
+        "unit": "instructions/\u00b5s (QEMU)"
+      }
+    }
+  },
+  "workloads": {
+    "W1": {
+      "description": "power-on, factory adopt of node A, 60 s of guest time across the tick wrap",
+      "runs": [
+        {
+          "run": 1,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "adopted the image in slot A as the confirmed one (factory state)",
+                  "slot A, the confirmed image, image 1.0.0"
+                ],
+                "case": "factory adopt",
+                "boot_peak": 1376,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "A",
+                  "vtor_at_entry": "0x21002100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "A",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "1.0.0",
+                    "event": "adopt"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1020
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 61,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 143,
+              "can_done": 19620,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1020,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 19620,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "CONFIRMED",
+                  "event": "ADOPT",
+                  "event_slot": "A",
+                  "attempt": 0
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "A",
+                  "reset_cause": "POWER_ON"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 2,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "adopted the image in slot A as the confirmed one (factory state)",
+                  "slot A, the confirmed image, image 1.0.0"
+                ],
+                "case": "factory adopt",
+                "boot_peak": 1376,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "A",
+                  "vtor_at_entry": "0x21002100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "A",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "1.0.0",
+                    "event": "adopt"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1020
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 61,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 143,
+              "can_done": 19625,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1020,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 19625,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "CONFIRMED",
+                  "event": "ADOPT",
+                  "event_slot": "A",
+                  "attempt": 0
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "A",
+                  "reset_cause": "POWER_ON"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 3,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "adopted the image in slot A as the confirmed one (factory state)",
+                  "slot A, the confirmed image, image 1.0.0"
+                ],
+                "case": "factory adopt",
+                "boot_peak": 1376,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "A",
+                  "vtor_at_entry": "0x21002100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "A",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "1.0.0",
+                    "event": "adopt"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1020
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 61,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 143,
+              "can_done": 19633,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1020,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 19633,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "CONFIRMED",
+                  "event": "ADOPT",
+                  "event_slot": "A",
+                  "attempt": 0
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "A",
+                  "reset_cause": "POWER_ON"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 4,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "adopted the image in slot A as the confirmed one (factory state)",
+                  "slot A, the confirmed image, image 1.0.0"
+                ],
+                "case": "factory adopt",
+                "boot_peak": 1376,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "A",
+                  "vtor_at_entry": "0x21002100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "A",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "1.0.0",
+                    "event": "adopt"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1020
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 61,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 143,
+              "can_done": 19625,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1020,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 19625,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "CONFIRMED",
+                  "event": "ADOPT",
+                  "event_slot": "A",
+                  "attempt": 0
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "A",
+                  "reset_cause": "POWER_ON"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 5,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "adopted the image in slot A as the confirmed one (factory state)",
+                  "slot A, the confirmed image, image 1.0.0"
+                ],
+                "case": "factory adopt",
+                "boot_peak": 1376,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "A",
+                  "vtor_at_entry": "0x21002100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "A",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "1.0.0",
+                    "event": "adopt"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1020
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 61,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 143,
+              "can_done": 19627,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1020,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 19627,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "CONFIRMED",
+                  "event": "ADOPT",
+                  "event_slot": "A",
+                  "attempt": 0
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "A",
+                  "reset_cause": "POWER_ON"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "W2": {
+      "description": "node B staged behind node A, its trial confirmed (its CAN conditions true by construction: the CAN stand-in has no bus); then a confirmed start of node B",
+      "runs": [
+        {
+          "run": 1,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B as a trial, attempt 1 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 1,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ],
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B, the confirmed image, image 2.0.0"
+                ],
+                "case": "confirmed",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1340
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 11,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 140,
+              "can_done": 2623,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1340,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 2623,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "TRIAL",
+                  "event": "NONE",
+                  "event_slot": "SNA",
+                  "attempt": 1
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "B",
+                  "reset_cause": "POWER_ON"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 2,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B as a trial, attempt 1 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 1,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ],
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B, the confirmed image, image 2.0.0"
+                ],
+                "case": "confirmed",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1340
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 11,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 140,
+              "can_done": 2621,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1340,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 2621,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "TRIAL",
+                  "event": "NONE",
+                  "event_slot": "SNA",
+                  "attempt": 1
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "B",
+                  "reset_cause": "POWER_ON"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 3,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B as a trial, attempt 1 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 1,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ],
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B, the confirmed image, image 2.0.0"
+                ],
+                "case": "confirmed",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1340
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 11,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 140,
+              "can_done": 2623,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1340,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 2623,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "TRIAL",
+                  "event": "NONE",
+                  "event_slot": "SNA",
+                  "attempt": 1
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "B",
+                  "reset_cause": "POWER_ON"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 4,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B as a trial, attempt 1 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 1,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ],
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B, the confirmed image, image 2.0.0"
+                ],
+                "case": "confirmed",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1340
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 11,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 140,
+              "can_done": 2629,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1340,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 2629,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "TRIAL",
+                  "event": "NONE",
+                  "event_slot": "SNA",
+                  "attempt": 1
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "B",
+                  "reset_cause": "POWER_ON"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 5,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B as a trial, attempt 1 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 1,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ],
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B, the confirmed image, image 2.0.0"
+                ],
+                "case": "confirmed",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [],
+                "trouble": []
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1340
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 11,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 140,
+              "can_done": 2623,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1340,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 2623,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "TRIAL",
+                  "event": "NONE",
+                  "event_slot": "SNA",
+                  "attempt": 1
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "B",
+                  "reset_cause": "POWER_ON"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "W3": {
+      "description": "the faulting test payload staged behind node A, rolled back after 3 attempts; node A runs",
+      "runs": [
+        {
+          "run": 1,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B as a trial, attempt 1 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 1,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "slot B as a trial, attempt 2 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 2,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "slot B as a trial, attempt 3 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 3,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "rolled back: the trial in slot B used its 3 attempts without confirming itself and is rejected",
+                  "slot A, the confirmed image, image 1.0.0"
+                ],
+                "case": "rollback",
+                "boot_peak": 1376,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "A",
+                  "vtor_at_entry": "0x21002100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "A",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "1.0.0",
+                    "event": "rollback"
+                  }
+                },
+                "fatal": [],
+                "trouble": [
+                  "W app: the bootloader rolled back before this start (ROLLBACK of slot B)",
+                  "W app: the last reset was not a power-on: reset cause 13"
+                ]
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1020
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 5,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 140,
+              "can_done": 1315,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1020,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 1315,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "CONFIRMED",
+                  "event": "ROLLBACK",
+                  "event_slot": "B",
+                  "attempt": 0
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "A",
+                  "reset_cause": "IMAGE_FAULT"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 2,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B as a trial, attempt 1 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 1,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "slot B as a trial, attempt 2 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 2,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "slot B as a trial, attempt 3 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 3,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "rolled back: the trial in slot B used its 3 attempts without confirming itself and is rejected",
+                  "slot A, the confirmed image, image 1.0.0"
+                ],
+                "case": "rollback",
+                "boot_peak": 1376,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "A",
+                  "vtor_at_entry": "0x21002100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "A",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "1.0.0",
+                    "event": "rollback"
+                  }
+                },
+                "fatal": [],
+                "trouble": [
+                  "W app: the bootloader rolled back before this start (ROLLBACK of slot B)",
+                  "W app: the last reset was not a power-on: reset cause 13"
+                ]
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1020
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 5,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 140,
+              "can_done": 1313,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1020,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 1313,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "CONFIRMED",
+                  "event": "ROLLBACK",
+                  "event_slot": "B",
+                  "attempt": 0
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "A",
+                  "reset_cause": "IMAGE_FAULT"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 3,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B as a trial, attempt 1 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 1,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "slot B as a trial, attempt 2 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 2,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "slot B as a trial, attempt 3 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 3,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "rolled back: the trial in slot B used its 3 attempts without confirming itself and is rejected",
+                  "slot A, the confirmed image, image 1.0.0"
+                ],
+                "case": "rollback",
+                "boot_peak": 1376,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "A",
+                  "vtor_at_entry": "0x21002100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "A",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "1.0.0",
+                    "event": "rollback"
+                  }
+                },
+                "fatal": [],
+                "trouble": [
+                  "W app: the bootloader rolled back before this start (ROLLBACK of slot B)",
+                  "W app: the last reset was not a power-on: reset cause 13"
+                ]
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1020
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 5,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 140,
+              "can_done": 1325,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1020,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 1325,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "CONFIRMED",
+                  "event": "ROLLBACK",
+                  "event_slot": "B",
+                  "attempt": 0
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "A",
+                  "reset_cause": "IMAGE_FAULT"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 4,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B as a trial, attempt 1 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 1,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "slot B as a trial, attempt 2 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 2,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "slot B as a trial, attempt 3 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 3,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "rolled back: the trial in slot B used its 3 attempts without confirming itself and is rejected",
+                  "slot A, the confirmed image, image 1.0.0"
+                ],
+                "case": "rollback",
+                "boot_peak": 1376,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "A",
+                  "vtor_at_entry": "0x21002100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "A",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "1.0.0",
+                    "event": "rollback"
+                  }
+                },
+                "fatal": [],
+                "trouble": [
+                  "W app: the bootloader rolled back before this start (ROLLBACK of slot B)",
+                  "W app: the last reset was not a power-on: reset cause 13"
+                ]
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1020
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 5,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 140,
+              "can_done": 1308,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1020,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 1308,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "CONFIRMED",
+                  "event": "ROLLBACK",
+                  "event_slot": "B",
+                  "attempt": 0
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "A",
+                  "reset_cause": "IMAGE_FAULT"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "run": 5,
+          "power_ons": [
+            [
+              {
+                "cause": "POWER_ON",
+                "select": [
+                  "slot B as a trial, attempt 1 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "POWER_ON",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 1,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "slot B as a trial, attempt 2 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 2,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "slot B as a trial, attempt 3 of 3, image 2.0.0"
+                ],
+                "case": "trial",
+                "boot_peak": 1212,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "payload fault",
+                  "linked_for_slot": "B",
+                  "vtor_at_entry": "0x21102100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "B",
+                    "mode": "trial",
+                    "attempt": 3,
+                    "image": "2.0.0",
+                    "event": "none"
+                  }
+                },
+                "fatal": [
+                  "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 mmfar 0x00000000 bfar 0x00000000 pc 0x21102374 lr 0x21102375 sp 0x2001fe88 exc_return 0xfffffff9"
+                ],
+                "trouble": []
+              },
+              {
+                "cause": "IMAGE_FAULT",
+                "select": [
+                  "rolled back: the trial in slot B used its 3 attempts without confirming itself and is rejected",
+                  "slot A, the confirmed image, image 1.0.0"
+                ],
+                "case": "rollback",
+                "boot_peak": 1376,
+                "boot_stack": 8192,
+                "image": {
+                  "program": "node",
+                  "linked_for_slot": "A",
+                  "vtor_at_entry": "0x21002100",
+                  "reset_cause": "IMAGE_FAULT",
+                  "handoff": {
+                    "slot": "A",
+                    "mode": "confirmed",
+                    "attempt": 0,
+                    "image": "1.0.0",
+                    "event": "rollback"
+                  }
+                },
+                "fatal": [],
+                "trouble": [
+                  "W app: the bootloader rolled back before this start (ROLLBACK of slot B)",
+                  "W app: the last reset was not a power-on: reset cause 13"
+                ]
+              }
+            ]
+          ],
+          "node": {
+            "stacks_b": {
+              "can_rx": {
+                "address": 536898896,
+                "configured": 2044,
+                "peak": 260
+              },
+              "sensor": {
+                "address": 536892072,
+                "configured": 2044,
+                "peak": 292
+              },
+              "process": {
+                "address": 536889840,
+                "configured": 2044,
+                "peak": 476
+              },
+              "can_tx": {
+                "address": 536896664,
+                "configured": 2044,
+                "peak": 292
+              },
+              "health": {
+                "address": 536887608,
+                "configured": 2044,
+                "peak": 924
+              },
+              "flash": {
+                "address": 536885372,
+                "configured": 2048,
+                "peak": 1020
+              },
+              "IDLE": {
+                "address": 536913608,
+                "configured": 1020,
+                "peak": 196
+              },
+              "diag": {
+                "address": 536875956,
+                "configured": 2048,
+                "peak": 260
+              }
+            },
+            "msp": {
+              "size": 4096,
+              "main_peak": 832,
+              "handler_peak": 224
+            },
+            "counters": {
+              "log_lines": 5,
+              "log_dropped": 0,
+              "log_dropped_bytes": 0,
+              "log_ring_peak": 140,
+              "can_done": 1313,
+              "can_aborted": 0,
+              "can_refused": 0,
+              "can_mirror_dropped": 0,
+              "heap_set_up": false,
+              "heap_free": 0,
+              "heap_minimum_ever_free": 0,
+              "heap_total": 16384
+            },
+            "mirror": {
+              "stacks_a": {
+                "can_rx": 260,
+                "sensor": 292,
+                "process": 476,
+                "can_tx": 292,
+                "health": 924,
+                "flash": 1020,
+                "IDLE": 196,
+                "diag": 260
+              },
+              "frames": 1313,
+              "bad_blocks": 0,
+              "unknown_frames": 0,
+              "boot_info": [
+                {
+                  "mode": "CONFIRMED",
+                  "event": "ROLLBACK",
+                  "event_slot": "B",
+                  "attempt": 0
+                }
+              ],
+              "node_info": [
+                {
+                  "active_slot": "A",
+                  "reset_cause": "IMAGE_FAULT"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "stacks": {
+    "can_rx": {
+      "configured_bytes": 2044,
+      "runs": [
+        "W1 run 1",
+        "W1 run 2",
+        "W1 run 3",
+        "W1 run 4",
+        "W1 run 5",
+        "W2 run 1",
+        "W2 run 2",
+        "W2 run 3",
+        "W2 run 4",
+        "W2 run 5",
+        "W3 run 1",
+        "W3 run 2",
+        "W3 run 3",
+        "W3 run 4",
+        "W3 run 5"
+      ],
+      "peak_a_bytes": {
+        "per_run": [
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260
+        ],
+        "max": 260,
+        "min": 260,
+        "by_workload": {
+          "W1": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          },
+          "W2": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          },
+          "W3": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          }
+        }
+      },
+      "peak_b_bytes": {
+        "per_run": [
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260
+        ],
+        "max": 260,
+        "min": 260,
+        "by_workload": {
+          "W1": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          },
+          "W2": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          },
+          "W3": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          }
+        }
+      },
+      "b_minus_a_bytes": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "min": 0,
+        "max": 0
+      },
+      "a_and_b_agree": true,
+      "max_peak_bytes": 260,
+      "margin_bytes": 1720,
+      "not_exercised": "deep paths not exercised: no bus (no frame was received: the CAN stand-in has no bus)"
+    },
+    "sensor": {
+      "configured_bytes": 2044,
+      "runs": [
+        "W1 run 1",
+        "W1 run 2",
+        "W1 run 3",
+        "W1 run 4",
+        "W1 run 5",
+        "W2 run 1",
+        "W2 run 2",
+        "W2 run 3",
+        "W2 run 4",
+        "W2 run 5",
+        "W3 run 1",
+        "W3 run 2",
+        "W3 run 3",
+        "W3 run 4",
+        "W3 run 5"
+      ],
+      "peak_a_bytes": {
+        "per_run": [
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292
+        ],
+        "max": 292,
+        "min": 292,
+        "by_workload": {
+          "W1": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          },
+          "W2": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          },
+          "W3": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          }
+        }
+      },
+      "peak_b_bytes": {
+        "per_run": [
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292
+        ],
+        "max": 292,
+        "min": 292,
+        "by_workload": {
+          "W1": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          },
+          "W2": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          },
+          "W3": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          }
+        }
+      },
+      "b_minus_a_bytes": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "min": 0,
+        "max": 0
+      },
+      "a_and_b_agree": true,
+      "max_peak_bytes": 292,
+      "margin_bytes": 1688
+    },
+    "process": {
+      "configured_bytes": 2044,
+      "runs": [
+        "W1 run 1",
+        "W1 run 2",
+        "W1 run 3",
+        "W1 run 4",
+        "W1 run 5",
+        "W2 run 1",
+        "W2 run 2",
+        "W2 run 3",
+        "W2 run 4",
+        "W2 run 5",
+        "W3 run 1",
+        "W3 run 2",
+        "W3 run 3",
+        "W3 run 4",
+        "W3 run 5"
+      ],
+      "peak_a_bytes": {
+        "per_run": [
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476
+        ],
+        "max": 476,
+        "min": 476,
+        "by_workload": {
+          "W1": {
+            "max": 476,
+            "min": 476,
+            "spread": 0
+          },
+          "W2": {
+            "max": 476,
+            "min": 476,
+            "spread": 0
+          },
+          "W3": {
+            "max": 476,
+            "min": 476,
+            "spread": 0
+          }
+        }
+      },
+      "peak_b_bytes": {
+        "per_run": [
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476,
+          476
+        ],
+        "max": 476,
+        "min": 476,
+        "by_workload": {
+          "W1": {
+            "max": 476,
+            "min": 476,
+            "spread": 0
+          },
+          "W2": {
+            "max": 476,
+            "min": 476,
+            "spread": 0
+          },
+          "W3": {
+            "max": 476,
+            "min": 476,
+            "spread": 0
+          }
+        }
+      },
+      "b_minus_a_bytes": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "min": 0,
+        "max": 0
+      },
+      "a_and_b_agree": true,
+      "max_peak_bytes": 476,
+      "margin_bytes": 1504
+    },
+    "can_tx": {
+      "configured_bytes": 2044,
+      "runs": [
+        "W1 run 1",
+        "W1 run 2",
+        "W1 run 3",
+        "W1 run 4",
+        "W1 run 5",
+        "W2 run 1",
+        "W2 run 2",
+        "W2 run 3",
+        "W2 run 4",
+        "W2 run 5",
+        "W3 run 1",
+        "W3 run 2",
+        "W3 run 3",
+        "W3 run 4",
+        "W3 run 5"
+      ],
+      "peak_a_bytes": {
+        "per_run": [
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292
+        ],
+        "max": 292,
+        "min": 292,
+        "by_workload": {
+          "W1": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          },
+          "W2": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          },
+          "W3": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          }
+        }
+      },
+      "peak_b_bytes": {
+        "per_run": [
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292,
+          292
+        ],
+        "max": 292,
+        "min": 292,
+        "by_workload": {
+          "W1": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          },
+          "W2": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          },
+          "W3": {
+            "max": 292,
+            "min": 292,
+            "spread": 0
+          }
+        }
+      },
+      "b_minus_a_bytes": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "min": 0,
+        "max": 0
+      },
+      "a_and_b_agree": true,
+      "max_peak_bytes": 292,
+      "margin_bytes": 1688
+    },
+    "health": {
+      "configured_bytes": 2044,
+      "runs": [
+        "W1 run 1",
+        "W1 run 2",
+        "W1 run 3",
+        "W1 run 4",
+        "W1 run 5",
+        "W2 run 1",
+        "W2 run 2",
+        "W2 run 3",
+        "W2 run 4",
+        "W2 run 5",
+        "W3 run 1",
+        "W3 run 2",
+        "W3 run 3",
+        "W3 run 4",
+        "W3 run 5"
+      ],
+      "peak_a_bytes": {
+        "per_run": [
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924
+        ],
+        "max": 924,
+        "min": 924,
+        "by_workload": {
+          "W1": {
+            "max": 924,
+            "min": 924,
+            "spread": 0
+          },
+          "W2": {
+            "max": 924,
+            "min": 924,
+            "spread": 0
+          },
+          "W3": {
+            "max": 924,
+            "min": 924,
+            "spread": 0
+          }
+        }
+      },
+      "peak_b_bytes": {
+        "per_run": [
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924,
+          924
+        ],
+        "max": 924,
+        "min": 924,
+        "by_workload": {
+          "W1": {
+            "max": 924,
+            "min": 924,
+            "spread": 0
+          },
+          "W2": {
+            "max": 924,
+            "min": 924,
+            "spread": 0
+          },
+          "W3": {
+            "max": 924,
+            "min": 924,
+            "spread": 0
+          }
+        }
+      },
+      "b_minus_a_bytes": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "min": 0,
+        "max": 0
+      },
+      "a_and_b_agree": true,
+      "max_peak_bytes": 924,
+      "margin_bytes": 1056
+    },
+    "flash": {
+      "configured_bytes": 2048,
+      "runs": [
+        "W1 run 1",
+        "W1 run 2",
+        "W1 run 3",
+        "W1 run 4",
+        "W1 run 5",
+        "W2 run 1",
+        "W2 run 2",
+        "W2 run 3",
+        "W2 run 4",
+        "W2 run 5",
+        "W3 run 1",
+        "W3 run 2",
+        "W3 run 3",
+        "W3 run 4",
+        "W3 run 5"
+      ],
+      "peak_a_bytes": {
+        "per_run": [
+          1020,
+          1020,
+          1020,
+          1020,
+          1020,
+          1340,
+          1340,
+          1340,
+          1340,
+          1340,
+          1020,
+          1020,
+          1020,
+          1020,
+          1020
+        ],
+        "max": 1340,
+        "min": 1020,
+        "by_workload": {
+          "W1": {
+            "max": 1020,
+            "min": 1020,
+            "spread": 0
+          },
+          "W2": {
+            "max": 1340,
+            "min": 1340,
+            "spread": 0
+          },
+          "W3": {
+            "max": 1020,
+            "min": 1020,
+            "spread": 0
+          }
+        }
+      },
+      "peak_b_bytes": {
+        "per_run": [
+          1020,
+          1020,
+          1020,
+          1020,
+          1020,
+          1340,
+          1340,
+          1340,
+          1340,
+          1340,
+          1020,
+          1020,
+          1020,
+          1020,
+          1020
+        ],
+        "max": 1340,
+        "min": 1020,
+        "by_workload": {
+          "W1": {
+            "max": 1020,
+            "min": 1020,
+            "spread": 0
+          },
+          "W2": {
+            "max": 1340,
+            "min": 1340,
+            "spread": 0
+          },
+          "W3": {
+            "max": 1020,
+            "min": 1020,
+            "spread": 0
+          }
+        }
+      },
+      "b_minus_a_bytes": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "min": 0,
+        "max": 0
+      },
+      "a_and_b_agree": true,
+      "max_peak_bytes": 1340,
+      "margin_bytes": 644,
+      "not_exercised": "deep paths not exercised: no bus (no download over UDS: the slot writer did not run; W2's confirm held its CAN conditions by construction)"
+    },
+    "IDLE": {
+      "configured_bytes": 1020,
+      "runs": [
+        "W1 run 1",
+        "W1 run 2",
+        "W1 run 3",
+        "W1 run 4",
+        "W1 run 5",
+        "W2 run 1",
+        "W2 run 2",
+        "W2 run 3",
+        "W2 run 4",
+        "W2 run 5",
+        "W3 run 1",
+        "W3 run 2",
+        "W3 run 3",
+        "W3 run 4",
+        "W3 run 5"
+      ],
+      "peak_a_bytes": {
+        "per_run": [
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196
+        ],
+        "max": 196,
+        "min": 196,
+        "by_workload": {
+          "W1": {
+            "max": 196,
+            "min": 196,
+            "spread": 0
+          },
+          "W2": {
+            "max": 196,
+            "min": 196,
+            "spread": 0
+          },
+          "W3": {
+            "max": 196,
+            "min": 196,
+            "spread": 0
+          }
+        }
+      },
+      "peak_b_bytes": {
+        "per_run": [
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196,
+          196
+        ],
+        "max": 196,
+        "min": 196,
+        "by_workload": {
+          "W1": {
+            "max": 196,
+            "min": 196,
+            "spread": 0
+          },
+          "W2": {
+            "max": 196,
+            "min": 196,
+            "spread": 0
+          },
+          "W3": {
+            "max": 196,
+            "min": 196,
+            "spread": 0
+          }
+        }
+      },
+      "b_minus_a_bytes": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "min": 0,
+        "max": 0
+      },
+      "a_and_b_agree": true,
+      "max_peak_bytes": 196,
+      "margin_bytes": 760
+    },
+    "diag": {
+      "configured_bytes": 2048,
+      "runs": [
+        "W1 run 1",
+        "W1 run 2",
+        "W1 run 3",
+        "W1 run 4",
+        "W1 run 5",
+        "W2 run 1",
+        "W2 run 2",
+        "W2 run 3",
+        "W2 run 4",
+        "W2 run 5",
+        "W3 run 1",
+        "W3 run 2",
+        "W3 run 3",
+        "W3 run 4",
+        "W3 run 5"
+      ],
+      "peak_a_bytes": {
+        "per_run": [
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260
+        ],
+        "max": 260,
+        "min": 260,
+        "by_workload": {
+          "W1": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          },
+          "W2": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          },
+          "W3": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          }
+        }
+      },
+      "peak_b_bytes": {
+        "per_run": [
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260,
+          260
+        ],
+        "max": 260,
+        "min": 260,
+        "by_workload": {
+          "W1": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          },
+          "W2": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          },
+          "W3": {
+            "max": 260,
+            "min": 260,
+            "spread": 0
+          }
+        }
+      },
+      "b_minus_a_bytes": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "min": 0,
+        "max": 0
+      },
+      "a_and_b_agree": true,
+      "max_peak_bytes": 260,
+      "margin_bytes": 1724,
+      "not_exercised": "deep paths not exercised: no bus (no diagnostic request was served: ISO-TP and UDS did not run)"
+    }
+  },
+  "not_exercised": "The CAN stand-in has no bus (design sections 11 and 13): it receives nothing and makes the trial's CAN conditions of the confirm true by construction, so W2's confirm proves the supervision part only. Reception, ISO-TP and UDS, the diagnostics, a download over UDS and the flash task's slot writer did not run: the peaks of can_rx, diag and flash are those of the paths that ran, not those tasks' needs (each is marked in stacks).",
+  "msp": {
+    "size_bytes": 4096,
+    "runs": [
+      "W1 run 1",
+      "W1 run 2",
+      "W1 run 3",
+      "W1 run 4",
+      "W1 run 5",
+      "W2 run 1",
+      "W2 run 2",
+      "W2 run 3",
+      "W2 run 4",
+      "W2 run 5",
+      "W3 run 1",
+      "W3 run 2",
+      "W3 run 3",
+      "W3 run 4",
+      "W3 run 5"
+    ],
+    "main_before_scheduler_peak_bytes": {
+      "per_run": [
+        832,
+        832,
+        832,
+        832,
+        832,
+        832,
+        832,
+        832,
+        832,
+        832,
+        832,
+        832,
+        832,
+        832,
+        832
+      ],
+      "max": 832,
+      "min": 832,
+      "by_workload": {
+        "W1": {
+          "max": 832,
+          "min": 832,
+          "spread": 0
+        },
+        "W2": {
+          "max": 832,
+          "min": 832,
+          "spread": 0
+        },
+        "W3": {
+          "max": 832,
+          "min": 832,
+          "spread": 0
+        }
+      }
+    },
+    "handler_peak_bytes": {
+      "per_run": [
+        224,
+        224,
+        224,
+        224,
+        224,
+        224,
+        224,
+        224,
+        224,
+        224,
+        224,
+        224,
+        224,
+        224,
+        224
+      ],
+      "max": 224,
+      "min": 224,
+      "by_workload": {
+        "W1": {
+          "max": 224,
+          "min": 224,
+          "spread": 0
+        },
+        "W2": {
+          "max": 224,
+          "min": 224,
+          "spread": 0
+        },
+        "W3": {
+          "max": 224,
+          "min": 224,
+          "spread": 0
+        }
+      }
+    },
+    "margin_bytes": 3200
+  },
+  "counters": {
+    "runs": [
+      "W1 run 1",
+      "W1 run 2",
+      "W1 run 3",
+      "W1 run 4",
+      "W1 run 5",
+      "W2 run 1",
+      "W2 run 2",
+      "W2 run 3",
+      "W2 run 4",
+      "W2 run 5",
+      "W3 run 1",
+      "W3 run 2",
+      "W3 run 3",
+      "W3 run 4",
+      "W3 run 5"
+    ],
+    "heap": {
+      "set_up": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "set_up_in_runs": 0,
+      "heap_bytes": {
+        "per_run": [
+          16384,
+          16384,
+          16384,
+          16384,
+          16384,
+          16384,
+          16384,
+          16384,
+          16384,
+          16384,
+          16384,
+          16384,
+          16384,
+          16384,
+          16384
+        ],
+        "max": 16384,
+        "min": 16384,
+        "by_workload": {
+          "W1": {
+            "max": 16384,
+            "min": 16384,
+            "spread": 0
+          },
+          "W2": {
+            "max": 16384,
+            "min": 16384,
+            "spread": 0
+          },
+          "W3": {
+            "max": 16384,
+            "min": 16384,
+            "spread": 0
+          }
+        }
+      },
+      "free_bytes_read": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max": 0,
+        "min": 0,
+        "by_workload": {
+          "W1": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W2": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W3": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          }
+        }
+      },
+      "minimum_ever_free_bytes_read": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max": 0,
+        "min": 0,
+        "by_workload": {
+          "W1": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W2": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W3": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          }
+        }
+      },
+      "minimum_ever_free_bytes": null,
+      "note": "heap_4 sets its heap up at the first pvPortMalloc(); until then its counters read 0 (the *_read members keep what was read in every run). minimum_ever_free_bytes is heap_4's own minimum ever free, over the runs that set the heap up (set_up), and null when no run did: nothing was then ever allocated from the heap, and heap_4 has no minimum to report."
+    },
+    "log": {
+      "lines": {
+        "per_run": [
+          61,
+          61,
+          61,
+          61,
+          61,
+          11,
+          11,
+          11,
+          11,
+          11,
+          5,
+          5,
+          5,
+          5,
+          5
+        ],
+        "max": 61,
+        "min": 5,
+        "by_workload": {
+          "W1": {
+            "max": 61,
+            "min": 61,
+            "spread": 0
+          },
+          "W2": {
+            "max": 11,
+            "min": 11,
+            "spread": 0
+          },
+          "W3": {
+            "max": 5,
+            "min": 5,
+            "spread": 0
+          }
+        }
+      },
+      "dropped_lines": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max": 0,
+        "min": 0,
+        "by_workload": {
+          "W1": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W2": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W3": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          }
+        }
+      },
+      "dropped_bytes": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max": 0,
+        "min": 0,
+        "by_workload": {
+          "W1": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W2": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W3": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          }
+        }
+      },
+      "ring_peak_bytes": {
+        "per_run": [
+          143,
+          143,
+          143,
+          143,
+          143,
+          140,
+          140,
+          140,
+          140,
+          140,
+          140,
+          140,
+          140,
+          140,
+          140
+        ],
+        "max": 143,
+        "min": 140,
+        "by_workload": {
+          "W1": {
+            "max": 143,
+            "min": 143,
+            "spread": 0
+          },
+          "W2": {
+            "max": 140,
+            "min": 140,
+            "spread": 0
+          },
+          "W3": {
+            "max": 140,
+            "min": 140,
+            "spread": 0
+          }
+        }
+      }
+    },
+    "can": {
+      "done": {
+        "per_run": [
+          19620,
+          19625,
+          19633,
+          19625,
+          19627,
+          2623,
+          2621,
+          2623,
+          2629,
+          2623,
+          1315,
+          1313,
+          1325,
+          1308,
+          1313
+        ],
+        "max": 19633,
+        "min": 1308,
+        "by_workload": {
+          "W1": {
+            "max": 19633,
+            "min": 19620,
+            "spread": 13
+          },
+          "W2": {
+            "max": 2629,
+            "min": 2621,
+            "spread": 8
+          },
+          "W3": {
+            "max": 1325,
+            "min": 1308,
+            "spread": 17
+          }
+        }
+      },
+      "aborted": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max": 0,
+        "min": 0,
+        "by_workload": {
+          "W1": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W2": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W3": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          }
+        }
+      },
+      "refused": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max": 0,
+        "min": 0,
+        "by_workload": {
+          "W1": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W2": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W3": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          }
+        }
+      },
+      "mirror_dropped": {
+        "per_run": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max": 0,
+        "min": 0,
+        "by_workload": {
+          "W1": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W2": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          },
+          "W3": {
+            "max": 0,
+            "min": 0,
+            "spread": 0
+          }
+        }
+      }
+    }
+  },
+  "bootloader": {
+    "stack_bytes": 8192,
+    "cases": {
+      "confirmed": {
+        "peaks_bytes": [
+          1212,
+          1212,
+          1212,
+          1212,
+          1212
+        ],
+        "workloads": [
+          "W2",
+          "W2",
+          "W2",
+          "W2",
+          "W2"
+        ],
+        "max": 1212,
+        "by_workload": {
+          "W2": {
+            "max": 1212,
+            "min": 1212,
+            "spread": 0
+          }
+        },
+        "margin_bytes": 6916
+      },
+      "factory adopt": {
+        "peaks_bytes": [
+          1376,
+          1376,
+          1376,
+          1376,
+          1376
+        ],
+        "workloads": [
+          "W1",
+          "W1",
+          "W1",
+          "W1",
+          "W1"
+        ],
+        "max": 1376,
+        "by_workload": {
+          "W1": {
+            "max": 1376,
+            "min": 1376,
+            "spread": 0
+          }
+        },
+        "margin_bytes": 6752
+      },
+      "rollback": {
+        "peaks_bytes": [
+          1376,
+          1376,
+          1376,
+          1376,
+          1376
+        ],
+        "workloads": [
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3"
+        ],
+        "max": 1376,
+        "by_workload": {
+          "W3": {
+            "max": 1376,
+            "min": 1376,
+            "spread": 0
+          }
+        },
+        "margin_bytes": 6752
+      },
+      "trial": {
+        "peaks_bytes": [
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212,
+          1212
+        ],
+        "workloads": [
+          "W2",
+          "W2",
+          "W2",
+          "W2",
+          "W2",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3",
+          "W3"
+        ],
+        "max": 1212,
+        "by_workload": {
+          "W2": {
+            "max": 1212,
+            "min": 1212,
+            "spread": 0
+          },
+          "W3": {
+            "max": 1212,
+            "min": 1212,
+            "spread": 0
+          }
+        },
+        "margin_bytes": 6916
+      }
+    }
+  },
+  "boot_records": [
+    {
+      "workload": "W1",
+      "run": 1,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "factory adopt",
+      "select": [
+        "adopted the image in slot A as the confirmed one (factory state)",
+        "slot A, the confirmed image, image 1.0.0"
+      ],
+      "program": "node",
+      "slot": "A",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "1.0.0",
+      "event": "adopt",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21002100"
+    },
+    {
+      "workload": "W1",
+      "run": 2,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "factory adopt",
+      "select": [
+        "adopted the image in slot A as the confirmed one (factory state)",
+        "slot A, the confirmed image, image 1.0.0"
+      ],
+      "program": "node",
+      "slot": "A",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "1.0.0",
+      "event": "adopt",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21002100"
+    },
+    {
+      "workload": "W1",
+      "run": 3,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "factory adopt",
+      "select": [
+        "adopted the image in slot A as the confirmed one (factory state)",
+        "slot A, the confirmed image, image 1.0.0"
+      ],
+      "program": "node",
+      "slot": "A",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "1.0.0",
+      "event": "adopt",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21002100"
+    },
+    {
+      "workload": "W1",
+      "run": 4,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "factory adopt",
+      "select": [
+        "adopted the image in slot A as the confirmed one (factory state)",
+        "slot A, the confirmed image, image 1.0.0"
+      ],
+      "program": "node",
+      "slot": "A",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "1.0.0",
+      "event": "adopt",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21002100"
+    },
+    {
+      "workload": "W1",
+      "run": 5,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "factory adopt",
+      "select": [
+        "adopted the image in slot A as the confirmed one (factory state)",
+        "slot A, the confirmed image, image 1.0.0"
+      ],
+      "program": "node",
+      "slot": "A",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "1.0.0",
+      "event": "adopt",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21002100"
+    },
+    {
+      "workload": "W2",
+      "run": 1,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 1 of 3, image 2.0.0"
+      ],
+      "program": "node",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 1,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W2",
+      "run": 1,
+      "power_on": 2,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "confirmed",
+      "select": [
+        "slot B, the confirmed image, image 2.0.0"
+      ],
+      "program": "node",
+      "slot": "B",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W2",
+      "run": 2,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 1 of 3, image 2.0.0"
+      ],
+      "program": "node",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 1,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W2",
+      "run": 2,
+      "power_on": 2,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "confirmed",
+      "select": [
+        "slot B, the confirmed image, image 2.0.0"
+      ],
+      "program": "node",
+      "slot": "B",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W2",
+      "run": 3,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 1 of 3, image 2.0.0"
+      ],
+      "program": "node",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 1,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W2",
+      "run": 3,
+      "power_on": 2,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "confirmed",
+      "select": [
+        "slot B, the confirmed image, image 2.0.0"
+      ],
+      "program": "node",
+      "slot": "B",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W2",
+      "run": 4,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 1 of 3, image 2.0.0"
+      ],
+      "program": "node",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 1,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W2",
+      "run": 4,
+      "power_on": 2,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "confirmed",
+      "select": [
+        "slot B, the confirmed image, image 2.0.0"
+      ],
+      "program": "node",
+      "slot": "B",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W2",
+      "run": 5,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 1 of 3, image 2.0.0"
+      ],
+      "program": "node",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 1,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W2",
+      "run": 5,
+      "power_on": 2,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "confirmed",
+      "select": [
+        "slot B, the confirmed image, image 2.0.0"
+      ],
+      "program": "node",
+      "slot": "B",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 1,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 1 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 1,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 1,
+      "power_on": 1,
+      "start": 2,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 2 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 2,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 1,
+      "power_on": 1,
+      "start": 3,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 3 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 3,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 1,
+      "power_on": 1,
+      "start": 4,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "rollback",
+      "select": [
+        "rolled back: the trial in slot B used its 3 attempts without confirming itself and is rejected",
+        "slot A, the confirmed image, image 1.0.0"
+      ],
+      "program": "node",
+      "slot": "A",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "1.0.0",
+      "event": "rollback",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21002100"
+    },
+    {
+      "workload": "W3",
+      "run": 2,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 1 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 1,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 2,
+      "power_on": 1,
+      "start": 2,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 2 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 2,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 2,
+      "power_on": 1,
+      "start": 3,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 3 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 3,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 2,
+      "power_on": 1,
+      "start": 4,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "rollback",
+      "select": [
+        "rolled back: the trial in slot B used its 3 attempts without confirming itself and is rejected",
+        "slot A, the confirmed image, image 1.0.0"
+      ],
+      "program": "node",
+      "slot": "A",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "1.0.0",
+      "event": "rollback",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21002100"
+    },
+    {
+      "workload": "W3",
+      "run": 3,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 1 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 1,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 3,
+      "power_on": 1,
+      "start": 2,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 2 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 2,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 3,
+      "power_on": 1,
+      "start": 3,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 3 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 3,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 3,
+      "power_on": 1,
+      "start": 4,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "rollback",
+      "select": [
+        "rolled back: the trial in slot B used its 3 attempts without confirming itself and is rejected",
+        "slot A, the confirmed image, image 1.0.0"
+      ],
+      "program": "node",
+      "slot": "A",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "1.0.0",
+      "event": "rollback",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21002100"
+    },
+    {
+      "workload": "W3",
+      "run": 4,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 1 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 1,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 4,
+      "power_on": 1,
+      "start": 2,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 2 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 2,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 4,
+      "power_on": 1,
+      "start": 3,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 3 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 3,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 4,
+      "power_on": 1,
+      "start": 4,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "rollback",
+      "select": [
+        "rolled back: the trial in slot B used its 3 attempts without confirming itself and is rejected",
+        "slot A, the confirmed image, image 1.0.0"
+      ],
+      "program": "node",
+      "slot": "A",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "1.0.0",
+      "event": "rollback",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21002100"
+    },
+    {
+      "workload": "W3",
+      "run": 5,
+      "power_on": 1,
+      "start": 1,
+      "reset_cause": "POWER_ON",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 1 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 1,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "POWER_ON",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 5,
+      "power_on": 1,
+      "start": 2,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 2 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 2,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 5,
+      "power_on": 1,
+      "start": 3,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "trial",
+      "select": [
+        "slot B as a trial, attempt 3 of 3, image 2.0.0"
+      ],
+      "program": "payload fault",
+      "slot": "B",
+      "mode": "trial",
+      "attempt": 3,
+      "image": "2.0.0",
+      "event": "none",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21102100"
+    },
+    {
+      "workload": "W3",
+      "run": 5,
+      "power_on": 1,
+      "start": 4,
+      "reset_cause": "IMAGE_FAULT",
+      "case": "rollback",
+      "select": [
+        "rolled back: the trial in slot B used its 3 attempts without confirming itself and is rejected",
+        "slot A, the confirmed image, image 1.0.0"
+      ],
+      "program": "node",
+      "slot": "A",
+      "mode": "confirmed",
+      "attempt": 0,
+      "image": "1.0.0",
+      "event": "rollback",
+      "image_reset_cause": "IMAGE_FAULT",
+      "vtor_at_entry": "0x21002100"
+    }
+  ],
+  "sizes": {
+    "fcn_boot_cm3": {
+      "size_a": {
+        ".retained": {
+          "size": 36,
+          "addr": 537001728
+        },
+        ".vectors": {
+          "size": 192,
+          "addr": 0
+        },
+        ".text": {
+          "size": 22504,
+          "addr": 192
+        },
+        ".ARM.exidx": {
+          "size": 8,
+          "addr": 22696
+        },
+        ".data": {
+          "size": 84,
+          "addr": 536870912
+        },
+        ".bss": {
+          "size": 3104,
+          "addr": 536871000
+        }
+      },
+      "libraries": {
+        "libg_nano.a": {
+          "text": 4564,
+          "rodata": 0,
+          "data": 80,
+          "bss": 12,
+          "other": 0
+        },
+        "libfcn_boot.a": {
+          "text": 3258,
+          "rodata": 116,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_cm3_board.a": {
+          "text": 2216,
+          "rodata": 137,
+          "data": 0,
+          "bss": 2312,
+          "other": 36
+        },
+        "libfcn_flash.a": {
+          "text": 1656,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_platform_common.a": {
+          "text": 1520,
+          "rodata": 116,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_image.a": {
+          "text": 1046,
+          "rodata": 48,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_bootimg.a": {
+          "text": 1006,
+          "rodata": 60,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_sha256.a": {
+          "text": 840,
+          "rodata": 256,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libgcc.a": {
+          "text": 744,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 8
+        },
+        "fcn_boot_cm3 (objects)": {
+          "text": 720,
+          "rodata": 5,
+          "data": 0,
+          "bss": 740,
+          "other": 0
+        },
+        "fcn_cm3_startup (objects)": {
+          "text": 318,
+          "rodata": 192,
+          "data": 0,
+          "bss": 16,
+          "other": 0
+        },
+        "libfcn_log.a": {
+          "text": 244,
+          "rodata": 4,
+          "data": 1,
+          "bss": 8,
+          "other": 0
+        },
+        "libfcn_crc.a": {
+          "text": 54,
+          "rodata": 1024,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_build_id.a": {
+          "text": 0,
+          "rodata": 41,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        }
+      },
+      "merged_sections": {
+        "bytes": 2476,
+        "input_sections": 28,
+        "note": "the mergeable strings and constants of all libraries together, after merging: ld lists each mergeable input at its size before merging, and no library owns the merged bytes alone"
+      },
+      "fill_bytes": 54,
+      "map_output_sections": {
+        ".retained": {
+          "size": 36,
+          "counted": 36
+        },
+        ".vectors": {
+          "size": 192,
+          "counted": 192
+        },
+        ".text": {
+          "size": 22504,
+          "counted": 22504
+        },
+        ".ARM.exidx": {
+          "size": 8,
+          "counted": 8
+        },
+        ".data": {
+          "size": 84,
+          "counted": 84
+        },
+        ".bss": {
+          "size": 3104,
+          "counted": 3104
+        }
+      },
+      "top_bss": [
+        {
+          "symbol": "s_erase_counts",
+          "bytes": 2056
+        },
+        {
+          "symbol": "s_validator",
+          "bytes": 504
+        },
+        {
+          "symbol": "s_boot",
+          "bytes": 188
+        },
+        {
+          "symbol": "s_nor",
+          "bytes": 176
+        },
+        {
+          "symbol": "s_guard",
+          "bytes": 48
+        },
+        {
+          "symbol": "s_dev",
+          "bytes": 32
+        },
+        {
+          "symbol": "s_info",
+          "bytes": 32
+        },
+        {
+          "symbol": "s_entry",
+          "bytes": 16
+        },
+        {
+          "symbol": "__malloc_free_list",
+          "bytes": 4
+        },
+        {
+          "symbol": "__malloc_sbrk_start",
+          "bytes": 4
+        },
+        {
+          "symbol": "errno",
+          "bytes": 4
+        },
+        {
+          "symbol": "s_report",
+          "bytes": 4
+        }
+      ]
+    },
+    "fcn_node_cm3_a": {
+      "size_a": {
+        ".retained": {
+          "size": 36,
+          "addr": 537001728
+        },
+        ".vectors": {
+          "size": 192,
+          "addr": 553656576
+        },
+        ".text": {
+          "size": 63688,
+          "addr": 553656768
+        },
+        ".ARM.exidx": {
+          "size": 8,
+          "addr": 553720456
+        },
+        ".data": {
+          "size": 92,
+          "addr": 536870912
+        },
+        ".bss": {
+          "size": 60904,
+          "addr": 536871008
+        }
+      },
+      "libraries": {
+        "libfcn_app.a": {
+          "text": 8688,
+          "rodata": 347,
+          "data": 0,
+          "bss": 30635,
+          "other": 0
+        },
+        "libfreertos_kernel.a": {
+          "text": 7640,
+          "rodata": 4,
+          "data": 8,
+          "bss": 17973,
+          "other": 0
+        },
+        "libfcn_app_logic.a": {
+          "text": 6122,
+          "rodata": 475,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libg_nano.a": {
+          "text": 5024,
+          "rodata": 0,
+          "data": 80,
+          "bss": 328,
+          "other": 0
+        },
+        "libfcn_uds.a": {
+          "text": 3924,
+          "rodata": 177,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_boot.a": {
+          "text": 3462,
+          "rodata": 92,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_isotp.a": {
+          "text": 3448,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_cm3_node.a": {
+          "text": 2642,
+          "rodata": 0,
+          "data": 0,
+          "bss": 9544,
+          "other": 0
+        },
+        "libfcn_can.a": {
+          "text": 2210,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_flash.a": {
+          "text": 1656,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_cm3_board.a": {
+          "text": 1536,
+          "rodata": 100,
+          "data": 0,
+          "bss": 2313,
+          "other": 36
+        },
+        "libfcn_platform_common.a": {
+          "text": 1494,
+          "rodata": 231,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_can_db.a": {
+          "text": 1000,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libgcc.a": {
+          "text": 904,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 8
+        },
+        "libfcn_wdgm.a": {
+          "text": 874,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_image.a": {
+          "text": 864,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_bms.a": {
+          "text": 800,
+          "rodata": 32,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "fcn_node_cm3_objects (objects)": {
+          "text": 792,
+          "rodata": 29,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_dtc.a": {
+          "text": 790,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_sha256.a": {
+          "text": 790,
+          "rodata": 256,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_e2e.a": {
+          "text": 688,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_bootimg.a": {
+          "text": 390,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "fcn_cm3_startup (objects)": {
+          "text": 368,
+          "rodata": 192,
+          "data": 0,
+          "bss": 16,
+          "other": 0
+        },
+        "libfcn_log.a": {
+          "text": 244,
+          "rodata": 4,
+          "data": 1,
+          "bss": 8,
+          "other": 0
+        },
+        "libfcn_ring.a": {
+          "text": 136,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_crc.a": {
+          "text": 82,
+          "rodata": 1280,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_build_id.a": {
+          "text": 0,
+          "rodata": 41,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        }
+      },
+      "merged_sections": {
+        "bytes": 3985,
+        "input_sections": 51,
+        "note": "the mergeable strings and constants of all libraries together, after merging: ld lists each mergeable input at its size before merging, and no library owns the merged bytes alone"
+      },
+      "fill_bytes": 157,
+      "map_output_sections": {
+        ".retained": {
+          "size": 36,
+          "counted": 36
+        },
+        ".vectors": {
+          "size": 192,
+          "counted": 192
+        },
+        ".text": {
+          "size": 63688,
+          "counted": 63688
+        },
+        ".ARM.exidx": {
+          "size": 8,
+          "counted": 8
+        },
+        ".data": {
+          "size": 92,
+          "counted": 92
+        },
+        ".bss": {
+          "size": 60904,
+          "counted": 60904
+        }
+      },
+      "top_bss": [
+        {
+          "symbol": "ucHeap",
+          "bytes": 16384
+        },
+        {
+          "symbol": "s_ring",
+          "bytes": 4096
+        },
+        {
+          "symbol": "s_final_stats",
+          "bytes": 3632
+        },
+        {
+          "symbol": "s_diag",
+          "bytes": 3536
+        },
+        {
+          "symbol": "s_event_storage",
+          "bytes": 2560
+        },
+        {
+          "symbol": "s_queue",
+          "bytes": 2192
+        },
+        {
+          "symbol": "s_erase_counts",
+          "bytes": 2056
+        },
+        {
+          "symbol": "s_diag_stack",
+          "bytes": 2048
+        },
+        {
+          "symbol": "s_flash_stack",
+          "bytes": 2048
+        },
+        {
+          "symbol": "s_health_stack",
+          "bytes": 2048
+        },
+        {
+          "symbol": "s_mirror",
+          "bytes": 2048
+        },
+        {
+          "symbol": "s_process_stack",
+          "bytes": 2048
+        }
+      ]
+    },
+    "fcn_node_cm3_b": {
+      "size_a": {
+        ".retained": {
+          "size": 36,
+          "addr": 537001728
+        },
+        ".vectors": {
+          "size": 192,
+          "addr": 554705152
+        },
+        ".text": {
+          "size": 63688,
+          "addr": 554705344
+        },
+        ".ARM.exidx": {
+          "size": 8,
+          "addr": 554769032
+        },
+        ".data": {
+          "size": 92,
+          "addr": 536870912
+        },
+        ".bss": {
+          "size": 60904,
+          "addr": 536871008
+        }
+      },
+      "libraries": {
+        "libfcn_app.a": {
+          "text": 8688,
+          "rodata": 347,
+          "data": 0,
+          "bss": 30635,
+          "other": 0
+        },
+        "libfreertos_kernel.a": {
+          "text": 7640,
+          "rodata": 4,
+          "data": 8,
+          "bss": 17973,
+          "other": 0
+        },
+        "libfcn_app_logic.a": {
+          "text": 6122,
+          "rodata": 475,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libg_nano.a": {
+          "text": 5024,
+          "rodata": 0,
+          "data": 80,
+          "bss": 328,
+          "other": 0
+        },
+        "libfcn_uds.a": {
+          "text": 3924,
+          "rodata": 177,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_boot.a": {
+          "text": 3462,
+          "rodata": 92,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_isotp.a": {
+          "text": 3448,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_cm3_node.a": {
+          "text": 2642,
+          "rodata": 0,
+          "data": 0,
+          "bss": 9544,
+          "other": 0
+        },
+        "libfcn_can.a": {
+          "text": 2210,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_flash.a": {
+          "text": 1656,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_cm3_board.a": {
+          "text": 1536,
+          "rodata": 100,
+          "data": 0,
+          "bss": 2313,
+          "other": 36
+        },
+        "libfcn_platform_common.a": {
+          "text": 1494,
+          "rodata": 231,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_can_db.a": {
+          "text": 1000,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libgcc.a": {
+          "text": 904,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 8
+        },
+        "libfcn_wdgm.a": {
+          "text": 874,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_image.a": {
+          "text": 864,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_bms.a": {
+          "text": 800,
+          "rodata": 32,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "fcn_node_cm3_objects (objects)": {
+          "text": 792,
+          "rodata": 29,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_dtc.a": {
+          "text": 790,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_sha256.a": {
+          "text": 790,
+          "rodata": 256,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_e2e.a": {
+          "text": 688,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_bootimg.a": {
+          "text": 390,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "fcn_cm3_startup (objects)": {
+          "text": 368,
+          "rodata": 192,
+          "data": 0,
+          "bss": 16,
+          "other": 0
+        },
+        "libfcn_log.a": {
+          "text": 244,
+          "rodata": 4,
+          "data": 1,
+          "bss": 8,
+          "other": 0
+        },
+        "libfcn_ring.a": {
+          "text": 136,
+          "rodata": 0,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_crc.a": {
+          "text": 82,
+          "rodata": 1280,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        },
+        "libfcn_build_id.a": {
+          "text": 0,
+          "rodata": 41,
+          "data": 0,
+          "bss": 0,
+          "other": 0
+        }
+      },
+      "merged_sections": {
+        "bytes": 3985,
+        "input_sections": 51,
+        "note": "the mergeable strings and constants of all libraries together, after merging: ld lists each mergeable input at its size before merging, and no library owns the merged bytes alone"
+      },
+      "fill_bytes": 157,
+      "map_output_sections": {
+        ".retained": {
+          "size": 36,
+          "counted": 36
+        },
+        ".vectors": {
+          "size": 192,
+          "counted": 192
+        },
+        ".text": {
+          "size": 63688,
+          "counted": 63688
+        },
+        ".ARM.exidx": {
+          "size": 8,
+          "counted": 8
+        },
+        ".data": {
+          "size": 92,
+          "counted": 92
+        },
+        ".bss": {
+          "size": 60904,
+          "counted": 60904
+        }
+      },
+      "top_bss": [
+        {
+          "symbol": "ucHeap",
+          "bytes": 16384
+        },
+        {
+          "symbol": "s_ring",
+          "bytes": 4096
+        },
+        {
+          "symbol": "s_final_stats",
+          "bytes": 3632
+        },
+        {
+          "symbol": "s_diag",
+          "bytes": 3536
+        },
+        {
+          "symbol": "s_event_storage",
+          "bytes": 2560
+        },
+        {
+          "symbol": "s_queue",
+          "bytes": 2192
+        },
+        {
+          "symbol": "s_erase_counts",
+          "bytes": 2056
+        },
+        {
+          "symbol": "s_diag_stack",
+          "bytes": 2048
+        },
+        {
+          "symbol": "s_flash_stack",
+          "bytes": 2048
+        },
+        {
+          "symbol": "s_health_stack",
+          "bytes": 2048
+        },
+        {
+          "symbol": "s_mirror",
+          "bytes": 2048
+        },
+        {
+          "symbol": "s_process_stack",
+          "bytes": 2048
+        }
+      ]
+    },
+    "lib_boot_objects": {
+      "archive": "lib/boot/libfcn_boot.a",
+      "object_files": {
+        "boot.c.obj": "lib/boot/CMakeFiles/fcn_boot.dir/boot.c.obj",
+        "boot_writer.c.obj": "lib/boot/CMakeFiles/fcn_boot.dir/boot_writer.c.obj"
+      },
+      "compiled": {
+        "boot.c.obj": {
+          "text": 3735,
+          "data": 0,
+          "bss": 0
+        },
+        "boot_writer.c.obj": {
+          "text": 1059,
+          "data": 0,
+          "bss": 0
+        }
+      },
+      "linked": {
+        "fcn_boot_cm3": {
+          "boot.c.obj": {
+            "text": 3258,
+            "rodata": 116,
+            "data": 0,
+            "bss": 0,
+            "other": 0
+          },
+          "boot_writer.c.obj": {
+            "text": 0,
+            "rodata": 0,
+            "data": 0,
+            "bss": 0,
+            "other": 0
+          }
+        },
+        "fcn_node_cm3_a": {
+          "boot.c.obj": {
+            "text": 2542,
+            "rodata": 92,
+            "data": 0,
+            "bss": 0,
+            "other": 0
+          },
+          "boot_writer.c.obj": {
+            "text": 920,
+            "rodata": 0,
+            "data": 0,
+            "bss": 0,
+            "other": 0
+          }
+        },
+        "fcn_node_cm3_b": {
+          "boot.c.obj": {
+            "text": 2542,
+            "rodata": 92,
+            "data": 0,
+            "bss": 0,
+            "other": 0
+          },
+          "boot_writer.c.obj": {
+            "text": 920,
+            "rodata": 0,
+            "data": 0,
+            "bss": 0,
+            "other": 0
+          }
+        }
+      },
+      "note": "compiled: arm-none-eabi-size of each object file of the cm3 build (text is its code and read-only data, strings included, of every function compiled; data and bss), each file byte for byte its member of the archive the link maps name. linked: per program, the bytes each object takes in that link, from the link map, counted as the libraries are (text, rodata, data, bss; the mergeable strings are in merged_sections, the alignment fill in fill_bytes), so that they add up to the library's row. They differ: --gc-sections keeps only the sections a program reaches, and the strings are merged across the program."
+    }
+  },
+  "regions": {
+    "boot": {
+      "used_bytes": 22788,
+      "budget_bytes": 65536,
+      "share": 0.3477
+    },
+    "ram": {
+      "fcn_boot_cm3": {
+        "data_and_bss_bytes": 3192,
+        "main_stack_bytes": 8192,
+        "used_bytes": 11384,
+        "budget_bytes": 130816,
+        "share": 0.087
+      },
+      "fcn_node_cm3_a": {
+        "data_and_bss_bytes": 61000,
+        "main_stack_bytes": 4096,
+        "used_bytes": 65096,
+        "budget_bytes": 130816,
+        "share": 0.4976
+      },
+      "fcn_node_cm3_b": {
+        "data_and_bss_bytes": 61000,
+        "main_stack_bytes": 4096,
+        "used_bytes": 65096,
+        "budget_bytes": 130816,
+        "share": 0.4976
+      }
+    },
+    "slot": {
+      "fcn_node_cm3_a": {
+        "used_bytes": 63980,
+        "budget_bytes": 1048320,
+        "share": 0.061
+      },
+      "fcn_node_cm3_b": {
+        "used_bytes": 63980,
+        "budget_bytes": 1048320,
+        "share": 0.061
+      }
+    }
+  },
+  "repeated": [],
+  "qemu": {
+    "note": "A figure of QEMU on this host, NOT of the node: how many guest instructions QEMU (without -icount) executed per microsecond of its virtual timer 0, which follows the host's clock. It is the measured reason why no time of the node on QEMU is a figure: a 25 MHz Cortex-M3 retires at most 25 instructions per microsecond.",
+    "loop": "subs and bne, 2 instructions per iteration (tests/cm3/payload, LOOP)",
+    "timer0_us_per_count": 0.04,
+    "loops": [
+      {
+        "instructions": 40000000,
+        "timer0_counts": 560367
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 615224
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 577789
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 533682
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 514233
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 517229
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 542178
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 495792
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 493032
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 503903
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 513485
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 513872
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 506312
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 591831
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 713570
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 519453
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 508521
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 500137
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 539544
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 670650
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 511496
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 490257
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 507573
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 539386
+      },
+      {
+        "instructions": 40000000,
+        "timer0_counts": 492571
+      }
+    ],
+    "instructions_per_virtual_us": {
+      "unit": "instructions/\u00b5s",
+      "n": 25,
+      "min": 1401.4,
+      "p50": 1944.6,
+      "p90": null,
+      "p99": null,
+      "p99_9": null,
+      "max": 2039.7,
+      "mean": 1872.4,
+      "stdev": 167.9
+    },
+    "median_instructions_per_virtual_us": 1944.6,
+    "times_a_25_mhz_m3_at_most": 77.8
+  },
+  "workdir": "/home/dev/fcn-build/bench/target/20261203T185801Z-60901",
+  "smallest_margin": {
+    "task": "flash",
+    "margin_bytes": 644,
+    "below_zero": []
+  },
+  "margins_below_zero": []
+}
