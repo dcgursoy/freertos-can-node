@@ -50,7 +50,7 @@ class Bench:
 
 
 #: The plan, in the order of the final runs (bench/README.md says why). Each bench of phase 6
-#: adds its line above platform_timing, which stays last.
+#: and phase 7's target add their line above platform_timing, which stays last.
 PLAN: tuple[Bench, ...] = (
     Bench("node_timing", ("bench/node_timing.py",)),
     Bench("bus_load", ("bench/bus_load.py",)),
@@ -58,6 +58,7 @@ PLAN: tuple[Bench, ...] = (
     Bench("isotp_throughput", ("bench/isotp_throughput.py",)),
     Bench("updates", ("bench/updates.py",)),
     Bench("power_loss", ("bench/power_loss.py",)),
+    Bench("target", ("bench/target.py",)),
     Bench("platform_timing", ("bench/platform_timing.py",)),
 )
 

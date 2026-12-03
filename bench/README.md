@@ -2,13 +2,17 @@
 
 Every measurement the README quotes comes from a bench here: a script `bench/<name>.py` that
 writes `results/<name>.json` (the data, with its provenance) and `results/<name>.png` (its plot).
-Every measured figure is one of the FreeRTOS POSIX port on a Linux host, not of a
-microcontroller, and a result says which of its figures are computed instead (a standard's
-constant, the DBC's nominal load, the bus time of known frames, a projection) and which do not
-depend on the host: each result carries `HOST_TIMING_NOTE` (tools/fcn_tools/results.py) with
-the bench's own sentence, bus_off gives each of its times and bit counts a `part` (`standard`,
-`model`, `policy`, `host` or `mixed`), and docs/measurements.md says for each bench what it
-measures, exactly how, and what the figure does and does not say about a target.
+Every measured figure of the phase-6 benches is one of the FreeRTOS POSIX port on a Linux host,
+not of a microcontroller; target's are bytes, counts and boot facts of the Cortex-M3 build on
+QEMU, with no time of the node and one labelled figure of QEMU itself
+([docs/measurements.md](../docs/measurements.md#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu)).
+A result says which of its figures are computed instead (a standard's constant, the DBC's
+nominal load, the bus time of known frames, a projection) and which do not depend on the host:
+each result carries `HOST_TIMING_NOTE` (tools/fcn_tools/results.py) with the bench's own
+sentence, target's its own `PREAMBLE` in that note's place; bus_off gives each of its times
+and bit counts a `part` (`standard`, `model`, `policy`, `host` or `mixed`); and
+docs/measurements.md says for each bench what it measures, exactly how, and what the figure
+does and does not say about a target.
 
 ## Running a bench
 
@@ -32,7 +36,7 @@ Every bench of phase 6 has the options of `fcn_tools.results.add_bench_arguments
 | `--replot` | only redraw `<name>.png` from `<name>.json` of the output directory |
 | `--max-load L` | refuse to measure when the 1-minute load average at the start is above L (default 1.0) |
 | `--allow-loaded` | measure anyway; the result then says `"loaded": true` |
-| `--no-build` | do not run `scripts/build.sh release` first; measure the release build as it is |
+| `--no-build` | do not run `scripts/build.sh release` first; measure the release build as it is (target.py: `scripts/build.sh cm3 release`, the cm3 and release builds) |
 
 and its own options for the parameters that shape its numbers (durations, trial counts, seeds,
 bit rates, transports), each recorded in the result's `config`.
@@ -49,7 +53,10 @@ written into that checkout's results/ under its commit. run_all.py refuses the s
 
 **Which binaries.** A bench builds the release preset first (`scripts/build.sh release`) unless
 it is told which binaries to use: `--no-build` (the release build as it is), or the environment
-variables `FCN_NODE`, `FCN_BOOT` and `FCN_FLASH_TOOL` (fcn_tools/paths.py). Whatever it runs, it
+variables `FCN_NODE`, `FCN_BOOT` and `FCN_FLASH_TOOL` (fcn_tools/paths.py). target.py builds
+`scripts/build.sh cm3 release` instead (the cm3 programs and fcn_flash), and reads
+`FCN_BOOT_CM3` and `FCN_FLASH_TOOL`; an Arm ELF's build id is the bytes of its `fcn_build_id`
+symbol, as it cannot be run with `--version`. Whatever it runs, it
 writes a result only if every binary carries the build id of the tree the result names: the
 commit, and for a tree with uncommitted changes a hash of those changes
 (platform/common/build_id.h; the node reports it in `--version`, in its log and in its statistics
@@ -70,10 +77,11 @@ quoted.
 `--quick` run without `--out` among them); 3 the host was loaded (`EXIT_HOST_LOADED`); 4 a binary
 is not the tree's build, or the bench script is not the tree's (`EXIT_BUILD_MISMATCH`); 128 + N
 ended by signal N (Ctrl-C: 130). No result file is written or changed unless the status is 0,
-with one exception: power_loss.py and updates.py write their result and then exit with 5
-(`EXIT_FINDINGS`) when a trial failed a check or an update or a download did not succeed,
-because a failure is a finding that the result must keep (power_loss's `failures`, updates'
-records), and run_all.py stops there until someone has looked at it. (platform_timing.py, from
+with one exception: power_loss.py, updates.py and target.py write their result and then exit
+with 5 (`EXIT_FINDINGS`) when a trial failed a check, an update or a download did not succeed,
+or a stack's margin is below 0, because a failure is a finding that the result must keep
+(power_loss's `failures`, updates' records, target's `margins_below_zero`), and run_all.py stops
+there until someone has looked at it. (platform_timing.py, from
 before phase 6, has `--seconds`, `--replot`, `--out`,
 `--max-load` and `--allow-loaded` with exit status 3 for a loaded host, but no `--quick` and no
 `--no-build`: it builds unless `FCN_SELFTEST` names a self-test, checks the self-test's build id
@@ -88,7 +96,7 @@ refusal.)
 |---|---|
 | `schema` | `fcn.result/<name>/<version>` |
 | `provenance` | command, commit, modified files, host, load averages at the start and the end |
-| `host_timing_note` | `HOST_TIMING_NOTE`, and the bench's own sentence where it says more or less |
+| `host_timing_note` | `HOST_TIMING_NOTE` (target.py: its own `PREAMBLE`, since it measured QEMU's Cortex-M3, not the POSIX port), and the bench's own sentence where it says more or less |
 | `loaded`, `load_limit` | the load check (above) |
 | `build` | the tree's build id, each binary's path, build id and SHA-256, the ids the runs reported |
 | `config` | every parameter that shapes the numbers |
@@ -175,6 +183,7 @@ slow host's quick run first, without the bench's output.
 | isotp_throughput | TransferData throughput by block size (1 to 1024 data bytes) from the tester to the node, each block cut into the turns of both sides on one clock with the node's write jobs and its event budget; the node's longest response (19 0A, 71 bytes) to the tester; a labelled projection for blocks of 2048 bytes | `python bench/isotp_throughput.py` | both transports, 10 block sizes of 64 blocks, 500 responses each, about 1 minute |
 | updates | the update over the bus end to end with the flasher, each from the image the one before confirmed, step by step; the download of an image with a payload of 256 KiB | `python bench/updates.py` | 50 updates over SocketCAN, 10 over UDP, 10 downloads of 256 KiB, about 30 minutes; exit status 5 when an update or a download did not succeed (the result is written, with its records) |
 | power_loss | power cuts in every flash operation of a staging, a download over the bus and the boot of a trial (its attempts, its confirm, its rollback), each followed by the restart through fcn_boot (checked against fcn_tools.update_model) and the next update; `--replay CLASS:SEQUENCE:OP:SEED` runs one trial again | `python bench/power_loss.py` | 1062 trials in 8 parallel workers, about 27 minutes; exit status 5 when a trial failed a check (the result is written, with the failures) |
+| target | the node and its bootloader of the cm3 build on QEMU's Cortex-M3 (mps2-an385, without -icount): every task's stack peak by the node's own report (BMS_TaskStats) and by a host scan of the 0xA5 paint, with its margin; the main stack's and the bootloader's peaks; heap_4's minimum ever free (when the node set its heap up), log drops, CAN counts; `size -A`, per-library text, lib/boot's objects compiled and linked, and the largest .bss symbols, each region against its budget; the boot record of every start; one labelled figure of QEMU itself (guest instructions per virtual microsecond). No time of the node | `python bench/target.py` | 5 runs of W1 (factory adopt, 60 s of guest time), W2 (a trial of node B that confirms) and W3 (a faulting trial rolled back), about 10 minutes with its build; exit status 5 when a margin (a task's, the main stack's or the bootloader's) is below 0 (the result is written, with `margins_below_zero`); exit status 4 also when a raw payload (a node's or a test payload's) is not its ELF's loaded bytes, or an object file of lib/boot is not its member of the archive the link maps name or that archive is newer than an ELF linked from it; no result (status 1) when methods A and B disagree, a link map is missing or is not its ELF's |
 | platform_timing | tick accuracy (stock and locked), simulated interrupt latency, interrupt storm | `python bench/platform_timing.py` | 4 runs of 10 s and 2 storms of 5 s, about a minute |
 
 **The durations** come from the verification's rehearsal of phase 6 (2026-11-22 and 23, the
@@ -248,7 +257,9 @@ provenance names a commit and no other work shares the host:
 The order (run_all.py's `PLAN`): the benches whose figures are host timing first, when the
 machine has been idle longest, the longest of them later, and last the power-loss campaign, which
 runs parallel workers and whose checks read no clock of the host's (a host stall can still fail
-a trial, as the rehearsal above showed); platform_timing.py, the measurement of the host
+a trial, as the rehearsal above showed); then target, whose figures are bytes and counts of the
+Cortex-M3 build on QEMU, not times, but whose runs a host stall can still reset through the
+node's watchdog (it repeats such a run once); platform_timing.py, the measurement of the host
 mechanisms the others rest on, closes the run:
 
 1. node_timing (latency, jitter, CPU load, stack high-water marks)
@@ -257,4 +268,5 @@ mechanisms the others rest on, closes the run:
 4. isotp_throughput
 5. updates (50 end-to-end updates, the 256 KiB image)
 6. power_loss (the power-loss campaign, at least 1000 trials)
-7. platform_timing
+7. target (the node and its bootloader on QEMU's Cortex-M3: stacks, sizes, boot records)
+8. platform_timing

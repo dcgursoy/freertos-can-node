@@ -9,8 +9,12 @@ section also gives what its final run measured (**Results.**), read from results
 final runs on a committed tree ([the final runs](#the-final-runs)); the README quotes its
 figures from the same files.
 
-Every figure is a measurement of the FreeRTOS POSIX port, where every task is a thread of a
-Linux process on a WSL2 virtual machine of the development laptop. Every result carries this
+Every figure of the phase-6 benches is a measurement of the FreeRTOS POSIX port, where every
+task is a thread of a Linux process on a WSL2 virtual machine of the development laptop. The
+figures of [target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) are not: they are
+bytes, counts and boot facts of the Cortex-M3 build on QEMU, with no time of the node among them
+and one labelled figure of QEMU itself, and its result's note begins with a sentence of its own
+that says so in place of the one below (target.py's `PREAMBLE`). Every other result carries this
 sentence (`HOST_TIMING_NOTE`, [tools/fcn_tools/results.py](../tools/fcn_tools/results.py)):
 
 > Measured on the FreeRTOS POSIX port, where every task is a thread of a Linux process. Times,
@@ -32,6 +36,7 @@ and a sentence of the bench's own where its figures say more or less than that.
 | [isotp_throughput](#isotp_throughput-the-transfer-rate-of-iso-tp-and-uds) | TransferData rate by block size, each block cut into the turns of both sides; the node's longest response; a labelled projection for 2048-byte blocks | idle bus but for the node's telemetry; SocketCAN and UDP | 10 block sizes of 64 blocks, 500 responses, per transport |
 | [updates](#updates-end-to-end-and-the-256-kib-image) | updates over the bus end to end, step by step; the download of an image whose payload is 256 KiB | SocketCAN and UDP; the 256 KiB image over SocketCAN | 50 updates over SocketCAN, 10 over UDP, 10 downloads of 256 KiB |
 | [power_loss](#power_loss-the-power-loss-campaign) | whether a cut of the supply in any flash operation of an update leaves a state the design does not allow, or a board that cannot boot and be updated again | the real programs, in 8 parallel workers | 1062 trials: every operation of each class cut 8, 4 or 33 times |
+| [target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) | on QEMU's Cortex-M3: task stack peaks by two methods and their margins, the main stack's and the bootloader's peaks, heap_4's minimum ever free (when the heap was set up), log drops, CAN counts, sizes against the memory budgets and lib/boot's objects compiled and linked, boot records; one labelled figure of QEMU itself; no time of the node | the node and bootloader of the cm3 build, QEMU without -icount | 5 runs of W1 (60 s of guest time), W2 (a trial that confirms) and W3 (a trial rolled back) |
 | [platform_timing](#platform_timing-the-host-mechanisms) | tick accuracy (the stock port and the locked tick), simulated interrupt latency, an interrupt storm | the platform self-test | 4 runs of 10 s and 2 storms of 5 s |
 
 ## How every bench works
@@ -51,7 +56,8 @@ it in `--version`, in a log line at its start and in its statistics (`build_id`)
 `--version` and its log; fcn_flash in `--version`; plat_selftest in every report.
 
 A bench builds the release preset first, unless it is told which binaries to use (`--no-build`,
-or `FCN_NODE`, `FCN_BOOT` and `FCN_FLASH_TOOL`). It then refuses to measure (exit status 4) when
+or `FCN_NODE`, `FCN_BOOT` and `FCN_FLASH_TOOL`); target builds `scripts/build.sh cm3 release` and
+reads `FCN_BOOT_CM3` and `FCN_FLASH_TOOL` (its section has the rest). It then refuses to measure (exit status 4) when
 one of them does not carry the id of the tree that `fcn_tools.results.tree_build_id()` computes
 by the same rule, and when a node that ran (also one started through fcn_boot from a packed
 image) reports another one in its statistics. `write_result()` checks again just before and just
@@ -1351,6 +1357,149 @@ timing.
   bytes of a host thread (`interrupt_storm`).
 
 **Command.** `python bench/platform_timing.py` (4 runs of `--seconds` 10 and 2 storms of 5 s).
+
+## target: the node and its bootloader on the Cortex-M3 (QEMU)
+
+**What it measures.** The node and its bootloader built for a Cortex-M3 (the cm3 preset: -Os,
+newlib-nano) and run on QEMU's mps2-an385, as the target tests run them
+([tests/target](../tests/target), [tools/fcn_tools/qemu.py](../tools/fcn_tools/qemu.py)): every
+QEMU process is a power-on of the board, the bootloader is loaded at 0x0 and the images reach
+their slots only through the flash file, made by fcn_flash or, for the factory state, by
+`fcn_tools.flash.factory_state()`. Three workloads, each `--runs` times (default 5), each run
+on a new flash file:
+
+- *W1*: node A in lib/boot's factory state, adopted by the bootloader, running `--seconds` of
+  guest time (default 60), across the tick count's wrap at 20 s;
+- *W2*: node B staged by `fcn_flash stage` behind node A; its trial confirms itself after the
+  5 s window and runs on to 8 s, so that a whole round of BMS_TaskStats follows the confirm's
+  path; then a second power-on starts node B as the confirmed image;
+- *W3*: the test payload that faults (tests/cm3/payload) staged behind node A; it faults in each
+  of its 3 attempts, the bootloader rolls it back, and node A runs to 4 s.
+
+At the end of each node run the bench stops the CPU over QMP and copies guest memory out
+(`memsave`), as [tools/fcn_tools/cm3node.py](../tools/fcn_tools/cm3node.py) reads it:
+
+- *Task stacks, two methods*, for the 7 tasks and IDLE. Method A is the node's own:
+  plat_stack_report() ([platform/cm3/cm3_stack.c](../platform/cm3/cm3_stack.c)), the kernel's
+  high-water mark of each task, from the last BMS_TaskStats of each task in the UART1 mirror.
+  The stack report that plat_reset() prints is not used, because it comes only before a reset
+  and a run here ends in a power-off, as a run of the node does. Method B is the host's: each
+  stack, found by its symbol in the node ELF, copied out and scanned for the kernel's 0xA5
+  paint. B is read after A's last frame of a task, so A <= B; the bench records B - A per run,
+  and the summary its smallest and largest value over all tasks and runs. The methods must agree
+  in every run, A <= B <= A + 64 B (what a task can push after A's last frame without reaching
+  deeper code, as tests/target/test_node_cm3.py asserts): a run in which they do not means that
+  one method read the wrong thing, and the bench writes no result.
+  Per task the result gives the configured bytes (2,044 or 2,048 of a 2,048-byte task stack,
+  1,020 of IDLE's 1,024, as the port aligns its top word down to 8: the whole array when its
+  last word already lies there, as the flash and diag tasks' do in this build), the peak by each method in each run, the maximum
+  over all runs, per workload the maximum and the spread (max - min over that workload's runs,
+  the repeatability: the workloads run different paths, so no spread is taken across two), and
+  the margin: configured - maximum peak - 64 B. The 64 B are an exception frame and the port's
+  context save, which may not have landed at the deepest point (design section 8). A margin
+  below 0 is a finding, which the bench reports and does not hide: the result is written with it
+  (`margins_below_zero`, which also takes the main stack's and the bootloader's) and the exit
+  status is 5, as updates' and power_loss's are for theirs, so that run_all.py stops there. can_rx, diag and flash are
+  marked "deep paths not exercised: no bus" in the result (see Not measured), and its
+  `not_exercised` member says why. The main stack, the counters and the bootloader's cases are
+  given per workload in the same way.
+- *The main stack (MSP)*: main()'s peak before the scheduler, as the node recorded it, and the
+  handlers' peak since the first task started, from the paint of the copied main stack (the
+  first task paints it again, [platform/cm3/cm3_stack.h](../platform/cm3/cm3_stack.h)).
+- *The node's counters*, those of plat_reset()'s "counts:" line, copied out for the same reason
+  as the stacks: the log ring's lines, dropped lines and bytes (expected 0) and its peak, the CAN
+  stand-in's frames done, aborted and refused and the mirror's drops, and heap_4's free and
+  minimum ever free bytes. heap_4 sets its heap up at the first pvPortMalloc(); a run in which
+  it was never set up reads 0 for both, and heap_4 then has no minimum ever free to report:
+  `counters.heap` keeps the readings as they were, says which runs set the heap up
+  (`set_up`, `set_up_in_runs`) and gives `minimum_ever_free_bytes` over those runs only, null
+  when none did. The summary gives `heap_set_up_in_runs`, and `heap_minimum_ever_free` (heap_4's
+  own reading, the smallest over the runs that set the heap up) only when one did; no figure
+  stands in for it.
+
+From the consoles and the mirror, for every start: the bootloader's own stack peak ("stack peak
+n of 8192 bytes"), put in one case by its select line (factory adopt, confirmed, trial,
+rollback); and the boot record: the reset cause, the select line, the image's hand-off as the
+image logged it (slot, mode, attempt, image, event) and its VTOR at entry, with the BMS_BootInfo
+and BMS_NodeInfo of each node run. These are functional facts. From the build, before the first
+run: `size -A` of the bootloader and both node ELFs; per library, the bytes its .text, .rodata,
+.data and .bss input sections occupy in the link, from the link map (the preset's flags); the
+largest .bss symbols; and each region's use against design section 4's budgets: BOOT 64 KiB (the bootloader's loaded bytes),
+RAM 127.75 KiB (.data, .bss and the main stack of each program), and a slot's payload,
+1 MiB - 256 (each node's raw payload). The string literals are not in any library's rodata: with
+-fdata-sections they sit in mergeable sections (.rodata.<function>.str1.1), which ld merges
+across the whole program, and its map lists each at its size before merging, all but one at the
+address where the next input starts again. An input section is therefore counted at the bytes it
+occupies (up to the next one's address), and the merged strings and constants are one row of
+their own (`merged_sections`), with the alignment fill another; in each allocated output
+section the libraries, that row and the fill add up to exactly the size `size -A` gives. A map
+whose sections differ from its ELF's (a stale or a foreign .map) writes no result, and a missing
+map refuses the bench before it measures anything (exit status 1, as a missing ELF does).
+
+lib/boot's two objects, boot.c.obj and boot_writer.c.obj, are also given one by one
+(`sizes.lib_boot_objects`), in two figures that are not the same thing. *Compiled*: what
+`arm-none-eabi-size` gives for each object file of the cm3 build, its text (the code and the
+read-only data, string literals included, of every function in it), data and bss; these are the
+figures docs/update.md quotes as lib/boot's code size, and the summary's
+`lib_boot_object_text_compiled`. *Linked*: per program (the bootloader and both nodes), the bytes
+each object takes in that program's link, from its map, by the rules of the per-library rows
+(text, rodata, data and bss; its strings in the merged row, the fill in its own), so that, per
+program, the objects add up to libfcn_boot.a's row (the summary's `lib_boot_object_text_linked`
+gives their .text). Linked is smaller than compiled: the preset compiles with
+-ffunction-sections and -fdata-sections and links with --gc-sections, so a program keeps only the
+functions and data it reaches (the bootloader links no part of boot_writer.c.obj, as it writes
+no slot), and the strings of an object are merged across the program and counted in no object.
+The object files are tied to the links the maps describe: each must be, byte for byte, its member
+of the archive the maps name, and that archive must not be newer than an ELF linked from it;
+otherwise the bench refuses before it measures anything (exit status 4).
+
+**The one QEMU figure.** The test payload `loop` runs 20,000,000 iterations of `subs; bne`
+(40,000,000 instructions, written in assembly so that the compiler cannot change them) against
+timer 0, five times per run, and logs the counts; instructions per microsecond of timer 0
+follow. It is stored under `qemu` with its note, and in the summary under `qemu` alone: it is
+how fast QEMU ran guest code on this host, and it is the measured reason why no time of the node
+on QEMU is a figure (a 25 MHz Cortex-M3 retires at most 25 instructions a microsecond). It is
+never a figure of the node.
+
+**Provenance.** The binaries are the bootloader ELF, both node ELFs, the ELFs of the two test
+payloads the bench starts (the loop, and the payload that faults in W3) and fcn_flash. An Arm
+ELF cannot be run with `--version`, so `results.binary_build_id()` reads its build id from the
+bytes of its `fcn_build_id` symbol; the bench refuses (exit status 4) before it starts QEMU if
+one of them, or the bench script, is not the tree's, or if a raw payload it packs is not the
+loaded bytes of the ELF it checked. The reported build ids are every `build <id>` line the
+consoles printed (the bootloader at every start, the node, and every start of a test payload,
+which logs "payload <kind>: build <id>"): W3's boot records and its trial peaks of the
+bootloader come from consoles tied to the tree as the node's are. The config records QEMU's and the toolchain's versions, the preset's flags,
+newlib-nano and "icount off". Unless `--no-build`, the bench first runs
+`scripts/build.sh cm3 release` (the cm3 programs and fcn_flash).
+
+**The plot.** target.png has two charts in bytes and shares, none of them a time: per task, the
+configured stack, the maximum peak over all runs by each method, a dashed line 64 B below the
+configured top (the margin is the gap from the higher peak up to it, and is written above each
+bar); and each region's use as a share of its budget, with the bytes beside each bar.
+
+**Not measured.**
+
+- Any time. QEMU runs without -icount, as fast as the host lets it: no CPU load (TaskCpuShare is
+  a QEMU artefact and is left out), no WCET, latency, boot or flash duration; the console's time
+  stamps are dropped from every line the result keeps. Durations only pace a run (the guest
+  seconds of W1, the waits for a console line).
+- Bus timing: the CAN stand-in has no bus.
+- A worst-case stack bound. A high-water mark is the deepest point these runs reached; the deep
+  paths that need a bus (reception, ISO-TP and UDS, diagnostics, a download over UDS and the
+  flash task's slot writer) do not run, because the stand-in makes the confirm's CAN conditions
+  true by construction and receives nothing. The result says so itself (`not_exercised`, and
+  the mark on can_rx, diag and flash in `stacks`), and target.png writes "(no bus)" under them.
+- The fault handler's own stack, and power cuts on the target.
+- Anything about silicon: priority bits, VTOR enforcement, XIP while programming, UART baud.
+
+What a run of fixed guest time holds (frames, log lines) depends on the host, as on the host
+build. A start after a WATCHDOG reset that no workload causes is taken for the host's load (a
+stall of about 0.4 s lets the node's 500 ms watchdog expire, as the target tests describe): that
+run is repeated once and recorded (`repeated`); a second one writes no result.
+
+**Command.** `python bench/target.py` (5 runs of W1 with 60 s of guest time, W2 and W3, and the
+loop; `--runs`, `--seconds`).
 
 ## What the figures do not say
 
