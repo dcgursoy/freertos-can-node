@@ -1,5 +1,5 @@
-"""The boot scenarios of the Cortex-M3 build (design section 9), with the test payloads of
-tests/cm3/payload in the slots of QEMU's mps2-an385.
+"""The boot scenarios of the Cortex-M3 build (docs/target.md, How the target tests run), with the
+test payloads of tests/cm3/payload in the slots of QEMU's mps2-an385.
 
 Each test is one board (conftest.TargetBoard): a flash file made with the flash tool (factory and
 stage with --target mps2-an385, which runs the vector-table check itself) or written raw for the
@@ -8,8 +8,8 @@ asserts what the console and the flash file show afterwards, never how long anyt
 every scenario fcn_tools.flash.describe() and `fcn_flash info` must read the flash file alike.
 
 The last part runs the fault-injection bootloaders (tests/cm3/CMakeLists.txt) instead, to reach
-the bootloader's answer to a failed check before the jump (design section 7, step 7), which the
-real one never meets.
+the bootloader's answer to a failed check before the jump (step 7 of docs/target.md's Boot and
+jump), which the real one never meets.
 """
 from __future__ import annotations
 

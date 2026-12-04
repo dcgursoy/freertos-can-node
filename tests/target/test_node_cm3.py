@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""The node scenarios of the Cortex-M3 build (design section 9): the node itself
-(platform/cm3/node_main_cm3.c, linked for slot A and for slot B) started by the bootloader on
-QEMU's mps2-an385.
+"""The node scenarios of the Cortex-M3 build (docs/target.md, How the target tests run): the node
+itself (platform/cm3/node_main_cm3.c, linked for slot A and for slot B) started by the bootloader
+on QEMU's mps2-an385.
 
 The node has no CAN bus on the AN385: its frames go to the stand-in (platform/cm3/cm3_can.c),
 which mirrors every frame it completed to UART1, and the harness puts UART1 into run<N>/
@@ -77,7 +77,7 @@ ALIVE = r"I app: alive: {} s, "
 TASK_STACKS = cm3node.TASK_STACKS
 #: Methods A and B may differ by this much (B >= A, see STACKS): what the task can push after
 #: A's last frame without reaching deeper code than before, an exception frame and the context
-#: the port saves (design section 8 allows the same 64 B in the margin). Measured: 0.
+#: the port saves (bench/target.py keeps the same 64 B out of its margin). Measured: 0.
 STACK_TOLERANCE = cm3node.STACK_TOLERANCE
 #: The cyclic slots of the transmit queue whose counters are read (app.c: SLOT_HEARTBEAT and the
 #: others), by message: the heartbeat and every message protected with E2E.

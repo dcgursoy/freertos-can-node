@@ -28,8 +28,8 @@ int main(void);
 void cm3_exception_entry(void);
 
 /* The handlers a program may define; without a definition, the entry of an unexpected exception
- * (cm3_reset.h). The FreeRTOS port's three (M5) are mapped onto the first three names by
- * config/cm3/FreeRTOSConfig.h. */
+ * (cm3_reset.h). The FreeRTOS port's three, in programs that run the kernel, are mapped onto
+ * the SVC, PendSV and SysTick names by config/cm3/FreeRTOSConfig.h. */
 void NMI_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void SVC_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void PendSV_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
@@ -95,7 +95,7 @@ __attribute__((section(".vectors"), used)) static const uintptr_t s_vectors[48] 
     EXCEPTION,               /* 44: IRQ 28 */
     EXCEPTION,               /* 45: IRQ 29 */
     EXCEPTION,               /* 46: IRQ 30 */
-    ENTRY(IRQ31_Handler),    /* 47: IRQ 31, software-pended (M5) */
+    ENTRY(IRQ31_Handler),    /* 47: IRQ 31, software-pended: cm3_can.c, the RTOS self-test */
 };
 
 /* ----------------------------------------------------------------------------- exceptions */

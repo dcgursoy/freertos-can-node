@@ -688,8 +688,8 @@ the cell is the only source of the reset cause:
   first keeps that window as short as it can be. It is tested with a test payload whose own NMI
   handler hangs at once: its trial is rolled back with every start reading POWER_ON
   ([tests/target/test_boot_cm3.py](../tests/target/test_boot_cm3.py):153).
-- The fault and NMI paths flush the log but print no stack report, a deviation from the design:
-  walking the kernel's task list after a fault could fault again inside the handler
+- The fault and NMI paths flush the log but print no stack report, a deviation from the phase 7
+  plan: walking the kernel's task list after a fault could fault again inside the handler
   (cm3_reset.h).
 
 ## Measured on the development laptop

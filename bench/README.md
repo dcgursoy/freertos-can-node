@@ -214,20 +214,22 @@ P2client, 1 s, and the next came 0.2 s later); the flasher's poll since commit 5
 figures for an update and for a download trial are the rehearsal's and include that 1.20 s (a
 download of 256 KiB has no reset and no wait).
 
-The final runs: `python bench/run_all.py` with `--only` or `--from` on commit 529f1de (a clean
-tree) on 2026-11-28 EST, on AC power the whole time, in three parts: node_timing and bus_load
-from 05:54:20 to 06:11:14, bus_off from 07:12:17 to 08:06:46, and isotp_throughput, updates,
-power_loss and platform_timing from 08:09:00 to 09:06:06. They took node_timing 12.8 minutes,
+The final runs of phase 6's seven benches: `python bench/run_all.py` with `--only` or `--from`
+on commit 529f1de (a clean tree) on 2026-11-28 EST, before target existed, on AC power the whole
+time, in three parts: node_timing and bus_load from 05:54:20 to 06:11:14, bus_off from 07:12:17
+to 08:06:46, and isotp_throughput, updates, power_loss and platform_timing from 08:09:00 to
+09:06:06. They took node_timing 12.8 minutes,
 bus_load 3.1, bus_off 54.3, isotp_throughput 1.1, updates 28.1, power_loss 25.6 and
 platform_timing 1.1, each with exit status 0; before platform_timing the run waited 60 s for the
 load average to fall below 1.0 after power_loss. A first bus_off run that morning (06:11:14 to
 07:05:43, exit status 0) overlapped a Modern Standby of about one second (06:32:56 to 06:32:57,
 Windows' Kernel-Power events 506 and 507, reason Lid) and was not used, as no result may come
 from a window that overlaps a standby; bus_off was run again after a restart of WSL and a clock
-check. Windows logged no standby inside the windows used. Every result's provenance names
-529f1de with no modified files, and every binary, platform_timing's self-test too, carries it as
-its build id. The results are committed as 8daa82c; results/power_loss.json holds no failure
-(`failures` is empty, 1062 trials).
+check. Windows logged no standby inside the windows used. Each of these seven results'
+provenance names 529f1de with no modified files, and every binary, platform_timing's self-test
+too, carries it as its build id. The results are committed as 8daa82c; results/power_loss.json
+holds no failure (`failures` is empty, 1062 trials). target's result, from phase 7, is from the
+committed tree 10be65f ([docs/measurements.md](../docs/measurements.md)).
 
 Two earlier runs are kept in git as records only. The first final run, on commit 28d8f7a from
 18:36:09 to 20:51:33 EST on 2026-11-23 (results 2d93e3e), is superseded: the review of phase 6

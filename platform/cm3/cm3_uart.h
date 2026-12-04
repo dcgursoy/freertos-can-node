@@ -2,8 +2,8 @@
 /**
  * @file
  * The CMSDK UARTs of the AN385, transmit only and polled: UART0 is the console (the log), UART1
- * the node's CAN mirror (M5). QEMU's model sends a byte as soon as DATA is written and has no
- * baud timing; on the harness's side each UART is a file (-serial file:...).
+ * the node's CAN mirror (cm3_can.h). QEMU's model sends a byte as soon as DATA is written and has
+ * no baud timing; on the harness's side each UART is a file (-serial file:...).
  *
  * Polled output works in any context and before .data and .bss are set up: the functions keep no
  * state, so the fault and NMI handlers use them too. One context at a time per UART: two writers

@@ -526,10 +526,10 @@ timer 1's interrupt and gives the same hint when a loaded host holds it off to i
 does the same with a start after a WATCHDOG reset no workload causes: the run is repeated once and
 recorded (`repeated`), and a second one writes no result.
 
-## Deviations from the design
+## Deviations from the phase 7 plan
 
-- **The fault and NMI paths print no stack report.** The design (decision 15) has the platform
-  print the stack report before every reset. plat_reset() does; the exception paths flush the
+- **The fault and NMI paths print no stack report.** The plan had the platform print the stack
+  report before every reset. plat_reset() does; the exception paths flush the
   log ring and print their FATAL line, but no stack report, because it walks the kernel's task
   list, which the fault may have broken, and a fault inside the handler would lock the CPU up
   with no reset ([cm3_reset.h](../platform/cm3/cm3_reset.h):23-27).
@@ -541,7 +541,7 @@ recorded (`repeated`), and a second one writes no result.
   in W2, where it confirms the trial, and 1,020 B in W1 and W3
   (`stacks.flash.peak_a_bytes.by_workload`). The path of its slot writer, which a download over
   the bus would drive, did not run, so this is not the flash task's need.
-- **No heap figure.** The design lists heap_4's minimum ever free among the measurements; heap_4
+- **No heap figure.** The plan listed heap_4's minimum ever free among the measurements; heap_4
   never set its heap up in any run (`counters.heap.set_up_in_runs` 0), so there is no minimum
   to report, and the result gives none.
 - **The bootloader's peak is given in four cases**, not three: rollback, which W3 reaches, besides

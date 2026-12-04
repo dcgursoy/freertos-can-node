@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * An image that runs in place from a slot of the flash: the node (M5) and the test payloads
+ * An image that runs in place from a slot of the flash: the node and the test payloads
  * (tests/cm3/payload). Not used on its own: image_a.ld and image_b.ld define the region SLOT,
  * the slot's payload (its start + 256, after lib/image's header), and INCLUDE this file. One set
  * of objects is linked twice, once per slot: the code is not position-independent.

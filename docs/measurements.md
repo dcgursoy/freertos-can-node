@@ -1404,8 +1404,8 @@ At the end of each node run the bench stops the CPU over QMP and copies guest me
   over all runs, per workload the maximum and the spread (max - min over that workload's runs,
   the repeatability: the workloads run different paths, so no spread is taken across two), and
   the margin: configured - maximum peak - 64 B. The 64 B are an exception frame and the port's
-  context save, which may not have landed at the deepest point (design section 8). A margin
-  below 0 is a finding, which the bench reports and does not hide: the result is written with it
+  context save, which may not have landed at the deepest point. A margin below 0 is a finding,
+  which the bench reports and does not hide: the result is written with it
   (`margins_below_zero`, which also takes the main stack's and the bootloader's) and the exit
   status is 5, as updates' and power_loss's are for theirs, so that run_all.py stops there. can_rx, diag and flash are
   marked "deep paths not exercised: no bus" in the result (see Not measured), and its
@@ -1432,8 +1432,9 @@ image logged it (slot, mode, attempt, image, event) and its VTOR at entry, with 
 and BMS_NodeInfo of each node run. These are functional facts. From the build, before the first
 run: `size -A` of the bootloader and both node ELFs; per library, the bytes its .text, .rodata,
 .data and .bss input sections occupy in the link, from the link map (the preset's flags); the
-largest .bss symbols; and each region's use against design section 4's budgets: BOOT 64 KiB (the bootloader's loaded bytes),
-RAM 127.75 KiB (.data, .bss and the main stack of each program), and a slot's payload,
+largest .bss symbols; and each region's use against its size in
+[the memory map](target.md#the-memory-map), its budget: BOOT 64 KiB (the bootloader's loaded
+bytes), RAM 127.75 KiB (.data, .bss and the main stack of each program), and a slot's payload,
 1 MiB - 256 (each node's raw payload). The string literals are not in any library's rodata: with
 -fdata-sections they sit in mergeable sections (.rodata.<function>.str1.1), which ld merges
 across the whole program, and its map lists each at its size before merging, all but one at the
@@ -1594,17 +1595,22 @@ provenance names a commit and no other work shares the host:
    in this order, each once the load average is at or below 1.0 again (at most 15 minutes of
    waiting), stopping at the first bench that fails or reports a finding (`--from NAME` resumes
    there, `--only NAME` runs one bench): node_timing, bus_load, bus_off, isotp_throughput,
-   updates, power_loss, platform_timing. The benches whose figures are host timing run first; the
-   power-loss campaign, which runs parallel workers and whose checks read no clock of the host's
-   (a host stall can still fail a trial), comes last before platform_timing, which closes the run.
+   updates, power_loss, target, platform_timing (run_all.py's `PLAN`). The benches whose figures
+   are host timing run first; then the power-loss campaign, which runs parallel workers and whose
+   checks read no clock of the host's (a host stall can still fail a trial); then target, whose
+   figures are bytes and counts of the Cortex-M3 build on QEMU, not times, but whose runs a host
+   stall can still reset through the node's watchdog (it repeats such a run once); and
+   platform_timing, the measurement of the host mechanisms the others rest on, closes the run.
 3. Commit results/ with a message naming the commit the results were measured on.
 
 [bench/README.md](../bench/README.md) gives each bench's expected duration, measured in the
 verification's rehearsal and extrapolated to the default.
 
-The final runs followed this procedure on commit 529f1de with a clean tree, on 2026-11-28 EST,
-with the laptop on AC power the whole time (Windows' PowerLineStatus Online, logged every
-minute), each bench started by bench/run_all.py with `--only` or `--from` in the order above;
+The final runs of phase 6's seven benches followed this procedure on commit 529f1de with a clean
+tree, on 2026-11-28 EST, before target existed (its result is from the committed tree 10be65f, as
+[target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) says), with the laptop on AC
+power the whole time (Windows' PowerLineStatus Online, logged every minute), each bench started
+by bench/run_all.py with `--only` or `--from` in the order above, target left out;
 results/ was committed as 8daa82c, whose message names 529f1de. run_all's own summary, each
 duration with the bench's build and setup: node_timing 12.8 min (05:54:20 to 06:07:53) and
 bus_load 3.1 min (to 06:11:14); bus_off 54.3 min (07:12:17 to 08:06:46); then isotp_throughput

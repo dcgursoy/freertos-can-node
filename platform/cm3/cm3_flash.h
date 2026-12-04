@@ -10,7 +10,7 @@
  *
  * THE MODELLED TIMES (a program 0.4 ms, a sector erase 45 ms, as on the host) are waited after
  * each operation by the wait function the program gives: the bootloader's is a busy wait on timer
- * 0 (cm3_time_wait_ns()), the node's (M5) a task delay. Reads do not wait.
+ * 0 (cm3_time_wait_ns()), the node's a task delay (node_main_cm3.c). Reads do not wait.
  *
  * THE WRITE GUARD (cm3_flash_guard_t) is a device in front of another that passes reads and
  * passes programs and erases only inside one area: the bootloader's guard allows the metadata

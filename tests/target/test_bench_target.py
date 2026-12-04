@@ -123,7 +123,7 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
     assert time_units_outside_qemu(result) == []
 
     # What the stand-in did not exercise is marked in the result itself, for the tasks it
-    # concerns (design sections 11 and 13).
+    # concerns (docs/target.md, The CAN stand-in and its UART1 mirror).
     assert "true by construction" in result["not_exercised"]
     assert "no bus" in result["host_timing_note"]
     assert {task for task, entry in result["stacks"].items() if "not_exercised" in entry} == \
@@ -133,7 +133,7 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
     assert "NOT of the node" in result["qemu"]["note"]
     assert result["qemu"]["instructions_per_virtual_us"]["n"] == len(result["qemu"]["loops"]) > 0
 
-    # Stacks: every task, both methods, the margin as the design defines it.
+    # Stacks: every task, both methods, the margin as bench/target.py defines it.
     stacks = result["stacks"]
     assert list(stacks) == list(cm3node.TASK_STACKS)
     for task, entry in stacks.items():
@@ -178,7 +178,7 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
         ("W3", "IMAGE_FAULT", "trial", "B", "trial", 3, "none", "0x21102100"),
         ("W3", "IMAGE_FAULT", "rollback", "A", "confirmed", 0, "rollback", "0x21002100")]
 
-    # Sizes: the regions against the design's budgets.
+    # Sizes: the regions against their sizes in the memory map (docs/target.md).
     regions = result["regions"]
     assert regions["boot"]["budget_bytes"] == 64 * 1024
     assert 0 < regions["boot"]["used_bytes"] < regions["boot"]["budget_bytes"]

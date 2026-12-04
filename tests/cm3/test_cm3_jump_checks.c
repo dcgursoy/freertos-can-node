@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The bootloader's checks before the jump (design section 7, step 7 a to e) in QEMU, on the path
- * boot_main_cm3.c takes: the NOR model over the AN385's PSRAM (cm3_flash_open()), the write guard
- * over the metadata, lib/boot's select with cm3_validator behind it, then
- * cm3_validator_check_jump(), the function the bootloader calls. Each test changes the slot (or
- * writes through the guard) AFTER select validated it, the way only a stray store or a write
- * could, and expects the check that catches that change; each change passes every check before
- * the one it targets, so a test fails if its check is removed:
+ * The bootloader's checks before the jump (a to e of bootimg_entry.h, step 7 of docs/target.md's
+ * Boot and jump) in QEMU, on the path boot_main_cm3.c takes: the NOR model over the AN385's PSRAM
+ * (cm3_flash_open()), the write guard over the metadata, lib/boot's select with cm3_validator
+ * behind it, then cm3_validator_check_jump(), the function the bootloader calls. Each test
+ * changes the slot (or writes through the guard) AFTER select validated it, the way only a stray
+ * store or a write could, and expects the check that catches that change; each change passes
+ * every check before the one it targets, so a test fails if its check is removed:
  *
  *   a  the header no longer decodes                                       BOOTIMG_ENTRY_E_HEADER
  *   b  a header with a valid CRC for another target, of another version, or with a payload

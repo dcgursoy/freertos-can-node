@@ -358,10 +358,12 @@ of which writes `results/<name>.json` (the data, with the command, the commit, t
 average and the build id of every binary it ran) and `results/<name>.png`.
 [docs/measurements.md](docs/measurements.md) says for each one what it measures, exactly how,
 under which conditions, why its trial counts are enough, and what its figures do and do not say
-about a microcontroller. The final runs were made on commit 529f1de, a clean tree, one bench
-after the other with `python bench/run_all.py` (its `--only` and `--from` options) on
-2026-11-28, on AC power ([docs/measurements.md](docs/measurements.md#the-final-runs) has the
-record); the table at the end of this section quotes their headline figures. Every result says
+about a microcontroller. The final runs of phase 6's seven benches were made on commit 529f1de,
+a clean tree, one bench after the other with `python bench/run_all.py` (its `--only` and
+`--from` options) on 2026-11-28, on AC power
+([docs/measurements.md](docs/measurements.md#the-final-runs) has the record); target's, from
+phase 7, on the committed tree 10be65f. The table at the end of this section quotes their
+headline figures. Every result says
 which of its figures are host timing of the FreeRTOS POSIX port and which do not depend on the
 host.
 
@@ -593,8 +595,8 @@ its CPU thread is held up, so a stall of the host can expire a watchdog with not
 guest: node A's 40 s run in the tests is repeated once, with a warning, when that is its only
 fault, and the bench repeats such a run once and records it; the final runs needed no
 repetition (`repeated` is empty). The fault and NMI paths flush the log but print no
-stack report, a deviation from the design recorded in
-[docs/target.md](docs/target.md#deviations-from-the-design), which lists the others.
+stack report, a deviation from the phase 7 plan recorded in
+[docs/target.md](docs/target.md#deviations-from-the-phase-7-plan), which lists the others.
 
 ## Build and test
 

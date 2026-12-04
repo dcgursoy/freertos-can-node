@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The sensor model (platform/common/sensor_model.h) against readings of the host's model taken
- * before it moved out of platform/posix/posix_sensor.c (Phase 7, M3): the same seed and the same
+ * before it moved out of platform/posix/posix_sensor.c (in phase 7): the same seed and the same
  * sequence of reads must give the same values, on the host and on the Cortex-M3 in QEMU, whose
  * 64-bit arithmetic is the C library's (__aeabi_uldivmod and the like).
  *

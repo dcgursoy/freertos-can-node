@@ -3,7 +3,7 @@
 lie in its ELF, what a copy of them out of the stopped guest says, and what its CAN mirror says.
 Shared by the node scenarios (tests/target/test_node_cm3.py) and bench/target.py.
 
-TWO METHODS for a task's stack peak (design section 8):
+TWO METHODS for a task's stack peak (docs/target.md, The measured figures):
   A  the node's own: plat_stack_report() (platform/cm3/cm3_stack.c), the kernel's high-water mark
      of each task, which app.c sends in BMS_TaskStats over the CAN stand-in, so in the UART1
      mirror (task_stats_peaks()), and which plat_reset()'s report prints before a reset;
@@ -57,7 +57,7 @@ TASK_STACKS = {
 STACK_FILL = 0xA5
 #: Methods A and B may differ by this much (B >= A): what a task can push after A's last frame
 #: without reaching deeper code than before, an exception frame and the context the port saves.
-#: The design's margin keeps the same 64 B (design section 8).
+#: bench/target.py's margin (configured - peak - 64 B) keeps the same 64 B free for them.
 STACK_TOLERANCE = 64
 
 

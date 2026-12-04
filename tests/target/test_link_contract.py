@@ -14,7 +14,7 @@ from an ELF. So:
     each linked for slot A and for slot B;
   - in each raw payload (what is packed into a slot), word 0 lies in the RAM and words 1 to 47
     are 0 or odd inside the payload: the checks of lib/bootimg/bootimg_entry.h, written again
-    here from design section 7 as a second implementation.
+    here from docs/target.md's list of every check, as a second implementation.
 """
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ def test_each_payload_table_points_into_the_ram_and_its_own_code(target_build, k
 def test_the_node_keeps_its_ram_below_its_main_stack_and_the_cell(elves, slot):
     """The node's RAM (.data, .bss, the heap and the task stacks among them) ends below the main
     stack, which ends at the cell: what image.ld asserts at the link, read again from the ELF.
-    The RAM is 127.75 KiB below the cell (design section 4)."""
+    The RAM is 127.75 KiB below the cell (memory.ld; docs/target.md, The memory map)."""
     image = elves[_image_name("node", slot)]
     assert image.symbol("__stack_top").value == CELL
     ram = [section for section in image.sections

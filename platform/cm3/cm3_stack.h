@@ -2,7 +2,7 @@
 /**
  * @file
  * Stack measurement on the Cortex-M3 (plat_task_enter() and plat_stack_report() of platform.h,
- * cm3_stack.c), method A of the design: measured inside the node.
+ * cm3_stack.c), method A of docs/target.md's The measured figures: measured inside the node.
  *
  * TASKS. A task runs on the stack it was created with, which the kernel fills with 0xA5 when it
  * creates the task (tskSTACK_FILL_BYTE). plat_task_enter() registers the calling task's handle;

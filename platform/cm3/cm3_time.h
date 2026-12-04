@@ -9,8 +9,8 @@
  *
  * Two ways to count the wraps. POLLED (the bootloader, which runs with no interrupt enabled):
  * each read counts a wrap that is pending, so a read at least every 171 s keeps the count; the
- * bootloader reads it for every log line and every modelled flash wait. INTERRUPT (the node,
- * M5): timer 0's interrupt (IRQ 8) at a priority above configMAX_SYSCALL_INTERRUPT_PRIORITY
+ * bootloader reads it for every log line and every modelled flash wait. INTERRUPT (the node):
+ * timer 0's interrupt (IRQ 8) at a priority above configMAX_SYSCALL_INTERRUPT_PRIORITY
  * counts them in cm3_time_wrap_handler(), and reads only count.
  *
  * QEMU's timer follows the host's clock: no time read here is a figure of the target.

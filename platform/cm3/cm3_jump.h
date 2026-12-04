@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /**
  * @file
- * The bootloader's switch to an image (the design's boot sequence, step 10): the machine as a
+ * The bootloader's switch to an image (docs/target.md, Boot and jump, step 10): the machine as a
  * reset leaves it, but VTOR, the main stack pointer and an armed watchdog. In this order:
  *
  *   1. cpsid i: nothing interrupts the switch;

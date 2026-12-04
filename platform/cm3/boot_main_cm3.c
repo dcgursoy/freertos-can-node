@@ -5,7 +5,7 @@
  * restores it at every reset, so it cannot be changed: it stands for a write-protected boot
  * sector. It runs at every start, with no interrupt enabled, and logs to UART0 (polled).
  *
- * WHAT IT DOES, in the order of the design's boot sequence (the host's fcn_boot,
+ * WHAT IT DOES, in the order of docs/target.md's Boot and jump (the host's fcn_boot,
  * platform/posix/boot_main.c, does steps 2 to 8 the same way and with the same log lines):
  *   1. The reset handler (cm3_startup.c): VTOR 0x0, .data, .bss, the 8 KiB stack painted.
  *   2. The retained cell (cm3_retained.h), opened keeping the reset reason for the image: a cell

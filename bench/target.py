@@ -40,11 +40,11 @@ guest (QMP memsave), as fcn_tools.cm3node reads them:
 For every task: the configured bytes, the peak by A and by B in each run, the maximum over all
 runs, per workload the maximum and the spread (max - min over that workload's runs: the
 repeatability; the workloads differ in what they run, so no spread pools them), and the margin,
-configured - maximum peak - 64 B (design section 8: the 64 B are an exception frame and the
-port's context save, which may not have landed at the deepest point). A margin below 0, of a
-task, the main stack or the bootloader in any case, is a finding: the result is written with it
-(margins_below_zero) and the exit status is 5 (EXIT_FINDINGS), as updates.py and power_loss.py
-do, so that run_all.py stops there; it is never hidden. The two methods must agree in every
+configured - maximum peak - 64 B (the 64 B are an exception frame and the port's context save,
+which may not have landed at the deepest point). A margin below 0, of a task, the main stack or
+the bootloader in any case, is a finding: the result is written with it (margins_below_zero)
+and the exit status is 5 (EXIT_FINDINGS), as updates.py and power_loss.py do, so that
+run_all.py stops there; it is never hidden. The two methods must agree in every
 run, A <= B <= A + 64 (B is read after A's last frame; after it a task can push an exception
 frame and the context the port saves without reaching deeper code, cm3node.STACK_TOLERANCE), as
 tests/target/test_node_cm3.py asserts: a run in which they do not means one method read the
@@ -127,10 +127,12 @@ W3_ALIVE = 4
 #: far above what it needs. Never a figure.
 SLACK_S = 120.0
 
-#: The margin keeps this much for an exception frame and the port's context save (design 8).
+#: The margin keeps this much for an exception frame and the port's context save, which may not
+#: have landed at the deepest point when the peak was read.
 MARGIN_RESERVE = cm3node.STACK_TOLERANCE
 
-#: The budgets of design section 4, in bytes.
+#: The budgets, in bytes: the sizes of BOOT, RAM and a slot's payload in the memory map
+#: (docs/target.md, The memory map).
 BOOT_BUDGET = 64 * 1024
 RAM_BUDGET = 128 * 1024 - 256
 SLOT_PAYLOAD_BUDGET = 1024 * 1024 - 256
@@ -951,9 +953,10 @@ def node_runs(workloads: dict) -> list[tuple[str, str, dict]]:
             for run in workload["runs"] if run.get("node")]
 
 
-#: The tasks whose deep paths need a bus (design sections 11 and 13): the CAN stand-in receives
-#: nothing and makes the confirm's CAN conditions true by construction, so their peaks are those
-#: of the paths that ran, not of reception, the diagnostics or a download over UDS.
+#: The tasks whose deep paths need a bus (docs/target.md, The CAN stand-in and its UART1
+#: mirror): the stand-in receives nothing and makes the confirm's CAN conditions true by
+#: construction, so their peaks are those of the paths that ran, not of reception, the
+#: diagnostics or a download over UDS.
 NO_BUS = "deep paths not exercised: no bus"
 NOT_EXERCISED = {
     "can_rx": f"{NO_BUS} (no frame was received: the CAN stand-in has no bus)",
@@ -962,11 +965,12 @@ NOT_EXERCISED = {
              "its CAN conditions by construction)",
 }
 NOT_EXERCISED_NOTE = (
-    "The CAN stand-in has no bus (design sections 11 and 13): it receives nothing and makes the "
-    "trial's CAN conditions of the confirm true by construction, so W2's confirm proves the "
-    "supervision part only. Reception, ISO-TP and UDS, the diagnostics, a download over UDS and "
-    "the flash task's slot writer did not run: the peaks of can_rx, diag and flash are those of "
-    "the paths that ran, not those tasks' needs (each is marked in stacks).")
+    "The CAN stand-in has no bus (docs/target.md, The CAN stand-in and its UART1 mirror): it "
+    "receives nothing and makes the trial's CAN conditions of the confirm true by construction, "
+    "so W2's confirm proves the supervision part only. Reception, ISO-TP and UDS, the "
+    "diagnostics, a download over UDS and the flash task's slot writer did not run: the peaks of "
+    "can_rx, diag and flash are those of the paths that ran, not those tasks' needs (each is "
+    "marked in stacks).")
 
 
 def stacks_of(workloads: dict) -> dict:
@@ -1091,8 +1095,8 @@ def bootloader_of(workloads: dict) -> dict:
 
 def margins_below_zero(data: dict) -> list[dict]:
     """Every margin below 0 in `data`: a task's, the main stack's and the bootloader's in each
-    case. Each is a finding (design section 13, 'Stack too small'), kept in the result and given
-    as the exit status."""
+    case. Each is a finding: a stack too small for what the runs reached, kept in the result and
+    given as the exit status."""
     found = [{"stack": f"task {task}", "margin_bytes": entry["margin_bytes"]}
              for task, entry in data["stacks"].items() if entry["margin_bytes"] < 0]
     if data["msp"]["margin_bytes"] < 0:

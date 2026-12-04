@@ -3,7 +3,7 @@
  * @file
  * The registers of the Cortex-M3 of QEMU 8.2.2's mps2-an385 that platform/cm3 uses: the
  * system control block, the NVIC, SysTick and the MPU (ARMv7-M), and the CMSDK peripherals of
- * the AN385 at the addresses QEMU's `info mtree` gives (the design's maps, measured): timer 0,
+ * the AN385 at the addresses QEMU's `info mtree` gives (measured): timer 0,
  * UART0 and UART1, the watchdog. Only platform/cm3 includes this file: a register is at a
  * fixed address, which only a conversion of that integer to a pointer can reach (MISRA rules
  * 11.4 and 11.6, deviated for platform/cm3 in docs/misra-deviations.md).
