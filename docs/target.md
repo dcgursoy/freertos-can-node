@@ -333,10 +333,15 @@ encoded with COBS and ended by a zero byte, 20 bytes on the wire: the FRAME_OUT 
 [cm3_link.h](../platform/cm3/cm3_link.h), the codec of the link's six packet types, whose
 vectors [tests/cm3/test_cm3_link.c](../tests/cm3/test_cm3_link.c) checks in QEMU. The bytes go
 through a 2 KiB ring drained by UART1's transmit interrupt; a packet that does not fit is
-dropped whole and counted. [tools/fcn_tools/canmirror.py](../tools/fcn_tools/canmirror.py) reads
-the file back into python-can messages, so the DBC decoder and its E2E check judge the node's telemetry offline, as
-the system tests judge it on the host; a packet cut short or damaged is counted as bad, never
-turned into a frame.
+dropped whole and counted. [tools/fcn_tools/canmirror.py](../tools/fcn_tools/canmirror.py)
+reads the file back into python-can messages, so the DBC decoder and its E2E check judge the
+node's telemetry offline, as the system tests judge it on the host; a packet cut short or
+damaged is counted as bad, never turned into a frame. It is the host's codec of all six types
+too, with a stream decoder for a live link, and
+[tests/python/test_canlink_vectors.py](../tests/python/test_canlink_vectors.py) holds it to the
+vectors that test_cm3_link.c holds the C codec to in QEMU: their bytes, and the value each one
+means. A change to one codec's bytes that is not made to the other fails, and so does a change
+to the fields the host reads out of a packet.
 
 What this tests on the Cortex-M3: can_tx, the transmit queue and the driver's ISR in a real NVIC
 interrupt; the event FIFO and the abort contract
