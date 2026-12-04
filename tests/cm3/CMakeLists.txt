@@ -32,6 +32,12 @@ fcn_add_unit_test(test_cm3_write_guard SOURCES test_cm3_write_guard.c LIBS fcn_c
 fcn_add_unit_test(test_cm3_jump_checks SOURCES test_cm3_jump_checks.c LIBS fcn_cm3_board)
 fcn_add_unit_test(test_cm3_wdg SOURCES test_cm3_wdg.c LIBS fcn_cm3_board)
 
+# The packets of UART1, the node's link to the host (platform/cm3/cm3_link.c): the encoder and the
+# decoder against the table of vectors in test_cm3_link.c, which
+# tests/python/test_canlink_vectors.py reads as well, the fixed lengths, the resynchronisation
+# after a cut packet and the epoch gate.
+fcn_add_unit_test(test_cm3_link SOURCES test_cm3_link.c LIBS fcn_cm3_link)
+
 # The fault-injection bootloaders of the target tests (tests/target/test_boot_cm3.py): fcn_boot_cm3
 # built with one fault each (boot_main_cm3.c, FAULT INJECTION), so that a test reaches the
 # bootloader's own response to a failed check before the jump (step 7 of docs/target.md's Boot

@@ -26,10 +26,11 @@
  *
  * THE MIRROR. Every frame completed with TX_DONE, the frames the bus "carried", is written to
  * UART1 as one packet, so that the node's telemetry can be decoded offline with dbc/fcn.dbc and
- * checked with the E2E decoders (tools/fcn_tools/canmirror.py). The packet before encoding is 18
- * bytes:
+ * checked with the E2E decoders (tools/fcn_tools/canmirror.py). The packet is cm3_link.h's
+ * FRAME_OUT, made by cm3_link_encode(); before encoding it is 18 bytes:
  *
- *     0       type     CM3_CAN_MIRROR_TX (0x01): a frame the node transmitted
+ *     0       type     CM3_CAN_MIRROR_TX (0x01, CM3_LINK_FRAME_OUT): a frame the node
+ *                      transmitted
  *     1..16   frame    the 16-byte layout of the UDP bus (platform/posix/can_backend.h):
  *                      can_id little-endian (bits 0..28 the identifier, bit 30 remote
  *                      request, bit 31 extended identifier), length 0..8, three zero bytes,
@@ -48,14 +49,15 @@
 
 #include <stdint.h>
 
+#include "cm3_link.h"
 #include "plat_can.h"
 
 /** The packet type of a transmitted frame (THE MIRROR, byte 0). */
-#define CM3_CAN_MIRROR_TX 0x01U
+#define CM3_CAN_MIRROR_TX CM3_LINK_FRAME_OUT
 
 /** Bytes of a packet before encoding, and on the wire with COBS's byte and the delimiter. */
-#define CM3_CAN_MIRROR_PACKET 18U
-#define CM3_CAN_MIRROR_WIRE   20U
+#define CM3_CAN_MIRROR_PACKET (CM3_LINK_LAYOUT_BYTES + 2U)
+#define CM3_CAN_MIRROR_WIRE   (CM3_LINK_LAYOUT_BYTES + CM3_LINK_OVERHEAD)
 
 /** Bytes the mirror's ring holds. */
 #define CM3_CAN_MIRROR_RING_BYTES 2048U

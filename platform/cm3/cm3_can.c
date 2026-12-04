@@ -23,9 +23,9 @@
 
 #include "can/can_frame.h"
 #include "cm3_cpu.h"
+#include "cm3_link.h"
 #include "cm3_regs.h"
 #include "cm3_uart.h"
-#include "crc/crc.h"
 #include "platform.h"
 #include "ring/spsc_ring.h"
 
@@ -35,13 +35,8 @@ _Static_assert((CM3_CAN_MIRROR_RING_BYTES & MIRROR_MASK) == 0U,
                "the mirror's ring size is a power of two");
 _Static_assert(PLAT_CAN_EVENT_FIFO_DEPTH >= PLAT_CAN_TX_MAILBOXES,
                "every outstanding frame's event fits into the FIFO");
-
-/* The 16-byte layout of can_backend.h. */
-#define LAYOUT_BYTES  16U
-#define LAYOUT_EXT    0x80000000U
-#define LAYOUT_RTR    0x40000000U
-#define LAYOUT_LENGTH 4U
-#define LAYOUT_DATA   8U
+_Static_assert((CM3_CAN_MIRROR_PACKET == 18U) && (CM3_CAN_MIRROR_WIRE == 20U),
+               "THE MIRROR's packet is 18 bytes, 20 on the wire, as cm3_can.h says");
 
 typedef struct {
     can_frame_t frame;
@@ -71,82 +66,16 @@ static cm3_can_stats_t s_stats;
 
 /* --------------------------------------------------------------------------------- the mirror */
 
-static void put_u32le(uint8_t *out, uint32_t value)
-{
-    out[0] = (uint8_t)(value & 0xFFU);
-    out[1] = (uint8_t)((value >> 8U) & 0xFFU);
-    out[2] = (uint8_t)((value >> 16U) & 0xFFU);
-    out[3] = (uint8_t)((value >> 24U) & 0xFFU);
-}
-
-/* The packet of cm3_can.h, THE MIRROR, before encoding. */
-static void make_packet(const can_frame_t *frame, uint8_t packet[CM3_CAN_MIRROR_PACKET])
-{
-    uint8_t *const layout = &packet[1];
-    uint32_t can_id = frame->id;
-
-    if ((frame->flags & CAN_FLAG_EXT) != 0U) {
-        can_id |= LAYOUT_EXT;
-    }
-    if ((frame->flags & CAN_FLAG_RTR) != 0U) {
-        can_id |= LAYOUT_RTR;
-    }
-
-    packet[0] = (uint8_t)CM3_CAN_MIRROR_TX;
-    for (uint32_t i = 0U; i < LAYOUT_BYTES; i++) {
-        layout[i] = 0U;
-    }
-    put_u32le(layout, can_id);
-    layout[LAYOUT_LENGTH] = frame->dlc;
-    if ((frame->flags & CAN_FLAG_RTR) == 0U) {
-        for (uint32_t i = 0U; i < (uint32_t)frame->dlc; i++) {
-            layout[LAYOUT_DATA + i] = frame->data[i];
-        }
-    }
-    packet[CM3_CAN_MIRROR_PACKET - 1U] =
-        (uint8_t)(crc8_j1850_update(CRC8_J1850_INIT, packet, CM3_CAN_MIRROR_PACKET - 1U) ^
-                  CRC8_J1850_XOROUT);
-}
-
-/* COBS: each run of non-zero bytes is preceded by its length plus one, and a zero byte ends the
- * packet. A packet of 18 bytes has no run of 254, so one code byte per zero byte of the packet
- * and one more: CM3_CAN_MIRROR_WIRE bytes with the delimiter. Returns the bytes written. */
-static uint32_t cobs_encode(const uint8_t packet[CM3_CAN_MIRROR_PACKET],
-                            uint8_t wire[CM3_CAN_MIRROR_WIRE])
-{
-    uint32_t code_at = 0U;
-    uint32_t out = 1U;
-    uint8_t code = 1U;
-
-    for (uint32_t i = 0U; i < CM3_CAN_MIRROR_PACKET; i++) {
-        if (packet[i] == 0U) {
-            wire[code_at] = code;
-            code_at = out;
-            out++;
-            code = 1U;
-        } else {
-            wire[out] = packet[i];
-            out++;
-            code++;
-        }
-    }
-    wire[code_at] = code;
-    wire[out] = 0U;
-    out++;
-
-    return out;
-}
-
 /* IRQ 31 only: one frame into the mirror's ring, whole or not at all. */
 static void mirror(const can_frame_t *frame)
 {
-    uint8_t packet[CM3_CAN_MIRROR_PACKET];
-    uint8_t wire[CM3_CAN_MIRROR_WIRE];
+    uint8_t layout[CM3_LINK_LAYOUT_BYTES];
+    uint8_t wire[CM3_LINK_WIRE_MAX];
     const uint32_t head = s_mirror_head;
     uint32_t length;
 
-    make_packet(frame, packet);
-    length = cobs_encode(packet, wire);
+    cm3_link_frame_to_layout(frame, layout);
+    length = cm3_link_encode(CM3_CAN_MIRROR_TX, layout, CM3_LINK_LAYOUT_BYTES, wire);
 
     if (length <= (CM3_CAN_MIRROR_RING_BYTES - (head - s_mirror_tail))) {
         for (uint32_t i = 0U; i < length; i++) {

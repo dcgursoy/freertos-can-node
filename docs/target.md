@@ -329,10 +329,12 @@ frame and carries nothing else, and keeps the contract of
 
 **The mirror.** Every frame completed with TX_DONE is written to UART1 as one packet: a type byte,
 the UDP bus's 16-byte frame layout (platform/posix/can_backend.h) and a CRC-8/SAE-J1850 of both,
-encoded with COBS and ended by a zero byte, 20 bytes on the wire. The bytes go through a 2 KiB
-ring drained by UART1's transmit interrupt; a packet that does not fit is dropped whole and
-counted. [tools/fcn_tools/canmirror.py](../tools/fcn_tools/canmirror.py) reads the file back into
-python-can messages, so the DBC decoder and its E2E check judge the node's telemetry offline, as
+encoded with COBS and ended by a zero byte, 20 bytes on the wire: the FRAME_OUT packet of
+[cm3_link.h](../platform/cm3/cm3_link.h), the codec of the link's six packet types, whose
+vectors [tests/cm3/test_cm3_link.c](../tests/cm3/test_cm3_link.c) checks in QEMU. The bytes go
+through a 2 KiB ring drained by UART1's transmit interrupt; a packet that does not fit is
+dropped whole and counted. [tools/fcn_tools/canmirror.py](../tools/fcn_tools/canmirror.py) reads
+the file back into python-can messages, so the DBC decoder and its E2E check judge the node's telemetry offline, as
 the system tests judge it on the host; a packet cut short or damaged is counted as bad, never
 turned into a frame.
 
@@ -482,9 +484,9 @@ and runs every test labelled for the target, in two parts:
    [tools/cm3_run.py](../tools/cm3_run.py): lib/'s unit tests (every program of
    [tests/unit](../tests/unit) but the two that start threads), the board layer's
    ([tests/cm3](../tests/cm3): the write guard, the checks before the jump, the watchdog's
-   start), and the planted defects of tests/cm3/planted.c (a division by zero, a bus fault, a
-   stack overflow, a hang), which pass only if the runner reports each with its function and
-   file:line.
+   start, the packets of UART1's link), and the planted defects of tests/cm3/planted.c (a
+   division by zero, a bus fault, a stack overflow, a hang), which pass only if the runner
+   reports each with its function and file:line.
 2. **Serially, through pytest** (marker `target`, [tests/target](../tests/target)): the link
    contract of every ELF and raw payload; the boot scenarios with the test payloads of
    [tests/cm3/payload](../tests/cm3/payload) and the fault-injection bootloaders; the FreeRTOS

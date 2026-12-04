@@ -8,6 +8,9 @@
 #   fcn_cm3_board    the board: time base, UARTs, the polled log sink, the retained cell, resets
 #                    and faults, watchdog, flash with its write guard, the bootloader's validator
 #                    and the switch to an image.
+#   fcn_cm3_link     the packets of UART1, the node's link to the host (cm3_link.c): no registers
+#                    and no kernel, so that its unit test (tests/cm3/test_cm3_link.c) links it
+#                    alone.
 #   fcn_boot_cm3     the bootloader (boot_main_cm3.c) at 0x0, linked with ld/boot.ld: the program
 #                    QEMU loads with -kernel. Its ELF is fcn_boot_cm3.elf.
 #
@@ -39,6 +42,11 @@ target_link_libraries(fcn_cm3_board PUBLIC fcn_platform_common fcn_bootimg fcn_b
                                            fcn_flash fcn_log fcn_crc fcn_sha256)
 fcn_target_defaults(fcn_cm3_board NO_COVERAGE)
 
+add_library(fcn_cm3_link STATIC cm3_link.c)
+target_include_directories(fcn_cm3_link PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fcn_cm3_link PUBLIC fcn_can fcn_crc)
+fcn_target_defaults(fcn_cm3_link NO_COVERAGE)
+
 # The bootloader.
 add_executable(fcn_boot_cm3 boot_main_cm3.c)
 set_target_properties(fcn_boot_cm3 PROPERTIES SUFFIX ".elf")
@@ -50,15 +58,16 @@ set_property(TARGET fcn_boot_cm3 APPEND PROPERTY LINK_DEPENDS "${FCN_CM3_LD_DIR}
 fcn_target_defaults(fcn_boot_cm3 NO_COVERAGE)
 
 # The node's part of the platform, which needs the kernel (the bootloader links none of it): the
-# log ring, the stack report, the kernel's hooks, the sensor front end and the CAN stand-in.
+# log ring, the stack report, the kernel's hooks, the sensor front end and the CAN stand-in, which
+# writes its mirror with fcn_cm3_link's packets.
 add_library(fcn_cm3_node STATIC
     cm3_can.c
     cm3_hooks.c
     cm3_log_ring.c
     cm3_sensor.c
     cm3_stack.c)
-target_link_libraries(fcn_cm3_node PUBLIC fcn_cm3_board freertos_kernel fcn_platform_common
-                                          fcn_can fcn_crc fcn_ring fcn_bms)
+target_link_libraries(fcn_cm3_node PUBLIC fcn_cm3_board fcn_cm3_link freertos_kernel
+                                          fcn_platform_common fcn_can fcn_crc fcn_ring fcn_bms)
 fcn_target_defaults(fcn_cm3_node NO_COVERAGE)
 
 # The node: one set of objects linked twice, for slot A (ld/image_a.ld) and for slot B
