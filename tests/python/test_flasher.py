@@ -9,16 +9,26 @@ closing the bus after the sequence, also with its report, and the exit statuses 
 line. And the wait for the trial with udsoncan's own client against a node that restarts, on a
 clock of the test's: the first request one poll interval after the reset, never a wait of
 P2client, and a late answer taken by the next request with the one still due taken before
-read_version. The node itself is the system tests' (tests/system/test_download.py)."""
+read_version. And --slow-link, each of its two waits with a case that fails without it: a
+TransferData request to a node behind a slow link (can-isotp's stack on a UDP bus, taking a frame
+every 9 ms) outlasts P2client unless P2client starts after the send, and a trial that answers
+each 22 FD 00 120 ms late fails read_version unless each answer is awaited 0.5 s; with it, a
+flow control that never comes fails the step as a send failure, and a send to a stack that an
+error of the bus ended fails it within the send's bound. The node itself is the system tests'
+(tests/system/test_download.py)."""
 from __future__ import annotations
 
 import contextlib
 import errno
 import json
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Iterator
 
 import can
+import isotp
 import pytest
 import udsoncan
 import udsoncan.client
@@ -26,8 +36,10 @@ import udsoncan.connections
 from udsoncan.exceptions import (InvalidResponseException, NegativeResponseException,
                                  TimeoutException, UnexpectedResponseException)
 
+from fcn_tools import bus as bus_module
 from fcn_tools import diag, flasher
 from fcn_tools import image as image_format
+from fcn_tools.ports import PortAllocator
 
 
 def boot_info_bytes(slot: int, mode: int, attempt: int, state: int, version: int,
@@ -80,6 +92,16 @@ def _negative(service, code: int) -> NegativeResponseException:
     return NegativeResponseException(udsoncan.Response(service=service, code=code))
 
 
+class FakeConnection:
+    """The client's connection, for what the flasher does to it: each send's data and timeout."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[bytes, float | None]] = []
+
+    def send(self, data, timeout=None):
+        self.sent.append((bytes(data), timeout))
+
+
 class FakeClient:
     """Answers the flasher's requests as the node does; `answers` changes what one request
     answers: name -> a callable (raising or returning)."""
@@ -94,6 +116,7 @@ class FakeClient:
         self.old_answers_after_reset = 0
         self.answers: dict = {}
         self.received = bytearray()
+        self.conn = FakeConnection()
 
     def set_config(self, key, value):
         self.config[key] = value
@@ -156,6 +179,7 @@ def fake(monkeypatch):
     @contextlib.contextmanager
     def connect(spec, **kwargs):
         client.spec = spec
+        client.connect_kwargs = kwargs
         yield client
 
     monkeypatch.setattr(diag, "connect", connect)
@@ -345,12 +369,13 @@ def clock(monkeypatch) -> Clock:
     return now
 
 
-def _wait_and_read_version(node: RestartingNode
+def _wait_and_read_version(node: RestartingNode,
+                           trial_poll_timeout_s: float = flasher.TRIAL_POLL_TIMEOUT_S
                            ) -> tuple[diag.BootInfo, float, list[float], str]:
     """wait_for_trial from the ECUReset's answer (time 0), as the flasher makes it; what it
     found, the time it took, its waits for an answer, and what read_version gets after it."""
     with udsoncan.client.Client(node, config=diag.client_config()) as client:
-        found = flasher._wait_for_trial(client, "B", flasher.TRIAL_WAIT_S)
+        found = flasher._wait_for_trial(client, "B", flasher.TRIAL_WAIT_S, trial_poll_timeout_s)
         took, waits = node.clock.now, list(node.waits)
         return found, took, waits, diag.read_version(client)
 
@@ -395,6 +420,252 @@ def test_a_late_answer_is_taken_by_the_next_request_and_the_one_still_due_before
     # nothing is left.
     assert elapsed == pytest.approx(0.184)
     assert version == "1.1.0" and node.due == []
+
+
+@pytest.mark.parametrize("answers_from", [0.0, 0.600], ids=["answers-120ms-late",
+                                                            "held-600ms-then-120ms-late"])
+def test_slow_link_waits_for_a_late_trial_answer_that_the_hosts_poll_misses(clock, answers_from):
+    # Each 22 FD 00 answered 120 ms after its request (the test's own figure: a multi-frame
+    # answer crosses a slow link twice, its flow control coming back from the tester). In the
+    # second case the trial's diagnostic task is held up until 600 ms, so that a request goes
+    # unanswered even with --slow-link and its answer is due after the one that finds the trial.
+    def run(trial_poll_timeout_s: float) -> tuple[RestartingNode, tuple]:
+        clock.now = 0.0
+        node = RestartingNode(clock, up_at=0.0, answers_from=answers_from, turnaround=0.120)
+        return node, _wait_and_read_version(node, trial_poll_timeout_s)
+
+    # The host's 50 ms: an answer comes after its request's wait and after the drain's, and
+    # read_version gets a 62 FD 00 for its 22 F1 89 (a failed update, never a wrong version).
+    with pytest.raises(UnexpectedResponseException):
+        run(flasher.TRIAL_POLL_TIMEOUT_S)
+    # --slow-link's wait takes each answer in time, the drained one included.
+    node, (found, _, waits, version) = run(flasher.SLOW_LINK_TRIAL_POLL_TIMEOUT_S)
+    assert (found.slot, found.mode) == ("B", "trial")
+    assert version == "1.1.0" and node.due == []
+    assert waits and all(wait == flasher.SLOW_LINK_TRIAL_POLL_TIMEOUT_S for wait in waits)
+    asked = [request for _, request in node.requests if request == bytes([0x22, 0xFD, 0x00])]
+    assert len(asked) == (1 if answers_from == 0.0 else 2)
+
+
+class SlowLinkNode:
+    """The node behind a slow link, on a UDP bus: can-isotp's stack with the node's flow control
+    (block size 16, STmin 0: app/diag.h) that takes each frame it receives `per_frame_s` after
+    the one before, as a link carrying one frame per `per_frame_s` hands them on. It answers
+    TransferData (36 <counter> ...) with 76 <counter> as soon as the request is complete."""
+
+    class _Stack(isotp.CanStack):
+        def __init__(self, bus: can.BusABC, per_frame_s: float, **kwargs) -> None:
+            self.per_frame_s = per_frame_s
+            self.last_taken: float | None = None
+            super().__init__(bus, **kwargs)
+
+        def _rx_canbus(self, timeout: float) -> isotp.CanMessage | None:
+            message = super()._rx_canbus(timeout)
+            if message is not None:
+                now = time.monotonic()
+                due = now if self.last_taken is None else max(now,
+                                                              self.last_taken + self.per_frame_s)
+                time.sleep(due - now)
+                self.last_taken = due
+            return message
+
+    def __init__(self, spec: str, per_frame_s: float) -> None:
+        self.bus = bus_module.open_bus(spec)
+        address = isotp.Address(isotp.AddressingMode.Normal_11bits, txid=diag.RESPONSE_ID,
+                                rxid=diag.REQUEST_ID)
+        self.stack = self._Stack(self.bus, per_frame_s, address=address,
+                                 params=dict(diag.ISOTP_PARAMS, blocksize=16, stmin=0))
+        self.requests: list[bytes] = []
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _serve(self) -> None:
+        while not self._stopping.is_set():
+            request = self.stack.recv(block=True, timeout=0.05)
+            if request is None:
+                continue
+            self.requests.append(bytes(request))
+            if request[0] == 0x36:
+                self.stack.send(bytes([0x76, request[1]]))
+
+    def __enter__(self) -> SlowLinkNode:
+        self.stack.start()
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_) -> None:
+        self._stopping.set()
+        self._thread.join()
+        self.stack.stop()
+        self.bus.shutdown()
+
+
+@pytest.fixture
+def udp_spec() -> Iterator[str]:
+    """A UDP bus that only this test uses."""
+    ports = PortAllocator().take()
+    try:
+        yield f"udp:{ports.bus}"
+    finally:
+        ports.release()
+
+
+def _connect(spec: str, slow_link: bool):
+    """The connection as flasher.flash() opens it, with or without --slow-link."""
+    return flasher.connect(spec, slow_link)
+
+
+@pytest.mark.parametrize("slow_link", [False, True], ids=["host-default", "slow-link"])
+def test_slow_link_starts_p2client_after_a_long_request_is_sent(udp_spec, slow_link):
+    # 147 frames (a FF and 146 CFs) taken 9 ms apart (the test's own figure) reach the node at
+    # least 1.31 s after the first: longer than P2client (1 s) if it starts when a non-blocking
+    # send returns, before the first frame is out. With the send blocking until the last frame
+    # is out, only the last block (2 CFs) and the node's answer are left for P2client.
+    data = bytes(range(256)) * 4
+    request = bytes([0x36, 0x01]) + data
+    with SlowLinkNode(udp_spec, per_frame_s=0.009) as node, \
+            _connect(udp_spec, slow_link) as client:
+        def transfer():
+            # As the flasher's transfer step makes each block.
+            return flasher._timed(client, diag.write_timeout_s(len(data)),
+                                  lambda: client.transfer_data(1, data))
+        if slow_link:
+            response = transfer()
+            assert response.service_data.sequence_number_echo == 1
+        else:
+            with pytest.raises(TimeoutException, match="P2 timeout"):
+                transfer()
+            # The request was whole and the node answered: only P2client was too short.
+            deadline = time.monotonic() + 5.0
+            while not node.requests and time.monotonic() < deadline:
+                time.sleep(0.01)
+        assert node.requests == [request]
+
+
+@pytest.mark.parametrize("slow_link", [False, True], ids=["host-default", "slow-link"])
+def test_a_flow_control_that_never_comes_fails_the_step_and_with_slow_link_as_a_send_failure(
+        udp_spec, slow_link):
+    # A participant that never answers: the FF's flow control does not come within N_Bs (1 s).
+    # With --slow-link can-isotp ends the blocking send with BlockingSendFailure; the step fails
+    # with its record and the error's type, as for any other error of the transport.
+    silent = bus_module.open_bus(udp_spec)
+    report = flasher.Report(can=udp_spec, image={})
+    try:
+        with _connect(udp_spec, slow_link) as client:
+            with pytest.raises(flasher.StepFailed) as failed:
+                flasher.run_step(report, "transfer", lambda: client.transfer_data(1, bytes(1024)))
+    finally:
+        silent.shutdown()
+    record = report.steps[-1]
+    assert (record["name"], record["ok"]) == ("transfer", False)
+    if slow_link:
+        assert isinstance(failed.value.__cause__, isotp.errors.BlockingSendFailure)
+        assert record["error"] == "BlockingSendFailure: Error while sending IsoTP frame"
+    else:
+        assert isinstance(failed.value.__cause__, TimeoutException)
+        assert record["error"].startswith("timeout: ") and "P2 timeout" in record["error"]
+
+
+def test_slow_link_is_given_to_the_connection_and_the_trial_poll_and_said_in_the_report(
+        fake, image_file, tmp_path, capsys):
+    path = tmp_path / "report.json"
+    assert flasher.main(["--can", "udp:1", "--report", str(path), "--slow-link",
+                         str(image_file)]) == 0
+    report = json.loads(path.read_text())
+    assert report["result"] == "confirmed"
+    assert fake.connect_kwargs == {"isotp_params": {"blocking_send": True}}
+    assert (report["slow_link"], report["trial_poll_timeout_s"]) == (True, 0.5)
+    # boot_info, the poll after the reset, boot_info_confirmed: only the poll waits 0.5 s.
+    assert [call[1] for call in fake.calls if call[0] == "did_FD00"] == [10.0, 0.5, 10.0]
+    # A send the client makes (with no timeout) is bounded; a timeout given is kept.
+    fake.conn.send(b"\x3e\x00")
+    fake.conn.send(b"\x3e\x00", timeout=2.0)
+    assert fake.conn.sent == [(b"\x3e\x00", flasher.SLOW_LINK_SEND_TIMEOUT_S),
+                              (b"\x3e\x00", 2.0)]
+
+    # Without it: the host's flasher, its connection and its report as before.
+    fake.calls.clear()
+    fake.reset_done = fake.confirmed = False
+    fake.conn = FakeConnection()
+    assert flasher.main(["--can", "udp:1", "--report", str(path), str(image_file)]) == 0
+    report = json.loads(path.read_text())
+    assert fake.connect_kwargs == {}
+    assert "slow_link" not in report and "trial_poll_timeout_s" not in report
+    assert [call[1] for call in fake.calls if call[0] == "did_FD00"] == [
+        10.0, flasher.TRIAL_POLL_TIMEOUT_S, 10.0]
+    fake.conn.send(b"\x3e\x00")
+    assert fake.conn.sent == [(b"\x3e\x00", None)]
+
+
+def test_a_trial_poll_timeout_given_to_flash_is_its_poll_wait_and_said_in_the_report(
+        fake, image_file):
+    report = flasher.flash("udp:1", image_file, trial_poll_timeout_s=0.2).as_json()
+    assert report["result"] == "confirmed"
+    assert fake.connect_kwargs == {}
+    assert report["trial_poll_timeout_s"] == 0.2 and "slow_link" not in report
+    assert [call[1] for call in fake.calls if call[0] == "did_FD00"] == [10.0, 0.2, 10.0]
+
+
+def test_the_slow_links_send_bound_is_longer_than_any_send_of_a_stack_that_runs():
+    # The largest request, max_frame_size bytes: a first frame (6 bytes of data) and consecutive
+    # frames (7 each), a flow control before every 16 of them (the node's block size, app/diag.h),
+    # each awaited at most N_Bs before can-isotp fails the send.
+    size = diag.ISOTP_PARAMS["max_frame_size"]
+    consecutive = -(-(size - 6) // 7)
+    flow_controls = -(-consecutive // 16)
+    assert (consecutive, flow_controls) == (585, flasher.SLOW_LINK_FLOW_CONTROLS)
+    n_bs_s = diag.ISOTP_PARAMS["rx_flowcontrol_timeout"] / 1000
+    assert flasher.SLOW_LINK_SEND_TIMEOUT_S > flow_controls * n_bs_s
+    # Still well within the bound the system tests give the flasher's whole run.
+    assert flasher.TRIAL_WAIT_S + flasher.SLOW_LINK_SEND_TIMEOUT_S < 240.0
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize("slow_link", [False, True], ids=["host-default", "slow-link"])
+def test_a_stack_ended_by_an_error_of_the_bus_fails_wait_for_trial_in_bounded_time(
+        udp_spec, monkeypatch, slow_link):
+    # The tester's bus refuses its first frame (as UdpBus does when the kernel refuses a
+    # datagram, socketcan on ENOBUFS): the exception ends can-isotp's thread, after it completed
+    # the single frame's send. The poll's request then goes unanswered; the next one is queued
+    # to the ended thread. Without a bound, --slow-link's blocking send would wait for it
+    # forever and the flasher would write no report; with SLOW_LINK_SEND_TIMEOUT_S (shortened)
+    # it fails the step. Without --slow-link each poll times out until wait_s.
+    monkeypatch.setattr(flasher, "SLOW_LINK_SEND_TIMEOUT_S", 0.5)
+    report = flasher.Report(can=udp_spec, image={})
+    outcome: dict = {}
+    with _connect(udp_spec, slow_link) as client:
+        stack = client.conn.subconn.isotp_layer
+        send = stack.bus.send
+        sends = []
+
+        def refuse_first(message, timeout=None):
+            sends.append(message)
+            if len(sends) == 1:
+                raise can.CanOperationError("Failed to transmit: refused (the test's)")
+            return send(message, timeout)
+
+        stack.bus.send = refuse_first
+
+        def wait_for_trial():
+            try:
+                flasher.run_step(report, "wait_for_trial", lambda: flasher._wait_for_trial(
+                    client, "B", 1.0, flasher.SLOW_LINK_TRIAL_POLL_TIMEOUT_S))
+            except flasher.StepFailed as failed:
+                outcome["cause"] = failed.__cause__
+
+        worker = threading.Thread(target=wait_for_trial, daemon=True)
+        worker.start()
+        worker.join(10.0)
+        assert not worker.is_alive(), "wait_for_trial still waits on the ended stack"
+        assert len(sends) == 1 and not stack.main_thread.is_alive()
+    record = report.steps[-1]
+    assert (record["name"], record["ok"]) == ("wait_for_trial", False)
+    if slow_link:
+        assert isinstance(outcome["cause"], isotp.errors.BlockingSendTimeout)
+        assert record["error"] == "BlockingSendTimeout: Failed to send IsoTP frame in time"
+    else:
+        assert isinstance(outcome["cause"], flasher.StepFailed)
+        assert record["error"].startswith("no trial in slot B within 1.0 s")
 
 
 def test_a_trial_of_another_version_fails(fake, image_file):
@@ -506,7 +777,12 @@ def _too_short_routine_answer() -> None:
                                                      "available", errno.ENOBUFS),
      f"CanOperationError: Failed to transmit: No buffer space available [Error Code "
      f"{errno.ENOBUFS}]"),
-], ids=["invalid-answer", "oserror", "can-error"])
+    # As can-isotp's blocking send (--slow-link) raises it, for a flow control that never came
+    # among other reasons.
+    ("transfer_2", "transfer", isotp.errors.BlockingSendFailure("Error while sending IsoTP "
+                                                                "frame"),
+     "BlockingSendFailure: Error while sending IsoTP frame"),
+], ids=["invalid-answer", "oserror", "can-error", "isotp-send-failure"])
 def test_an_invalid_answer_or_an_error_of_the_bus_fails_its_step_with_the_report(
         fake, image_file, tmp_path, capsys, request_name, step, error, text):
     if error is None:

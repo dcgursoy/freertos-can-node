@@ -2,7 +2,7 @@
 """The update over the bus, as a tester makes it: python -m fcn_tools.flasher.
 
     python -m fcn_tools.flasher --can SPEC IMAGE [--report PATH] [--address A]
-                                [--no-reset] [--no-confirm] [--trial-wait-s S]
+                                [--no-reset] [--no-confirm] [--trial-wait-s S] [--slow-link]
 
 IMAGE is an image file (python -m fcn_tools.image pack). The programming sequence of the node
 (lib/uds/uds.h, THE DOWNLOAD), each step a UDS request through fcn_tools.diag and timed:
@@ -47,6 +47,24 @@ IMAGE is an image file (python -m fcn_tools.image pack). The programming sequenc
 requests: each request waits as long as the node answers responsePending, up to a bound from
 the flash part's maximum times.
 
+--slow-link is for a link slower than the bus between the tester and the node (the Cortex-M3
+node on QEMU, whose CAN frames cross a UART). It changes two waits, and with the first how a
+failed send is reported:
+  - the ISO-TP send blocks until the request's last frame is sent (can-isotp's blocking_send,
+    SLOW_LINK_ISOTP_PARAMS), so P2client starts after the request, as ISO 14229-2 defines it:
+    udsoncan starts it when the send returns, and a non-blocking send returns once the request
+    is queued, so P2client would also count the time a long request takes over the link (a
+    TransferData request of 1,026 bytes is 147 frames, one flow control per 16, app/diag.h). A
+    request whose send fails, the node's flow control not coming within N_Bs among the
+    reasons, then fails its step with the error "BlockingSendFailure: ..." instead of a
+    timeout of P2client. Each send is bounded by SLOW_LINK_SEND_TIMEOUT_S (47 s), longer than
+    any send of a stack that runs: one not ended by then, as after an error of the bus ended
+    the stack's thread, fails its step with "BlockingSendTimeout: ...";
+  - wait_for_trial waits SLOW_LINK_TRIAL_POLL_TIMEOUT_S for each answer instead of
+    TRIAL_POLL_TIMEOUT_S, as the boot information's answer is multi-frame and crosses the link
+    twice (its flow control comes back from the tester).
+Without it the flasher is the host's, unchanged.
+
 THE REPORT (schema fcn.flash_report/1, JSON, to --report or stdout): the bus, the image (its
 path, size, version, SHA-256 of the file), the target slot and address, maxNumberOfBlockLength
 and the data per block, every step with its start (seconds from the first request, the tester's
@@ -55,8 +73,9 @@ error, the time of every TransferData block, the transfer's bytes and throughput
 information before, of the trial and after the confirm, who confirmed (the routine or the node
 itself), "result" ("confirmed", "committed", "trial", or "failed") and the failed step, or, when
 the flasher stopped between two steps on an error of its own, no failed step and "error"
-("error" also says why the bus could not be closed after the sequence, if it could not). Times
-are the tester's: they include the bus and both hosts.
+("error" also says why the bus could not be closed after the sequence, if it could not); with
+--slow-link also "slow_link": true and "trial_poll_timeout_s" (a report without them used the
+host's defaults). Times are the tester's: they include the bus and both hosts.
 
 EXIT STATUS: 0 for a result that is not "failed"; 1 when the flasher cannot start, before its
 first request and without a report: an argument it refuses (argparse's own status for that, 2,
@@ -79,7 +98,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, NoReturn, Sequence
+from typing import Any, Callable, Iterator, NoReturn, Sequence
 
 import can
 import udsoncan
@@ -104,6 +123,24 @@ BLOCK_OVERHEAD = 2
 TRIAL_WAIT_S = 30.0
 TRIAL_POLL_S = 0.050
 TRIAL_POLL_TIMEOUT_S = diag.P2_SERVER_S
+
+#: --slow-link (see the module's text): can-isotp's parameters on top of diag.ISOTP_PARAMS, and
+#: wait_for_trial's wait for each answer. 0.5 s is a bound for a link a QEMU guest's UART makes,
+#: to be checked against the round trip of 22 FD 00 measured over it: an answer later than that
+#: fails the update (read_version gets it, "unexpected response"), and is the value to raise.
+SLOW_LINK_ISOTP_PARAMS: dict[str, Any] = {"blocking_send": True}
+SLOW_LINK_TRIAL_POLL_TIMEOUT_S = 0.5
+
+#: --slow-link: the bound of each blocking send (udsoncan gives none). A stack that runs ends a
+#: send within it: a request of max_frame_size (4,095 bytes) is a first frame and 585
+#: consecutive frames, so 37 flow controls at the node's block size of 16 (app/diag.h), each
+#: awaited at most N_Bs (rx_flowcontrol_timeout, 1 s) before can-isotp fails the send; then
+#: HOST_MARGIN_S. A send not ended by then is one the stack no longer makes (its thread ended on
+#: an error of the bus), and fails its step as "BlockingSendTimeout: ..." instead of waiting
+#: forever.
+SLOW_LINK_FLOW_CONTROLS = 37
+SLOW_LINK_SEND_TIMEOUT_S = (SLOW_LINK_FLOW_CONTROLS * diag.ISOTP_PARAMS["rx_flowcontrol_timeout"]
+                            / 1000 + diag.HOST_MARGIN_S)
 
 
 class StepFailed(Exception):
@@ -224,10 +261,13 @@ def _routine_record(response: Any) -> list[int]:
     return list(status) if status is not None else []
 
 
-def _wait_for_trial(client: udsoncan.client.Client, slot: str, wait_s: float) -> diag.BootInfo:
+def _wait_for_trial(client: udsoncan.client.Client, slot: str, wait_s: float,
+                    trial_poll_timeout_s: float = TRIAL_POLL_TIMEOUT_S) -> diag.BootInfo:
     """Ask for the boot information until it names `slot` as a trial: the node has been reset
     and its bootloader started the trial. Answers of the image before the reset, a negative
-    response, and no answer while the node restarts mean "not yet".
+    response, and no answer while the node restarts mean "not yet". Each wait for an answer
+    below, TRIAL_POLL_TIMEOUT_S, is `trial_poll_timeout_s` (--slow-link: 0.5 s, the module's
+    text).
 
     THE POLL. The first request goes TRIAL_POLL_S (50 ms) after the ECUReset's answer: one sent
     at once reaches no node (the node that answered is in its reset, the trial not started yet)
@@ -237,10 +277,10 @@ def _wait_for_trial(client: udsoncan.client.Client, slot: str, wait_s: float) ->
     (50 ms), within which a node that runs answers 22 FD 00 (it needs no responsePending): a
     request still unanswered then reached no node, or one the host held up, and is not a
     failure; the next goes TRIAL_POLL_S after any that did not find the trial. So the step
-    takes the restart rounded up to the poll, at most one period of 100 ms beyond it, and one
-    request, plus, after a request that went unanswered, the wait for the answers still due
-    (below: TRIAL_POLL_TIMEOUT_S when none is); up to `wait_s`. (A first request at once with
-    P2client, 1 s, would wait out that second every time.)
+    takes the restart rounded up to the poll, at most one period of 100 ms beyond it (550 ms
+    with --slow-link), and one request, plus, after a request that went unanswered, the wait
+    for the answers still due (below: TRIAL_POLL_TIMEOUT_S when none is); up to `wait_s`. (A
+    first request at once with P2client, 1 s, would wait out that second every time.)
 
     A LATE ANSWER. A request the trial received is answered even after its timeout, in the
     order of the requests (app/diag.h, RESPONSES). udsoncan drops what came in before each
@@ -263,7 +303,7 @@ def _wait_for_trial(client: udsoncan.client.Client, slot: str, wait_s: float) ->
         if time.monotonic() >= deadline:
             break
         try:
-            last = _timed(client, TRIAL_POLL_TIMEOUT_S, lambda: diag.read_boot_info(client))
+            last = _timed(client, trial_poll_timeout_s, lambda: diag.read_boot_info(client))
         except TimeoutException:
             unanswered += 1
             continue
@@ -271,29 +311,66 @@ def _wait_for_trial(client: udsoncan.client.Client, slot: str, wait_s: float) ->
             continue
         if last.slot == slot and last.mode == "trial":
             for _ in range(unanswered):
-                if client.conn.wait_frame(timeout=TRIAL_POLL_TIMEOUT_S) is None:
+                if client.conn.wait_frame(timeout=trial_poll_timeout_s) is None:
                     break
             return last
     raise StepFailed(f"no trial in slot {slot} within {wait_s} s (last boot information: "
                      f"{last.as_dict() if last else None})")
 
 
+@contextlib.contextmanager
+def connect(spec: str, slow_link: bool = False) -> Iterator[udsoncan.client.Client]:
+    """fcn_tools.diag.connect() as the flasher opens it: with `slow_link` (--slow-link),
+    can-isotp's blocking send, each send bounded by SLOW_LINK_SEND_TIMEOUT_S."""
+    if not slow_link:
+        with diag.connect(spec) as client:
+            yield client
+        return
+    with diag.connect(spec, isotp_params=SLOW_LINK_ISOTP_PARAMS) as client:
+        _bound_sends(client.conn, SLOW_LINK_SEND_TIMEOUT_S)
+        yield client
+
+
+def _bound_sends(connection: Any, timeout_s: float) -> None:
+    """Every send of the udsoncan connection that gives no timeout waits at most `timeout_s`.
+    The client sends with none, and can-isotp's blocking send then waits on its stack's thread
+    without a bound: one ended by an error of the bus would never answer."""
+    send = connection.send
+
+    def bounded(data: Any, timeout: float | None = None) -> None:
+        send(data, timeout=timeout_s if timeout is None else timeout)
+
+    connection.send = bounded
+
+
 def flash(spec: str, image_path: Path, address: int | None = None, reset: bool = True,
-          confirm: bool = True, trial_wait_s: float = TRIAL_WAIT_S) -> Report:
+          confirm: bool = True, trial_wait_s: float = TRIAL_WAIT_S, slow_link: bool = False,
+          trial_poll_timeout_s: float | None = None) -> Report:
     """The programming sequence (see the module's text) on the bus `spec`; the report. A step
     that fails ends the sequence; the report says which. An error of the flasher between two
     steps ends it too, with result "failed" and the error in the report, and so does an error
     closing the bus after the sequence; KeyboardInterrupt and SystemExit go through. Before the
     first request it raises OSError or ValueError for an image that cannot be read or is no
     image, and what fcn_tools.diag.connect() raises for a bus that cannot be opened
-    (ValueError, OSError, can.CanError)."""
+    (ValueError, OSError, can.CanError).
+
+    `slow_link` is --slow-link. `trial_poll_timeout_s` is wait_for_trial's wait for each answer;
+    None is the link's: SLOW_LINK_TRIAL_POLL_TIMEOUT_S with `slow_link`, TRIAL_POLL_TIMEOUT_S
+    without. A report says both only when they are not the host's defaults."""
     data, image = describe_image(image_path)
     size = len(data)
+    if trial_poll_timeout_s is None:
+        trial_poll_timeout_s = SLOW_LINK_TRIAL_POLL_TIMEOUT_S if slow_link else TRIAL_POLL_TIMEOUT_S
     report = Report(can=spec, image=image)
+    if slow_link:
+        report.extra["slow_link"] = True
+    if trial_poll_timeout_s != TRIAL_POLL_TIMEOUT_S:
+        report.extra["trial_poll_timeout_s"] = trial_poll_timeout_s
     with contextlib.ExitStack() as connection:
-        client = connection.enter_context(diag.connect(spec))
+        client = connection.enter_context(connect(spec, slow_link))
         try:
-            _sequence(client, report, data, size, address, reset, confirm, trial_wait_s)
+            _sequence(client, report, data, size, address, reset, confirm, trial_wait_s,
+                      trial_poll_timeout_s)
         except StepFailed as failed:
             report.result = "failed"
             report.failed_step = report.steps[-1]["name"] if report.steps else str(failed)
@@ -311,7 +388,8 @@ def flash(spec: str, image_path: Path, address: int | None = None, reset: bool =
 
 
 def _sequence(client: udsoncan.client.Client, report: Report, data: bytes, size: int,
-              address: int | None, reset: bool, confirm: bool, trial_wait_s: float) -> None:
+              address: int | None, reset: bool, confirm: bool, trial_wait_s: float,
+              trial_poll_timeout_s: float) -> None:
     before = run_step(report, "boot_info", lambda: diag.read_boot_info(client), "22 FD 00")
     report.extra["boot_info_before"] = before.as_dict()
     if address is None:
@@ -368,7 +446,8 @@ def _sequence(client: udsoncan.client.Client, report: Report, data: bytes, size:
         return
     run_step(report, "ecu_reset", lambda: client.ecu_reset(1), "11 01")
     trial = run_step(report, "wait_for_trial",
-                     lambda: _wait_for_trial(client, target, trial_wait_s), "22 FD 00 ...")
+                     lambda: _wait_for_trial(client, target, trial_wait_s, trial_poll_timeout_s),
+                     "22 FD 00 ...")
     report.extra["boot_info_trial"] = trial.as_dict()
     version = run_step(report, "read_version", lambda: diag.read_version(client), "22 F1 89")
     report.extra["version_read"] = version
@@ -445,6 +524,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--trial-wait-s", type=float, default=TRIAL_WAIT_S,
                         help=f"how long to wait for the trial after the reset (default "
                              f"{TRIAL_WAIT_S:g})")
+    parser.add_argument("--slow-link", action="store_true",
+                        help="a link slower than the bus to the node (a QEMU guest's UART): "
+                             "P2client from the end of each request's send, and "
+                             f"{SLOW_LINK_TRIAL_POLL_TIMEOUT_S:g} s for each answer while "
+                             "waiting for the trial")
     args = parser.parse_args(argv)
     with contextlib.ExitStack() as files:
         out = sys.stdout
@@ -454,7 +538,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 # written is a usage error and not a node updated without its report.
                 out = files.enter_context(args.report.open("w"))
             report = flash(args.can, args.image, address=args.address, reset=not args.no_reset,
-                           confirm=not args.no_confirm, trial_wait_s=args.trial_wait_s)
+                           confirm=not args.no_confirm, trial_wait_s=args.trial_wait_s,
+                           slow_link=args.slow_link)
         except (OSError, ValueError, can.CanError) as error:
             print(f"fcn_tools.flasher: {error}", file=sys.stderr)
             if out is not sys.stdout:       # the image or the bus: nothing was sent, no report

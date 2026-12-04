@@ -599,7 +599,8 @@ times: eraseMemory sectors × 400 ms + 409 ms + 10 s, the check (size / 64 + 8) 
 × 3 ms + 10 s, anything else 10 s.
 
 **The flasher**, `python -m fcn_tools.flasher --can SPEC IMAGE [--report PATH] [--address A]
-[--no-reset] [--no-confirm] [--trial-wait-s S]`, makes the sequence step by step and times each:
+[--no-reset] [--no-confirm] [--trial-wait-s S] [--slow-link]`, makes the sequence step by step
+and times each:
 
 | Step | Request | Answer |
 |---|---|---|
@@ -631,7 +632,7 @@ boot information before, of the trial and after, the routines' status records, w
 (`routine` or `node`), the transfer's bytes, blocks, duration and throughput, every step (name,
 request, start, duration, ok, and the NRC or the error: `timeout: ...`, `unexpected response:
 ...` or `invalid response: ...` for an answer udsoncan rejects, the type and text of an
-exception of python-can or an OSError), the time of every block, and `result` (`confirmed`,
+exception of python-can, can-isotp or an OSError), every block's time, and `result` (`confirmed`,
 `committed`, `trial` or `failed`) with the failed step, or, after an error of the flasher between
 two steps, no failed step and `error` (`error` also gives an error closing the bus after the
 sequence, which fails the run as well). Exit status: 0; 1 when the flasher cannot start, before
@@ -652,13 +653,34 @@ goes 50 ms after one that did not find the trial, up to `--trial-wait-s` (30 s).
 therefore the restart rounded up to the poll and one request (normally the first 50 ms and one
 request), a time of the tester's and not the node's, and an update's total, the sum of the
 steps, includes it. An answer that comes after its request's 50 ms is still sent, as the node
-answers every request in order (RESPONSES in app/diag.h). One at most 100 ms late is dropped by
-udsoncan before the next request; a later one is taken by the next request as its own, which is
-the same `22 FD 00` with the same slot and mode, so no wrong answer. The answer to that next
-request is then still due, and would reach read_version, whose `22 F1 89` it does not answer
-(udsoncan refuses it: an unexpected response, a failed step); so after a request that went
-unanswered, once the trial has answered, the flasher takes the answers still due, at most one
-per unanswered request, each awaited 50 ms, before the step ends.
+answers every request in order (RESPONSES in app/diag.h). One at most 100 ms late (550 ms with
+`--slow-link`, below) is dropped by udsoncan before the next request; a later one is taken by the
+next request as its own, which is the same `22 FD 00` with the same slot and mode, so no wrong
+answer. The answer to that next request is then still due, and would reach read_version, whose
+`22 F1 89` it does not answer (udsoncan refuses it: an unexpected response, a failed step); so after
+a request that went unanswered, once the trial has answered, the flasher takes the answers still
+due, at most one per unanswered request, each awaited 50 ms (0.5 s with `--slow-link`), before the
+step ends.
+
+**`--slow-link`** is for a link slower than the bus between the tester and the node, such as the
+Cortex-M3 node's on QEMU, whose CAN frames cross a UART. It changes two waits, and with the first
+how a failed send is reported; without it nothing changes. udsoncan starts P2client (1 s) when the
+ISO-TP send returns, and can-isotp's send returns once the request is queued. A TransferData request
+of 1,026 bytes is 147 frames, with a flow control from the node after every 16 (app/diag.h), so over
+a slow link P2client would also count the request's own transfer. With `--slow-link` the send blocks
+until the last frame is out (can-isotp's `blocking_send`), and P2client starts after the request, as
+ISO 14229-2 defines it. A send that fails, for example because the node's flow control did not come
+within N_Bs (1 s), then fails its step with `BlockingSendFailure: ...` instead of a P2client
+timeout. Each send is bounded by 47 s (`SLOW_LINK_SEND_TIMEOUT_S`: the 37 flow controls of a request
+of 4,095 bytes, each awaited at most N_Bs, and 10 s), longer than any send of a stack that runs; a
+send not done by then, as after an error of the bus ended can-isotp's thread, fails its step with
+`BlockingSendTimeout: ...`, so the flasher still ends with its report. And wait_for_trial awaits
+each answer, and each answer still due, 0.5 s instead of 50 ms: the answer to `22 FD 00` is
+multi-frame, and its flow control crosses the link back. An answer later than that still fails
+read_version, as above. The report then says `"slow_link": true` and `"trial_poll_timeout_s": 0.5`.
+tests/python/test_flasher.py shows each wait failing without the option: against a node that takes a
+frame every 9 ms, a TransferData fails on P2client, and against a trial that answers each `22 FD 00`
+120 ms late, read_version fails (both figures are the tests' own).
 
 **One download, measured.** The release node of 244,368 bytes (stripped, with its header), 239
 blocks, over the UDP bus: the report of `test_a_download_confirms_the_new_image[udp]` in the
