@@ -8,7 +8,10 @@
  * count), lock. The range of plat_wdg_start() stays the interface's, 1 to 26,214 ms.
  *
  * The bootloader arms it for the image's start (cm3_jump.c, with CM3_WDG_JUMP_LOAD): an image
- * that hangs before its own plat_wdg_start() is reset as well, and its attempt is used.
+ * that hangs before its own plat_wdg_start() is reset as well, and its attempt is used. The
+ * image's first plat_wdg_start() (its record of a start is cleared with its .bss) takes that
+ * arming over with the image's timeout; a later start in the same run returns false and changes
+ * nothing, as plat_wdg.h says (tests/cm3/test_cm3_wdg.c).
  */
 #ifndef FCN_CM3_WDG_H
 #define FCN_CM3_WDG_H

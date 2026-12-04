@@ -6,8 +6,9 @@
 # The tests:
 #  1. in parallel, through CTest: lib/'s unit tests (every tests/unit program but the ones that
 #     start threads) and the board layer's (tests/cm3: the write guard, the checks before the
-#     jump), each run in QEMU by tools/cm3_run.py, and the planted defects of tests/cm3, which
-#     pass only if the runner reports each defect with its function and file:line;
+#     jump, the watchdog's start), each run in QEMU by tools/cm3_run.py, and the planted
+#     defects of tests/cm3, which pass only if the runner reports each defect with its function
+#     and file:line;
 #  2. serially, through pytest (marker "target", tests/target): the link contract of the ELF
 #     files and the boot scenarios, the bootloader starting the test payloads of tests/cm3/payload
 #     from flash files made by the host's flash tool (built here from the release preset, the

@@ -448,6 +448,8 @@ IWDG of an STM32 is:
   reload register at the largest prescaler, 256, on the nominal 40 kHz of its LSI clock:
   4096 × 256 / 40000 Hz = 26.2144 s). The start counts as the first kick. A timeout out of range
   and a second start are refused: once it runs, the watchdog cannot be stopped or reconfigured.
+  (On the Cortex-M3 target the bootloader arms it for the image's start, and the image's first
+  start takes that arming over with its own timeout: [docs/target.md](target.md).)
 - `plat_wdg_kick()` starts the count again. On a target it is one store to the key register
   (0xAAAA to IWDG_KR). On the host it is one read of CLOCK_MONOTONIC and two atomic operations,
   with no lock and nothing that blocks.

@@ -300,7 +300,12 @@ QEMU.
 **The watchdog** is the CMSDK watchdog: LOAD = timeout in ms x 25,000, and a kick is three stores
 under a saved PRIMASK, unlock (0x1ACCE551), INTCLR, lock ([cm3_wdg.h](../platform/cm3/cm3_wdg.h));
 the range of `plat_wdg_start()` stays the interface's, 1 to 26,214 ms. The node starts it with
-500 ms, as on the host.
+500 ms, as on the host. The watchdog already runs when the image starts, armed by the bootloader
+with `cm3_wdg_arm()` for the image's start; the image's first `plat_wdg_start()` takes that
+arming over with its own timeout, and a later one returns false and changes nothing, as the
+interface says ([test_cm3_wdg.c](../tests/cm3/test_cm3_wdg.c): the timeout, the control bits and
+the count are read back from the watchdog, and a timeout out of range is refused before and
+after the first start).
 
 ## The CAN stand-in and its UART1 mirror
 
@@ -476,9 +481,10 @@ and runs every test labelled for the target, in two parts:
 1. **In parallel, through CTest**, each program run in QEMU by
    [tools/cm3_run.py](../tools/cm3_run.py): lib/'s unit tests (every program of
    [tests/unit](../tests/unit) but the two that start threads), the board layer's
-   ([tests/cm3](../tests/cm3): the write guard, the checks before the jump), and the planted
-   defects of tests/cm3/planted.c (a division by zero, a bus fault, a stack overflow, a hang),
-   which pass only if the runner reports each with its function and file:line.
+   ([tests/cm3](../tests/cm3): the write guard, the checks before the jump, the watchdog's
+   start), and the planted defects of tests/cm3/planted.c (a division by zero, a bus fault, a
+   stack overflow, a hang), which pass only if the runner reports each with its function and
+   file:line.
 2. **Serially, through pytest** (marker `target`, [tests/target](../tests/target)): the link
    contract of every ELF and raw payload; the boot scenarios with the test payloads of
    [tests/cm3/payload](../tests/cm3/payload) and the fault-injection bootloaders; the FreeRTOS
@@ -540,12 +546,6 @@ recorded (`repeated`), and a second one writes no result.
   to report, and the result gives none.
 - **The bootloader's peak is given in four cases**, not three: rollback, which W3 reaches, besides
   factory adopt, confirmed and trial.
-- **A second plat_wdg_start() is not refused on the Cortex-M3.** The interface says a second
-  start returns false and changes nothing ([plat_wdg.h](../platform/include/plat_wdg.h)). On the
-  AN385 the watchdog already runs when the image starts, armed by the bootloader, and the
-  image's first start must take it over, so
-  [cm3_wdg.c](../platform/cm3/cm3_wdg.c):20-34 reprograms the timeout at every start. The node
-  starts it once (app.c), so the difference does not show in the node; plat_wdg.h says so.
 
 ## What QEMU cannot show
 

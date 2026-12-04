@@ -25,9 +25,12 @@ set_property(TARGET fcn_cm3_unit_runtime APPEND PROPERTY
 
 # The board layer's checks that only the target has, in QEMU over the real device (the NOR model
 # on the PSRAM at 0x21000000): the bootloader's write guard, and its checks before the jump
-# (design section 7, step 7 a to e) on the path boot_main_cm3.c takes.
+# (design section 7, step 7 a to e) on the path boot_main_cm3.c takes. And the watchdog's start
+# over QEMU's CMSDK watchdog: the image's first start takes the bootloader's arming over, a
+# second one changes nothing.
 fcn_add_unit_test(test_cm3_write_guard SOURCES test_cm3_write_guard.c LIBS fcn_cm3_board)
 fcn_add_unit_test(test_cm3_jump_checks SOURCES test_cm3_jump_checks.c LIBS fcn_cm3_board)
+fcn_add_unit_test(test_cm3_wdg SOURCES test_cm3_wdg.c LIBS fcn_cm3_board)
 
 # The fault-injection bootloaders of the target tests (tests/target/test_boot_cm3.py): fcn_boot_cm3
 # built with one fault each (boot_main_cm3.c, FAULT INJECTION), so that a test reaches the

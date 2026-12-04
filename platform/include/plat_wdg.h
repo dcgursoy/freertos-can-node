@@ -6,7 +6,8 @@
  * Once started it counts down from its timeout on a clock of its own; a kick starts the count
  * again; if the count runs out, the watchdog resets the device. It cannot be stopped once it
  * runs, by software or by a fault of the software: only a reset ends it, and the next image
- * starts without it (the application starts it again). The reset it causes is
+ * starts without it (the application starts it again; on the AN385 the bootloader arms it for
+ * the image's start, platform/cm3/cm3_wdg.h). The reset it causes is
  * PLAT_RESET_WATCHDOG, which the next start reads from plat_reset_cause() (plat_retained.h).
  *
  * WHO KICKS. Exactly one place in the application: the supervising task, after the watchdog
@@ -58,11 +59,11 @@
  * PLAT_WDG_TIMEOUT_MAX_MS). The start counts as the first kick: the first reset can come
  * `timeout_ms` after it.
  *
- * Returns false and changes nothing if the timeout is out of range or the watchdog already
- * runs (a second start does not change the timeout). On the AN385 the watchdog already runs
- * when the image starts, armed by the bootloader for the image's start, and the image's first
- * plat_wdg_start() takes it over with its own timeout; platform/cm3/cm3_wdg.c does not refuse a
- * second start in the same run, but reprograms the timeout (the node starts it once, app.c).
+ * Returns false and changes nothing if the timeout is out of range or a start already succeeded
+ * in this run (a second start does not change the timeout). On the AN385 the watchdog already
+ * runs when the image starts, armed by the bootloader for the image's start; that arming is not
+ * a start of the image's, so the image's first plat_wdg_start() takes it over with its own
+ * timeout, and a later one is refused as anywhere else (platform/cm3/cm3_wdg.c).
  * Call it once, from a task or from main() before the scheduler starts, not from an interrupt
  * handler; it may take a lock of the C library on the host (it creates the model's thread
  * inside a critical section).

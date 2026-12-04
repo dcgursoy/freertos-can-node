@@ -93,7 +93,8 @@ void NMI_Handler(void)
 
 #if defined(PAYLOAD_GOOD) || defined(PAYLOAD_LOOP)
 /* Keep the bootloader's watchdog from expiring: plat_wdg_start() takes it over (500 ms, as the
- * node's), and a kick every 100 ms. */
+ * node's), and a kick every 100 ms. In the LOOP payload count_loops() has already taken it over
+ * with the same 500 ms, so this start is refused and changes nothing (plat_wdg.h). */
 _Noreturn static void run(void)
 {
     (void)plat_wdg_start(500U);
