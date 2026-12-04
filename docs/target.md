@@ -490,12 +490,13 @@ and runs every test labelled for the target, in two parts:
    [tests/cm3/payload](../tests/cm3/payload) and the fault-injection bootloaders; the FreeRTOS
    self-test (time across a wrap from a task and an interrupt, a critical section against IRQ 31,
    the log ring paced, flooded and with a task and an interrupt against each other, the
-   high-water mark of a known 600-byte frame, every fatal path); the CAN stand-in's test; and the
-   node scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror decoded
-   with the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's; node B
-   staged, confirmed after its window and started confirmed after a power-off; a faulting trial
-   rolled back behind node A. The flash files are made by the host's flash tool (the release
-   preset's, which the script builds).
+   high-water mark of a known 600-byte frame, every fatal path); the CAN stand-in's test; UART1
+   as a TCP client of a listener on the host (QEMU connects as it starts, and does not start
+   without the listener); and the node scenarios: node A adopted for 40 s of guest time across
+   the tick wrap, its mirror decoded with the DBC and E2E, its stacks by both methods within
+   64 B, its build id the ELF's; node B staged, confirmed after its window and started confirmed
+   after a power-off; a faulting trial rolled back behind node A. The flash files are made by
+   the host's flash tool (the release preset's, which the script builds).
 
 A test asserts what happened, never how long it took, and waits for an outcome with a timeout far
 above what it needs. Without the cross toolchain, newlib or QEMU the script says so and exits 0;

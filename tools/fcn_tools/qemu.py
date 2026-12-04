@@ -19,6 +19,16 @@ rate of timer 0 when it was tried, and sleep=on is real time anyway. QEMU is the
 cycle-accurate and runs as fast as the host lets it: no time measured here is a figure of the
 target, and a test asserts what happened, never how long it took.
 
+UART1, the CAN wire, goes to a file by default. It can instead be a TCP client of a listener
+on the host (the CAN bridge, fcn_tools.canbridge), with the arguments uart1_socket() makes in
+place of the second -serial:
+
+    -chardev socket,id=u1,host=127.0.0.1,port=<port>,server=off,nodelay=on -serial chardev:u1
+
+QEMU is the client so that no byte is lost: it connects while it starts, before the guest runs,
+and fails to start if nothing listens, whereas a server (server=on,wait=off) drops what the guest
+sends while no client is connected. nodelay=on because QEMU writes one byte at a time.
+
 THE FLASH FILE. fcn_flash and the decoders (fcn_tools.flash) work on the device, 0x202000 bytes
 (platform/common/flash_table.h); QEMU accepts only a backend of the PSRAM's size, 16 MiB.
 pad_flash() extends a device file with erased bytes before a run, trim_flash() cuts it back
@@ -28,7 +38,7 @@ a write is a stray store, which the flash being RAM would otherwise hide).
 THE END OF A RUN. The product never stops by itself (the bootloader halts in WFI when nothing is
 bootable; the node runs until the power goes). A run ends by kill() (SIGKILL: a power-off,
 whatever the guest was doing) or over QMP: stop() halts the CPU, memsave() copies guest memory
-to a file (the stacks, for the high-water marks), quit() ends QEMU.
+to a file (the stacks, for the high-water marks), cont() lets it run again, quit() ends QEMU.
 """
 from __future__ import annotations
 
@@ -42,7 +52,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from . import flash as flash_format
 
@@ -96,14 +106,28 @@ def trim_flash(path: str | Path) -> None:
 # ------------------------------------------------------------------------------ the command
 
 
-def command(boot_elf: str | Path, flash_file: str | Path, uart0: str | Path, uart1: str | Path,
-            qmp: str | Path, qemu: str = QEMU) -> list[str]:
-    """QEMU's command line for one power-on of the board (see the module's text)."""
+def uart1_socket(port: int, host: str = "127.0.0.1") -> list[str]:
+    """QEMU's arguments that make UART1 a TCP client of `host`:`port` (see the module's text)."""
+    return ["-chardev", f"socket,id=u1,host={host},port={port},server=off,nodelay=on",
+            "-serial", "chardev:u1"]
+
+
+def command(boot_elf: str | Path, flash_file: str | Path, uart0: str | Path,
+            uart1: str | Path | Sequence[str], qmp: str | Path, qemu: str = QEMU) -> list[str]:
+    """QEMU's command line for one power-on of the board (see the module's text). `uart1` is
+    the file UART1 writes to, or the arguments that connect it elsewhere (uart1_socket())."""
+    if isinstance(uart1, (str, os.PathLike)):
+        uart1_args = ["-serial", f"file:{uart1}"]
+    else:
+        uart1_args = list(uart1)
+        if uart1_args.count("-serial") != 1:  # none would leave UART1 unconnected; two, UART2
+            raise ValueError(f"UART1's arguments need exactly one -serial: {uart1_args}")
     return [
         qemu, "-M", f"{MACHINE},memory-backend=fl",
         "-object", f"memory-backend-file,id=fl,size=16M,mem-path={flash_file},share=on",
         "-kernel", str(boot_elf), "-display", "none", "-monitor", "none",
-        "-serial", f"file:{uart0}", "-serial", f"file:{uart1}",
+        # The order of the -serial arguments is the order of the UARTs: UART0 first.
+        "-serial", f"file:{uart0}", *uart1_args,
         "-qmp", f"unix:{qmp},server=on,wait=off",
     ]
 
@@ -209,14 +233,18 @@ class Board:
 
     The flash file is padded to 16 MiB by start() and trimmed back by kill()/quit() (and by the
     context manager's exit). UART0 (the console) goes to <workdir>/uart0.log, UART1 to
-    uart1.bin, QEMU's own output to qemu.log; each run starts them empty."""
+    uart1.bin, QEMU's own output to qemu.log; each run starts them empty. With `uart1`, QEMU's
+    arguments for UART1 (uart1_socket()), UART1 goes there instead, and the board neither
+    writes nor empties uart1.bin: whoever is at the other end owns it (the CAN bridge keeps its
+    copy of the stream there)."""
 
     def __init__(self, boot_elf: str | Path, flash_file: str | Path, workdir: str | Path,
-                 qemu: str = QEMU):
+                 qemu: str = QEMU, uart1: Sequence[str] | None = None):
         self.boot_elf = Path(boot_elf)
         self.flash_file = Path(flash_file)
         self.workdir = Path(workdir)
         self.qemu = qemu
+        self.uart1 = list(uart1) if uart1 is not None else None
         self.uart0_path = self.workdir / "uart0.log"
         self.uart1_path = self.workdir / "uart1.bin"
         self.log_path = self.workdir / "qemu.log"
@@ -225,16 +253,18 @@ class Board:
         self.proc: subprocess.Popen | None = None
 
     def command(self) -> list[str]:
-        return command(self.boot_elf, self.flash_file, self.uart0_path, self.uart1_path,
-                       self.qmp_path, self.qemu)
+        uart1 = self.uart1 if self.uart1 is not None else self.uart1_path
+        return command(self.boot_elf, self.flash_file, self.uart0_path, uart1, self.qmp_path,
+                       self.qemu)
 
     def start(self) -> "Board":
         if self.proc is not None:
             raise RuntimeError("the board is running already")
         self.workdir.mkdir(parents=True, exist_ok=True)
         pad_flash(self.flash_file)
-        for path in (self.uart0_path, self.uart1_path):
-            path.write_bytes(b"")
+        self.uart0_path.write_bytes(b"")
+        if self.uart1 is None:
+            self.uart1_path.write_bytes(b"")
         self.qmp_path.unlink(missing_ok=True)
         with self.log_path.open("w") as log:
             log.write("$ " + " ".join(self.command()) + "\n")
@@ -278,6 +308,11 @@ class Board:
         """Halt the CPU (QMP stop); the memory stays as it is."""
         with self.qmp() as q:
             q.execute("stop")
+
+    def cont(self) -> None:
+        """Let the CPU run again after stop() (QMP cont), from where it halted."""
+        with self.qmp() as q:
+            q.execute("cont")
 
     def memsave(self, addr: int, size: int, path: str | Path) -> bytes:
         """Copy `size` bytes of guest memory at virtual address `addr` into `path` (QMP memsave)
