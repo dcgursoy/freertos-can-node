@@ -17,7 +17,11 @@
 # went wrong was a timing tolerance missed twice, and after a 75 the check carries on. Such a
 # miss says that the host did not keep time or that the timing regressed, and only a repetition
 # on an idle machine tells which; stopping there would leave the later steps unrun, the bug
-# log's verification among them, and so hide a regression they would have caught.
+# log's verification among them, and so hide a regression they would have caught. CI does the
+# same: in its check job such a step passes and records the miss, the later steps run, and the
+# job's last step fails the job with 75 and names those steps; in the target job the bug log's
+# run is the last check, so a 75 there leaves nothing unrun. tests/python/test_check_scripts.py
+# holds ci.yml to this.
 #
 # Exit status: 0 when every step passed; 75 when every step passed except for timing misses of
 # those two scripts (listed at the end); otherwise the status of the step that failed outright,

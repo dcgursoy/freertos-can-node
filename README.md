@@ -645,7 +645,11 @@ missed only timing tolerances twice, with or without the bug, is reported as inc
 and the script exits with 75 if nothing else failed. `scripts/check.sh` does not stop at such a
 75: it runs the steps after it, the bug log's verification among them, so that a timing miss
 cannot hide a regression they would catch, and exits with 75 at the end if no step failed
-outright (a step that does fails it with that step's status). `scripts/test-system.sh` tests the
+outright (a step that does fails it with that step's status). CI's check job does the same: its
+step passes after a 75 and records it, the later steps run, and the job's last step fails the
+job with 75 and names the steps that missed timing tolerances. In the target job the bug log's
+run is the last check, so a 75 there fails the job without leaving a check unrun.
+`scripts/test-system.sh` tests the
 `fcn_tools` of the checkout it runs in:
 it puts that `tools/` directory on `PYTHONPATH` and stops if Python imports the package from
 anywhere else, such as another checkout that the virtual environment's editable install

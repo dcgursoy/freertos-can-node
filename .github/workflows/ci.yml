@@ -93,11 +93,34 @@ jobs:
       - name: Coverage of lib/ and platform/common/ (gate on lines and branches)
         run: scripts/coverage.sh
 
+      # Both scripts exit with 75 when all that went wrong was a timing tolerance missed twice:
+      # the runner did not keep time, or the timing regressed. As in scripts/check.sh, such a
+      # step passes and records the miss, so that the steps after it still run (the bug log's
+      # verification among them, which could catch a regression), and the last step fails the
+      # job with 75. Any other failure fails the step, and so the job, at once.
       - name: System tests
-        run: scripts/test-system.sh
+        id: system-tests
+        run: |
+          status=0
+          scripts/test-system.sh || status=$?
+          if [ "$status" -eq 75 ]; then
+            echo "timing-missed=scripts/test-system.sh" >>"$GITHUB_OUTPUT"
+            echo "::warning::only timing tolerances missed (status 75); the job fails at its end"
+            exit 0
+          fi
+          exit "$status"
 
       - name: Every bug-log entry can be re-created and is still caught
-        run: scripts/buglog-verify.sh
+        id: bug-log
+        run: |
+          status=0
+          scripts/buglog-verify.sh || status=$?
+          if [ "$status" -eq 75 ]; then
+            echo "timing-missed=scripts/buglog-verify.sh" >>"$GITHUB_OUTPUT"
+            echo "::warning::only timing tolerances missed (status 75); the job fails at its end"
+            exit 0
+          fi
+          exit "$status"
 
       - name: Platform timing on this runner (reported, not gated)
         # A shared runner keeps time poorly; a timing self-test that fails here is recorded
@@ -127,6 +150,20 @@ jobs:
             build/analysis/*.log
             build/buglog-verify/*.log
             build/runner-results/
+
+      - name: No step missed timing tolerances
+        # Runs only when every step above passed, and fails the job if one of them passed only
+        # because it missed nothing but timing tolerances (status 75): only a repetition, on a
+        # runner that keeps time, tells a busy runner from a timing regression.
+        if: steps.system-tests.outputs.timing-missed || steps.bug-log.outputs.timing-missed
+        env:
+          SYSTEM_TESTS: ${{ steps.system-tests.outputs.timing-missed }}
+          BUG_LOG: ${{ steps.bug-log.outputs.timing-missed }}
+        run: |
+          echo "Every other step passed, but these missed timing tolerances (status 75):"
+          for what in "$SYSTEM_TESTS" "$BUG_LOG"; do [ -z "$what" ] || echo "  $what"; done
+          echo "The runner did not keep time or the timing regressed: re-run the job"
+          exit 75
 
   target:
     name: Cortex-M3 build, unit tests, boot and node scenarios in QEMU (mps2-an385)
@@ -182,6 +219,8 @@ jobs:
         run: scripts/test-target.sh
 
       - name: The bug log's target entries can be re-created and are still caught
+        # The job's last check: a status 75 (timing tolerances missed, nothing else) fails it
+        # here without leaving a later check unrun, so it needs no carrying on as in the check job.
         run: scripts/buglog-verify.sh --target
 
       - name: Upload results
