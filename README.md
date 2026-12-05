@@ -642,7 +642,10 @@ instead of 1, the status the C self-tests use for a missed timing tolerance: eit
 did not keep time or the timing has regressed, and a repetition on an otherwise idle machine
 tells them apart. `scripts/buglog-verify.sh` follows the same rule: an entry whose test
 missed only timing tolerances twice, with or without the bug, is reported as inconclusive,
-and the script exits with 75 if nothing else failed. `scripts/test-system.sh` tests the
+and the script exits with 75 if nothing else failed. `scripts/check.sh` does not stop at such a
+75: it runs the steps after it, the bug log's verification among them, so that a timing miss
+cannot hide a regression they would catch, and exits with 75 at the end if no step failed
+outright (a step that does fails it with that step's status). `scripts/test-system.sh` tests the
 `fcn_tools` of the checkout it runs in:
 it puts that `tools/` directory on `PYTHONPATH` and stops if Python imports the package from
 anywhere else, such as another checkout that the virtual environment's editable install

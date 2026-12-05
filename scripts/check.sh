@@ -11,12 +11,39 @@
 # The target's steps need the cross toolchain, newlib for it and QEMU (its static analysis,
 # cppcheck and clang-tidy instead of QEMU). On a machine without them they say so and pass,
 # unless FCN_REQUIRE_TARGET=1.
+#
+# The first step that fails ends the check, with that step's exit status, with one exception:
+# scripts/test-system.sh and scripts/buglog-verify.sh (both runs) exit with 75 when all that
+# went wrong was a timing tolerance missed twice, and after a 75 the check carries on. Such a
+# miss says that the host did not keep time or that the timing regressed, and only a repetition
+# on an idle machine tells which; stopping there would leave the later steps unrun, the bug
+# log's verification among them, and so hide a regression they would have caught.
+#
+# Exit status: 0 when every step passed; 75 when every step passed except for timing misses of
+# those two scripts (listed at the end); otherwise the status of the step that failed outright,
+# also when a timing miss came before it.
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 here="$FCN_ROOT/scripts"
 
 step() {
     echo
     echo "################################################################ $*"
+}
+
+# timing_tolerant <script> [<argument>...] runs a step whose exit status 75 means "only timing
+# tolerances missed": it notes the step and returns, so that the later steps still run. Any
+# other failure ends the check with the step's status.
+timing_missed=()
+timing_tolerant() {
+    local what="${1#"$FCN_ROOT/"}${2:+ ${*:2}}"
+    local rc=0
+    "$@" || rc=$?
+    if [[ "$rc" -eq 75 ]]; then
+        echo "check: $what missed only timing tolerances (status 75); the later steps run anyway"
+        timing_missed+=("$what")
+    elif [[ "$rc" -ne 0 ]]; then
+        exit "$rc"
+    fi
 }
 
 step "scripts are executable in the git index"
@@ -67,13 +94,19 @@ step "target: unit tests, link contract, boot and node scenarios in QEMU"
 "$here/test-target.sh"
 
 step "system tests"
-"$here/test-system.sh"
+timing_tolerant "$here/test-system.sh"
 
 step "bug log: every entry can be re-created and is still caught"
-"$here/buglog-verify.sh"
+timing_tolerant "$here/buglog-verify.sh"
 
 step "bug log: the target's entries, re-created and caught in QEMU"
-"$here/buglog-verify.sh" --target
+timing_tolerant "$here/buglog-verify.sh" --target
 
 echo
+if [[ ${#timing_missed[@]} -gt 0 ]]; then
+    echo "check: every other step passed, but these missed timing tolerances (status 75):"
+    printf '  %s\n' "${timing_missed[@]}"
+    echo "the host did not keep time or the timing regressed: repeat on an otherwise idle machine"
+    exit 75
+fi
 echo "check: all steps passed"
