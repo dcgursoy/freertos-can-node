@@ -16,6 +16,16 @@ lib/image and validates files with it in steps:
                  field changed under a correct CRC, random damage, short and empty files: the
                  C code and Python give the same verdict, the same header and the same number
                  of steps for every one, all checked by one run of image_cli.
+
+The third part holds fcn_tools.image's vector-table check of an mps2-an385 payload
+(entry_check(), linked_slot()) to lib/bootimg/bootimg_entry.h's text, with each check's edges,
+and to lib/bootimg itself: the fcn_flash under test (FCN_FLASH_TOOL; the release build by
+default) runs bootimg_entry_check_table() on the image it puts into slot A (factory) and slot B
+(stage), and both must give the same verdict for every payload. The payloads of the cm3 build
+are among them only where that build exists, which is not the case in CI's check job;
+tests/target/test_linked_slot_cm3.py applies linked_slot() to them in the target job. It is the
+flasher's check (--slot-a/--slot-b, --check-linked-slot). tests/target/test_link_contract.py
+keeps its own rule for the built payloads, a third implementation, and does not use this one.
 """
 from __future__ import annotations
 
@@ -32,6 +42,7 @@ from pathlib import Path
 
 import pytest
 
+from fcn_tools import flash as flash_format
 from fcn_tools import image, paths
 from fcn_tools.image import HEADER_SIZE, Header, Status
 
@@ -411,3 +422,201 @@ def test_known_header_digest_in_c(cli, tmp_path):
     out = tmp_path / "abc.img"
     c_pack(cli, payload, out, "1.2.3", "host")
     assert out.read_bytes()[24:56].hex() == ABC_SHA256 == hashlib.sha256(b"abc").hexdigest()
+
+
+# ------------------------------------------------------------------------------------------
+# Part 3: the vector table of an mps2-an385 payload, against the text and lib/bootimg
+# ------------------------------------------------------------------------------------------
+
+#: A main stack the checks accept: the retained cell's start, the highest one.
+STACK = image.MPS2_STACK_LIMIT
+#: Bytes of "code" after the table in the payloads made here.
+CODE = 512
+
+
+def table_of(slot: str) -> int:
+    """The CPU address of the vector table of a payload in `slot`."""
+    return image.MPS2_CPU_BASE + image.SLOT_ADDRESSES[slot] + HEADER_SIZE
+
+
+def m3_payload(slot: str, code: int = CODE, **words: int) -> bytes:
+    """A payload linked for `slot`: the stack at the cell, the reset, NMI and HardFault
+    handlers in its code, the other vectors 0, then `code` bytes; `words` (w0=..., w47=...)
+    replace words of the table."""
+    first = table_of(slot) + image.TABLE_SIZE
+    table = [STACK, first + 1, first + 9, first + 17] + [0] * (image.TABLE_WORDS - 4)
+    for name, value in words.items():
+        table[int(name[1:])] = value
+    return struct.pack(f"<{image.TABLE_WORDS}I", *table) + bytes(range(256)) * (code // 256) \
+        + bytes(code % 256)
+
+
+def test_the_slots_and_the_map_are_the_layouts_and_lib_bootimgs():
+    assert [image.SLOT_ADDRESSES[name] for name in flash_format.SLOT_NAMES] == [
+        start for start, _ in flash_format.SLOTS]
+    assert (image.MPS2_CPU_BASE, image.MPS2_RAM_START, image.MPS2_STACK_LIMIT) == (
+        0x21000000, 0x20000000, 0x2001FF00)
+    assert (image.TABLE_WORDS, image.TABLE_SIZE, image.TABLE_ALIGN) == (48, 192, 256)
+
+
+def _edge_cases() -> list[tuple[str, bytes, str, str]]:
+    """(name, payload, verdict in slot A, verdict in slot B), each written from the text of
+    bootimg_entry.h's checks; every payload here is linked for slot A or for no slot."""
+    a = table_of("A")
+    code = a + image.TABLE_SIZE
+    end = code + CODE                                    # the first byte after the payload
+    return [
+        ("linked for A", m3_payload("A"), "ok", "reset"),
+        ("no code after the table", m3_payload("A", code=0), "payload_size", "payload_size"),
+        ("one byte of code", m3_payload("A", code=1, w1=code + 1, w2=code + 1, w3=code + 1),
+         "ok", "reset"),
+        ("shorter than its table", m3_payload("A")[:100], "payload_size", "payload_size"),
+        ("stack at the RAM's first byte", m3_payload("A", w0=image.MPS2_RAM_START), "stack",
+         "stack"),
+        ("stack 8 above the RAM's start", m3_payload("A", w0=image.MPS2_RAM_START + 8), "ok",
+         "reset"),
+        ("stack in the cell", m3_payload("A", w0=STACK + 8), "stack", "stack"),
+        ("stack not 8-aligned", m3_payload("A", w0=STACK - 4), "stack", "stack"),
+        ("reset handler 0", m3_payload("A", w1=0), "reset", "reset"),
+        ("reset without its Thumb bit", m3_payload("A", w1=code), "reset", "reset"),
+        ("reset in the table", m3_payload("A", w1=code - 1), "reset", "reset"),
+        ("reset at the last byte", m3_payload("A", w1=end - 1 | 1), "ok", "reset"),
+        ("reset after the payload", m3_payload("A", w1=end + 1), "reset", "reset"),
+        ("no NMI handler", m3_payload("A", w2=0), "handler", "reset"),
+        ("no HardFault handler", m3_payload("A", w3=0), "handler", "reset"),
+        # Check 6 covers every word from 2 on, the NMI and HardFault handlers too.
+        ("NMI handler outside the code", m3_payload("A", w2=end + 1), "vector", "reset"),
+        ("HardFault without its Thumb bit", m3_payload("A", w3=code + 8), "vector", "reset"),
+        ("word 47 outside the code", m3_payload("A", w47=end + 1), "vector", "reset"),
+        ("word 47 without its Thumb bit", m3_payload("A", w47=code + 8), "vector", "reset"),
+        ("word 4 in slot B's code", m3_payload("A", w4=table_of("B") + image.TABLE_SIZE + 1),
+         "vector", "reset"),
+        ("word 47 at the last byte", m3_payload("A", w47=end - 1 | 1), "ok", "reset"),
+    ]
+
+
+@pytest.mark.parametrize("name, payload, in_a, in_b", _edge_cases(),
+                         ids=[case[0] for case in _edge_cases()])
+def test_the_entry_checks_follow_the_text(name, payload, in_a, in_b):
+    assert (image.entry_check(payload, "A"), image.entry_check(payload, "B")) == (in_a, in_b)
+    assert image.linked_slot(payload) == ("A" if in_a == "ok" else None)
+
+
+def test_a_payload_is_linked_for_the_slot_it_was_made_for_and_not_the_other():
+    assert image.linked_slot(m3_payload("A")) == "A"
+    assert image.linked_slot(m3_payload("B")) == "B"
+    assert image.entry_check(m3_payload("B"), "A") == "reset"
+    # Random bytes (as the system tests' "data-mps2" image): no slot, word 0 is no stack.
+    data = random.Random(RANDOM_SEED).randbytes(9000)
+    assert image.linked_slot(data) is None
+
+
+def random_tables(rng: random.Random, count: int) -> list[bytes]:
+    """Payloads whose words are drawn among the values the checks tell apart: 0, addresses in
+    the code of either slot with and without the Thumb bit, at and beyond its edges, and any
+    word; most are close to a valid table, so every check is reached."""
+    payloads = []
+    for _ in range(count):
+        slot = rng.choice("AB")
+        code = rng.choice([1, 8, 256, CODE, 1000])
+        table = table_of(slot)
+        first, end = table + image.TABLE_SIZE, table + image.TABLE_SIZE + code
+        other = table_of("B" if slot == "A" else "A") + image.TABLE_SIZE
+
+        def handler() -> int:
+            return rng.choice([first | 1, (end - 1) | 1, first + rng.randrange(code) | 1,
+                               first + rng.randrange(code) & ~1, end | 1, (first - 2) | 1,
+                               other | 1, rng.getrandbits(32), 0])
+
+        stack = (rng.choice([STACK, STACK - 8, image.MPS2_RAM_START + 8]) if rng.random() < 0.8
+                 else rng.choice([STACK + 8, STACK - 4, image.MPS2_RAM_START,
+                                  rng.getrandbits(32)]))
+        valid = rng.random() < 0.5            # half with every handler valid but one at most
+        words = [stack] + [first | 1 if valid else handler() for _ in range(3)]
+        words += [rng.choice([0, 0, first | 1]) if valid else handler()
+                  for _ in range(image.TABLE_WORDS - 4)]
+        if valid and rng.random() < 0.5:
+            words[rng.randrange(1, image.TABLE_WORDS)] = handler()
+        payloads.append(struct.pack(f"<{image.TABLE_WORDS}I", *words)
+                        + rng.randbytes(max(code, 1)))
+    return payloads
+
+
+def cm3_payloads() -> list[tuple[str, Path]]:
+    """The payloads of the cm3 build, linked for slot A or B, when it was built."""
+    kinds = ("good", "reset", "fault", "hang", "nmihang", "loop")
+    found = [(f"{kind}_{slot}", paths.cm3_payload(kind, slot)) for kind in kinds for slot in "ab"]
+    found += [(f"node_{slot}", paths.cm3_node(slot)) for slot in "ab"]
+    return [(name, path) for name, path in found if path.is_file()]
+
+
+@pytest.fixture(scope="module")
+def flash_tool() -> Path:
+    tool = paths.flash_tool_binary()
+    if not tool.is_file():
+        pytest.fail(f"{tool} not found: build it with scripts/build.sh release", pytrace=False)
+    return tool
+
+
+def c_entry_checks(tool: Path, workdir: Path, payload: bytes) -> tuple[str, str]:
+    """lib/bootimg's verdict on `payload` in slot A (fcn_flash factory) and in slot B (stage,
+    onto a flash whose slot A holds a valid image): "ok" or the check's name."""
+    def flash(*args: object) -> subprocess.CompletedProcess:
+        return subprocess.run([str(tool), *map(str, args)], capture_output=True, text=True,
+                              timeout=60, check=False)
+
+    def verdict(done: subprocess.CompletedProcess, suffix: str) -> str:
+        if done.returncode == 0:
+            return "ok"
+        assert done.returncode == 2, done.stderr
+        detail = json.loads(done.stdout)["detail"]
+        assert detail.startswith("bad_vector_table:") and detail.endswith(suffix), detail
+        return detail.removeprefix("bad_vector_table:").removesuffix(suffix)
+
+    def packed(name: str, version: str) -> Path:
+        path = workdir / f"{name}.img"
+        path.write_bytes(image.pack(payload, image.parse_version(version),
+                                    image.TARGETS["mps2-an385"]))
+        return path
+
+    in_a = workdir / "a.bin"
+    in_a.unlink(missing_ok=True)
+    a = verdict(flash("factory", "--flash-file", in_a, "--no-wait", "--target", "mps2-an385",
+                      packed("a", "1.0.0")), "")
+    base = workdir / "base.bin"
+    if not base.exists():
+        done = flash("factory", "--flash-file", base, "--no-wait", "--target", "mps2-an385",
+                     workdir / "base.img")
+        assert done.returncode == 0, done.stdout + done.stderr
+    in_b = workdir / "b.bin"
+    in_b.write_bytes(base.read_bytes())
+    b = verdict(flash("stage", "--flash-file", in_b, "--no-wait", "--target", "mps2-an385",
+                      packed("b", "1.1.0")), f" at address 0x{image.SLOT_ADDRESSES['B']:x}")
+    return a, b
+
+
+def test_the_entry_checks_give_lib_bootimgs_verdict_in_both_slots(flash_tool, tmp_path):
+    (tmp_path / "base.img").write_bytes(image.pack(m3_payload("A"), image.parse_version("1.0.0"),
+                                                   image.TARGETS["mps2-an385"]))
+    rng = random.Random(RANDOM_SEED)
+    cases = [(name, payload) for name, payload, _, _ in _edge_cases()]
+    b_end = table_of("B") + image.TABLE_SIZE + CODE
+    cases += [("linked for B", m3_payload("B")), ("B: no NMI handler", m3_payload("B", w2=0)),
+              ("B: word 47 outside the code", m3_payload("B", w47=b_end + 1)),
+              ("B: stack in the cell", m3_payload("B", w0=STACK + 8)),
+              ("random bytes", random.Random(RANDOM_SEED).randbytes(9000))]
+    cases += [(f"random table {n}", payload) for n, payload in enumerate(random_tables(rng, 60))]
+    built = cm3_payloads()
+    cases += [(name, path.read_bytes()) for name, path in built]
+    verdicts = []
+    for name, payload in cases:
+        python = (image.entry_check(payload, "A"), image.entry_check(payload, "B"))
+        assert c_entry_checks(flash_tool, tmp_path, payload) == python, name
+        verdicts.append(python)
+    # Every check was reached, in each slot, and found as lib/bootimg finds it.
+    for slot in (0, 1):
+        assert {verdict[slot] for verdict in verdicts} >= {
+            "ok", "payload_size", "stack", "reset", "handler", "vector"}, slot
+    # The cm3 build's payloads (when built) are each linked for the slot of its name.
+    for name, path in built:
+        assert image.linked_slot(path.read_bytes()) == name[-1].upper(), name

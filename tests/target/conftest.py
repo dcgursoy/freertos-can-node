@@ -95,6 +95,14 @@ def target_build() -> dict[str, Path]:
     return found
 
 
+@pytest.fixture(params=(*PAYLOAD_KINDS, "node"))
+def built_kind(request) -> str:
+    """Each raw payload target_build holds for both slots: a PAYLOAD_KINDS, then "node". A
+    fixture, because a test module cannot import this one by name: `conftest` is whichever
+    conftest.py pytest imported last, another directory's when several are given."""
+    return request.param
+
+
 class TargetBoard:
     """One board and its flash file (see the module's text)."""
 

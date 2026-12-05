@@ -111,6 +111,8 @@ check at `factory` and `stage` for `--target mps2-an385` and refuses such an ima
 node's own slot writer does not: it validates with plain lib/bootimg (app/app.c:1388-1393), as on
 the host, so a tester that sent the image linked for the wrong slot over UDS would get a download
 that completes and a trial the bootloader rejects at its next start, without an attempt used.
+The flasher refuses such an image before its erase only when asked to (`--slot-a/--slot-b` or
+`--check-linked-slot`, [diagnostics.md](diagnostics.md#the-programming-sequence-and-the-tester)).
 That stays a limit of this phase; the download over the bus is not part of it (see
 [the CAN stand-in](#the-can-stand-in-and-its-uart1-mirror)).
 
@@ -493,17 +495,20 @@ and runs every test labelled for the target, in two parts:
    division by zero, a bus fault, a stack overflow, a hang), which pass only if the runner
    reports each with its function and file:line.
 2. **Serially, through pytest** (marker `target`, [tests/target](../tests/target)): the link
-   contract of every ELF and raw payload; the boot scenarios with the test payloads of
-   [tests/cm3/payload](../tests/cm3/payload) and the fault-injection bootloaders; the FreeRTOS
-   self-test (time across a wrap from a task and an interrupt, a critical section against IRQ 31,
-   the log ring paced, flooded and with a task and an interrupt against each other, the
-   high-water mark of a known 600-byte frame, every fatal path); the CAN stand-in's test; UART1
-   as a TCP client of a listener on the host (QEMU connects as it starts, and does not start
-   without the listener); and the node scenarios: node A adopted for 40 s of guest time across
-   the tick wrap, its mirror decoded with the DBC and E2E, its stacks by both methods within
-   64 B, its build id the ELF's; node B staged, confirmed after its window and started confirmed
-   after a power-off; a faulting trial rolled back behind node A. The flash files are made by
-   the host's flash tool (the release preset's, which the script builds).
+   contract of every ELF and raw payload; the slot each raw payload and the node is linked for, by
+   `fcn_tools.image.linked_slot()` (lib/bootimg's checks of the vector table), and the flasher's
+   step `linked_slot` passing each node image for its own slot and refusing it for the other
+   ([test_linked_slot_cm3.py](../tests/target/test_linked_slot_cm3.py)); the boot scenarios with
+   the test payloads of [tests/cm3/payload](../tests/cm3/payload) and the fault-injection
+   bootloaders; the FreeRTOS self-test (time across a wrap from a task and an interrupt, a
+   critical section against IRQ 31, the log ring paced, flooded and with a task and an interrupt
+   against each other, the high-water mark of a known 600-byte frame, every fatal path); the CAN
+   stand-in's test; UART1 as a TCP client of a listener on the host (QEMU connects as it starts,
+   and does not start without the listener); and the node scenarios: node A adopted for 40 s of
+   guest time across the tick wrap, its mirror decoded with the DBC and E2E, its stacks by both
+   methods within 64 B, its build id the ELF's; node B staged, confirmed after its window and
+   started confirmed after a power-off; a faulting trial rolled back behind node A. The flash
+   files are made by the host's flash tool (the release preset's, which the script builds).
 
 A test asserts what happened, never how long it took, and waits for an outcome with a timeout far
 above what it needs. Without the cross toolchain, newlib or QEMU the script says so and exits 0;

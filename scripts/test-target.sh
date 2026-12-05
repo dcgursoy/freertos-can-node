@@ -10,24 +10,23 @@
 #     tools/cm3_run.py, and the planted defects of tests/cm3, which pass only if the runner
 #     reports each defect with its function and file:line;
 #  2. serially, through pytest (marker "target", tests/target): the link contract of the ELF
-#     files and the boot scenarios, the bootloader starting the test payloads of tests/cm3/payload
-#     from flash files made by the host's flash tool (built here from the release preset, the
-#     flash tool only), and the bootloader's answer to a failed check before the jump, with the
-#     fault-injection bootloaders of tests/cm3 (<build>/test-boot), and the FreeRTOS self-test
-#     (tests/cm3/rtos_selftest.c: time across a wrap, critical sections, the log ring, also with
-#     a task and an interrupt against each other, the high-water mark, each fatal path sending
-#     what the ring held before its FATAL line, each fatal reason read by the next start), the
-#     CAN stand-in's own test
-#     (tests/cm3/can_selftest.c: bus order, the refusal at 8 outstanding frames, the abort
-#     mark, invalid frames, the UART1 mirror), UART1 as a TCP client of a listener on the host
-#     (tests/target/test_qemu_cm3.py: QEMU connects as it starts, and does not start without
-#     the listener), and the node scenarios (the
-#     node linked for slot A and for slot B, <build>/node: node A adopted for 40 s across the
+#     files, the slot each built payload is linked for and the flasher's step linked_slot on the
+#     node (fcn_tools.image.linked_slot()), and the boot scenarios, the bootloader starting the
+#     test payloads of tests/cm3/payload from flash files made by the host's flash tool (built
+#     here from the release preset, the flash tool only), and the bootloader's answer to a failed
+#     check before the jump, with the fault-injection bootloaders of tests/cm3 (<build>/test-boot),
+#     and the FreeRTOS self-test (tests/cm3/rtos_selftest.c: time across a wrap, critical
+#     sections, the log ring, also with a task and an interrupt against each other, the high-water
+#     mark, each fatal path sending what the ring held before its FATAL line, each fatal reason
+#     read by the next start), the CAN stand-in's own test (tests/cm3/can_selftest.c: bus order,
+#     the refusal at 8 outstanding frames, the abort mark, invalid frames, the UART1 mirror),
+#     UART1 as a TCP client of a listener on the host (tests/target/test_qemu_cm3.py: QEMU
+#     connects as it starts, and does not start without the listener), and the node scenarios
+#     (the node linked for slot A and for slot B, <build>/node: node A adopted for 40 s across the
 #     tick wrap, its CAN frames read back from the UART1 mirror and decoded with the DBC and E2E,
 #     its stacks read by the node and from the stopped guest; node B staged and confirmed; a
 #     faulting trial rolled back behind node A). Serially, because QEMU runs without -icount: a
-#     loaded host can let a watchdog expire (the tests say "host load?" when one does
-#     unexpectedly).
+#     loaded host can let a watchdog expire (the tests say "host load?" when one does unexpectedly).
 #
 # Reports in <build>/test-results/: ctest-cm3.xml and pytest-target.xml (JUnit); per unit-test
 # program the QEMU command line, the program's output and the runner's report in cm3-runs/; per
@@ -70,8 +69,10 @@ FCN_CM3_LOG_DIR="$dir/test-results/cm3-runs" \
 
 # Part 2: the pytest tests of tests/target. The tools of this checkout, not an installed copy.
 python="$(fcn_python)"
-if ! "$python" -c 'import pytest, can' >/dev/null 2>&1; then
-    missing="pytest or python-can missing in $FCN_VENV (run scripts/setup-python.sh)"
+# The flasher's tests import udsoncan and can-isotp (fcn_tools.diag), not only python-can.
+if ! "$python" -c 'import pytest, can, udsoncan, isotp' >/dev/null 2>&1; then
+    missing="pytest, python-can, udsoncan or can-isotp missing in $FCN_VENV"
+    missing="$missing (run scripts/setup-python.sh)"
     if [[ "${FCN_REQUIRE_TARGET:-0}" == "1" ]]; then
         echo "target scenarios: $missing; FCN_REQUIRE_TARGET=1 makes that a failure" >&2
         exit 1

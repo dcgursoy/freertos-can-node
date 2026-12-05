@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """The update over the bus, as a tester makes it: python -m fcn_tools.flasher.
 
-    python -m fcn_tools.flasher --can SPEC IMAGE [--report PATH] [--address A]
+    python -m fcn_tools.flasher --can SPEC (IMAGE | --slot-a IMAGE --slot-b IMAGE)
+                                [--check-linked-slot] [--report PATH] [--address A]
                                 [--no-reset] [--no-confirm] [--trial-wait-s S] [--slow-link]
 
 IMAGE is an image file (python -m fcn_tools.image pack). The programming sequence of the node
@@ -10,6 +11,8 @@ IMAGE is an image file (python -m fcn_tools.image pack). The programming sequenc
   step                  request                                   expected answer
   boot_info             22 FD 00                                  the running slot: the target is
                                                                   the other one (or --address)
+  linked_slot           none: only with --slot-a/--slot-b or      the image's vector table is
+                        --check-linked-slot (below)               linked for the target slot
   default_session       10 01                                     50 01 ...: the sequence starts
                                                                   in the default session, whatever
                                                                   a tester before left (the node
@@ -47,6 +50,17 @@ IMAGE is an image file (python -m fcn_tools.image pack). The programming sequenc
 requests: each request waits as long as the node answers responsePending, up to a bound from
 the flash part's maximum times.
 
+An image for mps2-an385 (the Cortex-M3 node on QEMU) runs in place, so it is linked for one slot,
+and the node itself accepts one linked for the other: only its bootloader refuses it, after the
+download and the reset. --slot-a and --slot-b give the image linked for each slot, and the
+flasher downloads the one for the target slot, which boot_info finds; --check-linked-slot asks
+the same check of a single IMAGE. Either adds the step linked_slot after boot_info (and before
+any request that changes the node): fcn_tools.image.linked_slot(), lib/bootimg's checks of the
+payload's vector table, must name the target slot, or the step fails ("image linked for slot A,
+target slot B") and nothing is erased. Both are for mps2-an385 images only (a host image runs
+from either slot, and never takes the step), and --slot-a/--slot-b do not go with IMAGE or
+--address. Without them the flasher makes no such check and its steps are the host's.
+
 --slow-link is for a link slower than the bus between the tester and the node (the Cortex-M3
 node on QEMU, whose CAN frames cross a UART). It changes two waits, and with the first how a
 failed send is reported:
@@ -75,13 +89,17 @@ itself), "result" ("confirmed", "committed", "trial", or "failed") and the faile
 the flasher stopped between two steps on an error of its own, no failed step and "error"
 ("error" also says why the bus could not be closed after the sequence, if it could not); with
 --slow-link also "slow_link": true and "trial_poll_timeout_s" (a report without them used the
-host's defaults). Times are the tester's: they include the bus and both hosts.
+host's defaults); with --slot-a/--slot-b also "slot_images", each slot's image file, the image
+being the one downloaded (null before boot_info chose it); after the step linked_slot also
+"linked_slot", the slot the image is linked for (null for none). Times are the tester's: they
+include the bus and both hosts.
 
 EXIT STATUS: 0 for a result that is not "failed"; 1 when the flasher cannot start, before its
 first request and without a report: an argument it refuses (argparse's own status for that, 2,
 is not used), a report file that cannot be written, an image that cannot be read or is no
-image, a bus that cannot be opened (the report file is opened first, and removed again after
-these last two); 2 when the sequence failed, with its report: a step failed (a negative
+image, or not for mps2-an385 with --slot-a/--slot-b or --check-linked-slot, a bus that cannot
+be opened (the report file is opened first, and removed again after these last two); 2 when
+the sequence failed, with its report: a step failed (linked_slot among them; a negative
 response, a timeout, an answer that is not what the sequence needs: one udsoncan finds
 unexpected or invalid, or one the flasher cannot use; an error of the bus or the transport), or
 the flasher stopped between two steps on an error of its own, or the bus could not be closed
@@ -98,7 +116,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator, NoReturn, Sequence
+from typing import Any, Callable, Iterator, Mapping, NoReturn, Sequence
 
 import can
 import udsoncan
@@ -111,8 +129,10 @@ from . import image as image_format
 
 SCHEMA = "fcn.flash_report/1"
 
-#: The host's slots (platform/include/plat_flash.h, the layout): where each one starts.
-SLOT_ADDRESSES = {"A": 0x002000, "B": 0x102000}
+#: The slots (platform/common/flash_table.h, the layout, the same on both builds): where each
+#: one starts. fcn_tools.image's copy; tests/python/test_image.py holds it equal to
+#: fcn_tools.flash.SLOTS.
+SLOT_ADDRESSES = image_format.SLOT_ADDRESSES
 
 #: The data in a TransferData block: maxNumberOfBlockLength counts the SID and the counter.
 BLOCK_OVERHEAD = 2
@@ -149,9 +169,10 @@ class StepFailed(Exception):
 
 @dataclass
 class Report:
-    """What the flasher did; as_json() is the report's JSON."""
+    """What the flasher did; as_json() is the report's JSON. `image` is None only with
+    --slot-a/--slot-b before boot_info chose the image."""
     can: str
-    image: dict[str, Any]
+    image: dict[str, Any] | None
     steps: list[dict[str, Any]] = field(default_factory=list)
     blocks_s: list[float] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
@@ -343,25 +364,61 @@ def _bound_sends(connection: Any, timeout_s: float) -> None:
     connection.send = bounded
 
 
-def flash(spec: str, image_path: Path, address: int | None = None, reset: bool = True,
+def _images(image_path: Path | None, slot_images: Mapping[str, Path] | None,
+            address: int | None,
+            check_linked_slot: bool) -> dict[str, tuple[bytes, dict[str, Any]]]:
+    """The image for each target slot ("A", "B"; "?" for an --address that is no slot's), read
+    and described before the first request; ValueError for arguments that do not go together,
+    an image that is no image, or one that is not for mps2-an385 when its link is checked."""
+    if (image_path is None) == (slot_images is None):
+        raise ValueError("give an image, or the images for slot A and slot B")
+    if slot_images is None:
+        single = describe_image(image_path)
+        images = {"A": single, "B": single, "?": single}
+    else:
+        if sorted(slot_images) != sorted(SLOT_ADDRESSES):
+            raise ValueError(f"the images for slots {sorted(SLOT_ADDRESSES)}, not "
+                             f"{sorted(slot_images)}")
+        if address is not None:
+            raise ValueError("--address and --slot-a/--slot-b exclude each other: the running "
+                             "slot picks the image")
+        images = {slot: describe_image(path) for slot, path in slot_images.items()}
+    if slot_images is not None or check_linked_slot:
+        names = {number: name for name, number in image_format.TARGETS.items()}
+        for _, image in images.values():
+            if image["target"] != image_format.TARGETS["mps2-an385"]:
+                raise ValueError(f"{image['path']}: an image for target "
+                                 f"{names.get(image['target'], image['target'])}, not "
+                                 f"mps2-an385: only those are linked for a slot")
+    return images
+
+
+def flash(spec: str, image_path: Path | None, address: int | None = None, reset: bool = True,
           confirm: bool = True, trial_wait_s: float = TRIAL_WAIT_S, slow_link: bool = False,
-          trial_poll_timeout_s: float | None = None) -> Report:
+          trial_poll_timeout_s: float | None = None,
+          slot_images: Mapping[str, Path] | None = None,
+          check_linked_slot: bool = False) -> Report:
     """The programming sequence (see the module's text) on the bus `spec`; the report. A step
     that fails ends the sequence; the report says which. An error of the flasher between two
     steps ends it too, with result "failed" and the error in the report, and so does an error
     closing the bus after the sequence; KeyboardInterrupt and SystemExit go through. Before the
     first request it raises OSError or ValueError for an image that cannot be read or is no
-    image, and what fcn_tools.diag.connect() raises for a bus that cannot be opened
-    (ValueError, OSError, can.CanError).
+    image, ValueError for arguments that do not go together (see _images()), and what
+    fcn_tools.diag.connect() raises for a bus that cannot be opened (ValueError, OSError,
+    can.CanError).
 
     `slow_link` is --slow-link. `trial_poll_timeout_s` is wait_for_trial's wait for each answer;
     None is the link's: SLOW_LINK_TRIAL_POLL_TIMEOUT_S with `slow_link`, TRIAL_POLL_TIMEOUT_S
-    without. A report says both only when they are not the host's defaults."""
-    data, image = describe_image(image_path)
-    size = len(data)
+    without. A report says both only when they are not the host's defaults.
+
+    `slot_images` is --slot-a/--slot-b, {"A": path, "B": path}, given instead of `image_path`;
+    `check_linked_slot` is --check-linked-slot. Either makes the step linked_slot."""
+    images = _images(image_path, slot_images, address, check_linked_slot)
     if trial_poll_timeout_s is None:
         trial_poll_timeout_s = SLOW_LINK_TRIAL_POLL_TIMEOUT_S if slow_link else TRIAL_POLL_TIMEOUT_S
-    report = Report(can=spec, image=image)
+    report = Report(can=spec, image=images["A"][1] if slot_images is None else None)
+    if slot_images is not None:
+        report.extra["slot_images"] = {slot: str(slot_images[slot]) for slot in sorted(slot_images)}
     if slow_link:
         report.extra["slow_link"] = True
     if trial_poll_timeout_s != TRIAL_POLL_TIMEOUT_S:
@@ -369,8 +426,8 @@ def flash(spec: str, image_path: Path, address: int | None = None, reset: bool =
     with contextlib.ExitStack() as connection:
         client = connection.enter_context(connect(spec, slow_link))
         try:
-            _sequence(client, report, data, size, address, reset, confirm, trial_wait_s,
-                      trial_poll_timeout_s)
+            _sequence(client, report, images, address, reset, confirm, trial_wait_s,
+                      trial_poll_timeout_s, slot_images is not None or check_linked_slot)
         except StepFailed as failed:
             report.result = "failed"
             report.failed_step = report.steps[-1]["name"] if report.steps else str(failed)
@@ -387,9 +444,34 @@ def flash(spec: str, image_path: Path, address: int | None = None, reset: bool =
     return report
 
 
-def _sequence(client: udsoncan.client.Client, report: Report, data: bytes, size: int,
-              address: int | None, reset: bool, confirm: bool, trial_wait_s: float,
-              trial_poll_timeout_s: float) -> None:
+def _check_linked_slot(report: Report, data: bytes, target: str) -> None:
+    """The step linked_slot: the slot the image's payload is linked for, in the report, must be
+    `target`; StepFailed otherwise."""
+    header = image_format.decode_header(data[:image_format.HEADER_SIZE])
+    # lib/bootimg takes the payload's size from the header, not from the file. A file shorter
+    # than its header says is checked as the slot holds it after a download into erased flash:
+    # the bytes missing read 0xFF (and the node's check, whose digest covers them, accepts it
+    # only if that is its payload). A size no slot holds is not padded to: the node's check
+    # refuses it first. The slots of mps2-an385 have the host's size (flash_table.h).
+    size = min(header.payload_size, image_format.HOST_SLOT_SIZE - image_format.HEADER_SIZE)
+    payload = data[image_format.HEADER_SIZE:image_format.HEADER_SIZE + size].ljust(
+        size, bytes([image_format.ERASED]))
+    linked = image_format.linked_slot(payload)
+    report.extra["linked_slot"] = linked
+    if target not in SLOT_ADDRESSES:
+        raise StepFailed("the address is no slot's start: no slot to check the image's link "
+                         "against")
+    if linked != target:
+        why = ("" if linked is not None else
+               f" (lib/bootimg's check in slot {target}: "
+               f"{image_format.entry_check(payload, target)})")
+        raise StepFailed(f"image linked for slot {linked or 'none'}, target slot {target}{why}")
+
+
+def _sequence(client: udsoncan.client.Client, report: Report,
+              images: Mapping[str, tuple[bytes, dict[str, Any]]], address: int | None,
+              reset: bool, confirm: bool, trial_wait_s: float, trial_poll_timeout_s: float,
+              check_linked_slot: bool) -> None:
     before = run_step(report, "boot_info", lambda: diag.read_boot_info(client), "22 FD 00")
     report.extra["boot_info_before"] = before.as_dict()
     if address is None:
@@ -401,6 +483,10 @@ def _sequence(client: udsoncan.client.Client, report: Report, data: bytes, size:
     else:
         target = next((name for name, start in SLOT_ADDRESSES.items() if start == address), "?")
     report.extra.update(slot=target, address=address)
+    data, report.image = images[target]
+    size = len(data)
+    if check_linked_slot:
+        run_step(report, "linked_slot", lambda: _check_linked_slot(report, data, target))
     location = MemoryLocation(address=address, memorysize=size, address_format=32,
                               memorysize_format=32)
     run_step(report, "default_session", lambda: client.change_session(1), "10 01")
@@ -511,9 +597,18 @@ def _address(text: str) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _Parser(prog="python -m fcn_tools.flasher",
                      description="Update the node over the bus (UDS download).")
-    parser.add_argument("image", type=Path, help="image file (python -m fcn_tools.image pack)")
+    parser.add_argument("image", type=Path, nargs="?",
+                        help="image file (python -m fcn_tools.image pack)")
     parser.add_argument("--can", required=True, help="the bus: udp[:<base port>] or "
                                                      "socketcan:<interface>")
+    parser.add_argument("--slot-a", type=Path, metavar="IMAGE",
+                        help="instead of IMAGE: the mps2-an385 image linked for slot A, "
+                             "downloaded when slot A is the target (with --slot-b)")
+    parser.add_argument("--slot-b", type=Path, metavar="IMAGE",
+                        help="the same for slot B (with --slot-a)")
+    parser.add_argument("--check-linked-slot", action="store_true",
+                        help="check that IMAGE (mps2-an385) is linked for the target slot "
+                             "before erasing it (always done with --slot-a/--slot-b)")
     parser.add_argument("--report", type=Path, help="write the JSON report here (default stdout)")
     parser.add_argument("--address", type=_address,
                         help="the slot's start address (default: the slot that does not run)")
@@ -530,6 +625,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                              f"{SLOW_LINK_TRIAL_POLL_TIMEOUT_S:g} s for each answer while "
                              "waiting for the trial")
     args = parser.parse_args(argv)
+    pair = None
+    if args.slot_a is not None or args.slot_b is not None:
+        if args.image is not None:
+            parser.error("IMAGE and --slot-a/--slot-b exclude each other")
+        if args.slot_a is None or args.slot_b is None:
+            parser.error("--slot-a and --slot-b go together")
+        if args.address is not None:
+            parser.error("--address and --slot-a/--slot-b exclude each other: the running "
+                         "slot picks the image")
+        pair = {"A": args.slot_a, "B": args.slot_b}
+    elif args.image is None:
+        parser.error("give IMAGE, or --slot-a IMAGE and --slot-b IMAGE")
     with contextlib.ExitStack() as files:
         out = sys.stdout
         try:
@@ -539,7 +646,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 out = files.enter_context(args.report.open("w"))
             report = flash(args.can, args.image, address=args.address, reset=not args.no_reset,
                            confirm=not args.no_confirm, trial_wait_s=args.trial_wait_s,
-                           slow_link=args.slow_link)
+                           slow_link=args.slow_link, slot_images=pair,
+                           check_linked_slot=args.check_linked_slot)
         except (OSError, ValueError, can.CanError) as error:
             print(f"fcn_tools.flasher: {error}", file=sys.stderr)
             if out is not sys.stdout:       # the image or the bus: nothing was sent, no report

@@ -507,10 +507,14 @@ def download(uds: Uds, data: bytes, address: int = SLOT_B, *, sessions: bool = T
 FLASHER_TIMEOUT_S = 240.0
 
 
-def run_flasher(can_spec: str, image: Path, report: Path, *options: str) -> tuple[int, dict, str]:
-    """python -m fcn_tools.flasher; its exit status, its report and what it wrote to stderr."""
+def run_flasher(can_spec: str, image: Path | None, report: Path,
+                *options: str) -> tuple[int, dict, str]:
+    """python -m fcn_tools.flasher; its exit status, its report and what it wrote to stderr.
+    `image` None gives the flasher no IMAGE, for options that name the images instead
+    (run_flasher(spec, None, report, "--slot-a", A, "--slot-b", B))."""
+    positional = [] if image is None else [str(image)]
     done = subprocess.run([sys.executable, "-m", "fcn_tools.flasher", "--can", can_spec,
-                           "--report", str(report), *options, str(image)],
+                           "--report", str(report), *options, *positional],
                           capture_output=True, text=True, timeout=FLASHER_TIMEOUT_S, check=False)
     print(done.stderr)
     loaded = json.loads(report.read_text()) if report.exists() else {}

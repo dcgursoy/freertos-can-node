@@ -18,6 +18,13 @@ A file given to info or verify stands for the content of a slot, from byte `--of
 file on (a flash file holds several slots): the slot's bytes that lie beyond the end of the file
 are taken as erased (0xFF), as they are in a slot that was erased before the image was written,
 and bytes of the file beyond the slot are not read.
+
+An image for mps2-an385 (the Cortex-M3 on QEMU, docs/target.md) runs in place from its slot, so
+its payload is linked for one slot. entry_check() makes lib/bootimg's checks of the vector table
+at the start of a payload (lib/bootimg/bootimg_entry.h, checks 1 to 6), and linked_slot() names
+the slot for which they pass: a second implementation as well, written from that header's text,
+which tests/python/test_image.py holds against lib/bootimg's verdicts through fcn_flash. The
+flasher's --slot-a/--slot-b and --check-linked-slot use it before a download.
 """
 from __future__ import annotations
 
@@ -214,6 +221,63 @@ def verify(slot: bytes, slot_size: int = HOST_SLOT_SIZE,
     if hashlib.sha256(payload).digest() != header.payload_sha256:
         return verdict(Status.BAD_DIGEST)
     return verdict(Status.OK)
+
+
+# ------------------------------------------------------------------------------------ mps2-an385
+
+#: Where the slots start in the device (platform/common/flash_table.h: both builds have the
+#: host's layout). fcn_tools.flash.SLOTS is a second copy, held equal to this one by
+#: tests/python/test_image.py.
+SLOT_ADDRESSES = {"A": 0x002000, "B": 0x102000}
+#: The AN385's map as lib/bootimg is given it (bootimg_entry_map_t; platform/cm3/cm3_flash.c and
+#: flash_tool.c's AN385_MAP): the CPU address of device address 0, the first byte of the RAM (a
+#: stack pointer lies above it), the highest initial stack pointer (the retained cell's start).
+MPS2_CPU_BASE = 0x21000000
+MPS2_RAM_START = 0x20000000
+MPS2_STACK_LIMIT = 0x2001FF00
+#: The vector table at the start of a payload: 16 exceptions and the 32 interrupts of the
+#: AN385's NVIC, one little-endian word each; VTOR needs it aligned to its size rounded up to a
+#: power of two.
+TABLE_WORDS = 48
+TABLE_SIZE = TABLE_WORDS * 4
+TABLE_ALIGN = 256
+
+
+def _in_code(word: int, table: int, payload_size: int) -> bool:
+    """`word` is a Thumb address (odd) in the payload's code: after the table, before its end."""
+    return bool(word & 1) and TABLE_SIZE <= (word & ~1) - table < payload_size
+
+
+def entry_check(payload: bytes, slot: str) -> str:
+    """lib/bootimg's checks 1 to 6 (bootimg_entry.h, THE VECTOR TABLE) of `payload` in `slot`
+    ("A" or "B"), its table at MPS2_CPU_BASE + the slot's address + HEADER_SIZE, in their
+    order: "ok", or the name bootimg_entry_status_name() gives the first that fails
+    ("table_align", "payload_size", "stack", "reset", "handler", "vector")."""
+    table = MPS2_CPU_BASE + SLOT_ADDRESSES[slot] + HEADER_SIZE
+    size = len(payload)
+    if table % TABLE_ALIGN != 0:
+        return "table_align"
+    if size <= TABLE_SIZE:
+        return "payload_size"
+    words = struct.unpack_from(f"<{TABLE_WORDS}I", payload)
+    stack, reset = words[0], words[1]
+    if stack % 8 != 0 or not MPS2_RAM_START < stack <= MPS2_STACK_LIMIT:
+        return "stack"
+    if not _in_code(reset, table, size):
+        return "reset"
+    if words[2] == 0 or words[3] == 0:
+        return "handler"
+    if any(word != 0 and not _in_code(word, table, size) for word in words[2:]):
+        return "vector"
+    return "ok"
+
+
+def linked_slot(payload: bytes) -> str | None:
+    """The slot an mps2-an385 payload is linked for: the one in which its vector table passes
+    lib/bootimg's checks (entry_check()), so that the bootloader can start it from there; None
+    when it passes them in neither. A payload that fits into a slot passes them in one slot at
+    most: its reset handler lies in its code, and the other slot's code lies 1 MiB away."""
+    return next((slot for slot in SLOT_ADDRESSES if entry_check(payload, slot) == "ok"), None)
 
 
 # ------------------------------------------------------------------------------------ command line

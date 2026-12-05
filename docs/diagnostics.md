@@ -598,13 +598,14 @@ times: eraseMemory sectors × 400 ms + 409 ms + 10 s, the check (size / 64 + 8) 
 10 s (0.1 ms per validation step on a Cortex-M3 is an assumed design figure), a block (pages + 1)
 × 3 ms + 10 s, anything else 10 s.
 
-**The flasher**, `python -m fcn_tools.flasher --can SPEC IMAGE [--report PATH] [--address A]
-[--no-reset] [--no-confirm] [--trial-wait-s S] [--slow-link]`, makes the sequence step by step
-and times each:
+**The flasher**, `python -m fcn_tools.flasher --can SPEC (IMAGE | --slot-a IMAGE --slot-b IMAGE)
+[--check-linked-slot] [--report PATH] [--address A] [--no-reset] [--no-confirm]
+[--trial-wait-s S] [--slow-link]`, makes the sequence step by step and times each:
 
 | Step | Request | Answer |
 |---|---|---|
 | boot_info | `22 FD 00` | the running slot: the target is the other one (or `--address`) |
+| linked_slot | none; only with `--slot-a/--slot-b` or `--check-linked-slot` (below) | the image is linked for the target slot |
 | default_session | `10 01` | `50 01 00 32 01 F4`: the sequence starts in the default session, whatever a tester before left (programming is entered from extended only) |
 | extended_session | `10 03` | `50 03 00 32 01 F4` |
 | programming_session | `10 02` | `50 02 00 32 01 F4` |
@@ -681,6 +682,27 @@ read_version, as above. The report then says `"slow_link": true` and `"trial_pol
 tests/python/test_flasher.py shows each wait failing without the option: against a node that takes a
 frame every 9 ms, a TransferData fails on P2client, and against a trial that answers each `22 FD 00`
 120 ms late, read_version fails (both figures are the tests' own).
+
+**`--slot-a/--slot-b` and `--check-linked-slot`** are for images of mps2-an385, which run in place
+and so are linked for one slot. The node accepts an image linked for the other slot at download
+(its slot writer validates the image as on the host, not its vector table: docs/target.md), and
+only the bootloader refuses it, after the reset. `--slot-a IMAGE --slot-b IMAGE`, given instead
+of IMAGE and without `--address`, name the image linked for each slot, and the flasher downloads
+the one for the target slot that boot_info finds; `--check-linked-slot` asks the same of a single
+IMAGE. Either adds the step linked_slot after boot_info and before any request that changes the
+node: `fcn_tools.image.linked_slot()`, lib/bootimg's checks of the payload's vector table written
+again in Python (lib/bootimg/bootimg_entry.h, held against lib/bootimg through fcn_flash in
+tests/python/test_image.py), must name the target slot. If it does not, the step fails
+(`image linked for slot A, target slot B`), with exit status 2 and the report, and nothing is
+erased. The report has `linked_slot` (the slot found, or null) whenever the step ran and, with
+the pair, `slot_images`; its `image` is the one chosen (null if the sequence ended before
+boot_info chose it). A host image runs from either slot, so asking either option of one is an
+argument the flasher refuses (status 1). Without them the steps are the host's above and no
+image is checked for its slot: the system tests' `data-mps2` (random bytes packed for
+mps2-an385, linked for no slot) still reaches the erase, and the host node refuses it at the
+check because of its target (tests/system/test_download_faults.py); a Cortex-M3 node would
+accept it, and only its bootloader would refuse it. tests/python/test_flasher.py shows a swapped
+pair refused before the erase request and that `data-mps2` reaches the erase without the option.
 
 **One download, measured.** The release node of 244,368 bytes (stripped, with its header), 239
 blocks, over the UDP bus: the report of `test_a_download_confirms_the_new_image[udp]` in the

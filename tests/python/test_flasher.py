@@ -14,15 +14,28 @@ TransferData request to a node behind a slow link (can-isotp's stack on a UDP bu
 every 9 ms) outlasts P2client unless P2client starts after the send, and a trial that answers
 each 22 FD 00 120 ms late fails read_version unless each answer is awaited 0.5 s; with it, a
 flow control that never comes fails the step as a send failure, and a send to a stack that an
-error of the bus ended fails it within the send's bound. The node itself is the system tests'
-(tests/system/test_download.py)."""
+error of the bus ended fails it within the send's bound. And the linked-slot check of an
+mps2-an385 image (--slot-a/--slot-b, --check-linked-slot), against a node on a UDP bus that
+answers 22 FD 00 and refuses the erase: a swapped pair is refused at linked_slot before any
+erase request (through tester.run_flasher() without an IMAGE), a correct pair goes on to the
+erase with the target slot's image, and the system tests' random "data-mps2" image reaches the
+erase without the option and stops at linked_slot with it; arguments that do not go together
+(on the command line and in flash()) and host images are refused before the bus is opened, a
+file shorter than its header says is checked at the header's size, as lib/bootimg checks it,
+and a header size no slot holds at a slot's size, in a process that cannot allocate the
+header's. The report of a single IMAGE names it also when the sequence ends at boot_info. The
+node itself is the system tests' (tests/system/test_download.py)."""
 from __future__ import annotations
 
 import contextlib
 import errno
 import json
+import random
+import subprocess
+import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Iterator
@@ -37,9 +50,11 @@ from udsoncan.exceptions import (InvalidResponseException, NegativeResponseExcep
                                  TimeoutException, UnexpectedResponseException)
 
 from fcn_tools import bus as bus_module
-from fcn_tools import diag, flasher
+from fcn_tools import diag, flasher, paths, tester
 from fcn_tools import image as image_format
+from fcn_tools.bench import DATA_SEED
 from fcn_tools.ports import PortAllocator
+from test_image import m3_payload
 
 
 def boot_info_bytes(slot: int, mode: int, attempt: int, state: int, version: int,
@@ -485,8 +500,12 @@ class SlowLinkNode:
             if request is None:
                 continue
             self.requests.append(bytes(request))
-            if request[0] == 0x36:
-                self.stack.send(bytes([0x76, request[1]]))
+            answer = self.answer(bytes(request))
+            if answer is not None:
+                self.stack.send(answer)
+
+    def answer(self, request: bytes) -> bytes | None:
+        return bytes([0x76, request[1]]) if request[0] == 0x36 else None
 
     def __enter__(self) -> SlowLinkNode:
         self.stack.start()
@@ -666,6 +685,280 @@ def test_a_stack_ended_by_an_error_of_the_bus_fails_wait_for_trial_in_bounded_ti
     else:
         assert isinstance(outcome["cause"], flasher.StepFailed)
         assert record["error"].startswith("no trial in slot B within 1.0 s")
+
+
+class RunningNode(SlowLinkNode):
+    """The node before a download, on a UDP bus, taking frames as they come: 22 FD 00 says that
+    `running` runs (confirmed, 1.0.0), each session request is granted, and every other request,
+    the erase among them, is refused with 7F <SID> 22 after it was recorded, so a sequence ends
+    at the erase. Enough for the steps up to the erase, between which the linked-slot check
+    stands."""
+
+    def __init__(self, spec: str, running: str = "A") -> None:
+        super().__init__(spec, per_frame_s=0.0)
+        self.running = running
+
+    def answer(self, request: bytes) -> bytes | None:
+        if request == bytes([0x22, 0xFD, 0x00]):
+            return bytes([0x62, 0xFD, 0x00]) + boot_info_bytes("AB".index(self.running), 1, 0, 0,
+                                                               0x01000000)
+        if request[0] == 0x10:
+            return bytes([0x50, request[1], 0x00, 0x32, 0x01, 0xF4])
+        return bytes([0x7F, request[0], 0x22])
+
+    def erase_requests(self) -> list[bytes]:
+        start = bytes([0x31, 0x01]) + diag.RID_ERASE_MEMORY.to_bytes(2, "big")
+        return [request for request in self.requests if request.startswith(start)]
+
+
+#: The host's steps up to the erase, without the linked-slot check.
+STEPS_TO_ERASE = ["boot_info", "default_session", "extended_session", "programming_session",
+                  "erase"]
+BOOT_INFO_REQUEST = bytes([0x22, 0xFD, 0x00])
+
+
+@pytest.fixture
+def m3_images(tmp_path) -> dict[str, Path]:
+    """An mps2-an385 image (1.1.0) linked for each slot: the cm3 build's node when it was built
+    (fcn_node_cm3_a.bin and _b.bin), else test_image.m3_payload()'s with 512 bytes of code.
+    Slot B's payload ends in 256 more bytes of 0xFF, as erased flash reads: no word of its
+    vector table changes, so it is linked for the same slot, and an erase's size tells the two
+    images apart also when they are the built nodes, which can have the same size."""
+    built = {slot: paths.cm3_node(slot.lower()) for slot in "AB"}
+    images = {}
+    for slot in "AB":
+        payload = (built[slot].read_bytes() if all(path.is_file() for path in built.values())
+                   else m3_payload(slot, code=512)) + bytes([0xFF]) * 256 * "AB".index(slot)
+        assert image_format.linked_slot(payload) == slot
+        images[slot] = tmp_path / f"linked-{slot.lower()}.img"
+        images[slot].write_bytes(image_format.pack(payload, image_format.parse_version("1.1.0"),
+                                                   image_format.TARGETS["mps2-an385"]))
+    return images
+
+
+def _names(report: dict) -> list[str]:
+    return [step["name"] for step in report["steps"]]
+
+
+def test_a_swapped_pair_is_refused_at_linked_slot_before_anything_is_erased(udp_spec, m3_images,
+                                                                           tmp_path):
+    # Slot A runs, so slot B is the target, and the image given for slot B is linked for slot A.
+    # Through tester.run_flasher() without an IMAGE, as a target test runs it.
+    path = tmp_path / "report.json"
+    with RunningNode(udp_spec, running="A") as node:
+        status, report, err = tester.run_flasher(udp_spec, None, path, "--slot-a",
+                                                 str(m3_images["B"]), "--slot-b",
+                                                 str(m3_images["A"]))
+    assert status == 2, err
+    assert (report["result"], report["failed_step"]) == ("failed", "linked_slot")
+    assert _names(report) == ["boot_info", "linked_slot"]
+    record = report["steps"][-1]
+    assert (record["ok"], record["error"]) == (False, "image linked for slot A, target slot B")
+    assert (report["slot"], report["linked_slot"]) == ("B", "A")
+    assert report["image"]["path"] == str(m3_images["A"])
+    assert report["slot_images"] == {"A": str(m3_images["B"]), "B": str(m3_images["A"])}
+    assert node.requests == [BOOT_INFO_REQUEST]       # nothing after it, no erase request
+    assert "FAILED image linked for slot A, target slot B" in err
+
+
+@pytest.mark.parametrize("running", ["A", "B"])
+def test_a_correct_pair_passes_linked_slot_and_the_target_slots_image_goes_on_to_the_erase(
+        udp_spec, m3_images, tmp_path, running):
+    target = "B" if running == "A" else "A"
+    path = tmp_path / "report.json"
+    with RunningNode(udp_spec, running=running) as node:
+        status = flasher.main(["--can", udp_spec, "--report", str(path), "--no-reset",
+                               "--slot-a", str(m3_images["A"]), "--slot-b", str(m3_images["B"])])
+    report = json.loads(path.read_text())
+    # The fake node refuses the erase: the sequence went past linked_slot to it.
+    assert (status, report["failed_step"]) == (2, "erase")
+    assert _names(report) == ["boot_info", "linked_slot", *STEPS_TO_ERASE[1:]]
+    assert all(step["ok"] for step in report["steps"][:-1])
+    assert (report["slot"], report["linked_slot"]) == (target, target)
+    assert report["image"]["path"] == str(m3_images[target])
+    size = m3_images[target].stat().st_size
+    assert node.erase_requests() == [
+        bytes([0x31, 0x01, 0xFF, 0x00, 0x44]) + flasher.SLOT_ADDRESSES[target].to_bytes(4, "big")
+        + size.to_bytes(4, "big")]
+
+
+def test_a_random_mps2_payload_reaches_the_erase_without_the_option_and_stops_at_linked_slot(
+        udp_spec, tmp_path, capsys):
+    # The system tests' "data-mps2" (fcn_tools.bench.make_images): random bytes packed for
+    # mps2-an385, which tests/system/test_download_faults.py downloads with the flasher's
+    # defaults and the node refuses at the check. Without the option the flasher must still
+    # send it (here up to the erase request); with --check-linked-slot it stops before.
+    payload = random.Random(DATA_SEED).randbytes(tester.DATA_PAYLOAD_SIZE)
+    data_mps2 = tmp_path / "data-mps2.img"
+    data_mps2.write_bytes(image_format.pack(payload, image_format.parse_version("1.5.0"),
+                                            image_format.TARGETS["mps2-an385"]))
+    path = tmp_path / "report.json"
+    argv = ["--can", udp_spec, "--report", str(path), "--no-reset"]
+    with RunningNode(udp_spec, running="A") as node:
+        assert flasher.main([*argv, str(data_mps2)]) == 2
+        report = json.loads(path.read_text())
+        assert (_names(report), report["failed_step"]) == (STEPS_TO_ERASE, "erase")
+        assert "linked_slot" not in report and "slot_images" not in report
+        assert len(node.erase_requests()) == 1
+        node.requests.clear()
+        assert flasher.main([*argv, "--check-linked-slot", str(data_mps2)]) == 2
+        report = json.loads(path.read_text())
+        assert (_names(report), report["failed_step"]) == (["boot_info", "linked_slot"],
+                                                           "linked_slot")
+        assert report["steps"][-1]["error"] == ("image linked for slot none, target slot B "
+                                                "(lib/bootimg's check in slot B: stack)")
+        assert report["linked_slot"] is None
+        assert node.requests == [BOOT_INFO_REQUEST]
+    assert "FAILED image linked for slot none, target slot B" in capsys.readouterr().err
+
+
+def test_with_the_option_the_hosts_steps_have_linked_slot_after_boot_info(fake, m3_images):
+    report = flasher.flash("udp:1", m3_images["B"], check_linked_slot=True).as_json()
+    assert report["result"] == "confirmed"
+    assert _names(report) == [
+        "boot_info", "linked_slot", "default_session", "extended_session", "programming_session",
+        "erase", "request_download", "transfer", "transfer_exit", "check", "ecu_reset",
+        "wait_for_trial", "read_version", "extended_session_trial", "confirm",
+        "boot_info_confirmed"]
+    assert report["linked_slot"] == "B" and "slot_images" not in report
+    # --address names the target: an address that is no slot's start has no slot to check.
+    fake.calls.clear()
+    report = flasher.flash("udp:1", m3_images["B"], address=0x5000,
+                           check_linked_slot=True).as_json()
+    assert (report["failed_step"], report["slot"]) == ("linked_slot", "?")
+    assert report["steps"][-1]["error"].startswith("the address is no slot's start")
+    assert [call[0] for call in fake.calls] == ["did_FD00"]
+    # A pair on a node without a hand-off: no target slot, so no image was chosen.
+    fake.answers["did_FD00"] = lambda: SimpleNamespace(service_data=SimpleNamespace(
+        values={diag.DID_BOOT_INFO: boot_info_bytes(0, 0, 0, 0, 0, handoff=False)}))
+    report = flasher.flash("udp:1", None, slot_images=m3_images).as_json()
+    assert report["failed_step"] == "target_slot" and report["image"] is None
+    assert report["slot_images"] == {slot: str(m3_images[slot]) for slot in "AB"}
+
+
+@pytest.mark.parametrize("case, message", [
+    ("image-and-pair", "IMAGE and --slot-a/--slot-b exclude each other"),
+    ("slot-a-alone", "--slot-a and --slot-b go together"),
+    ("slot-b-alone", "--slot-a and --slot-b go together"),
+    ("pair-and-address", "--address and --slot-a/--slot-b exclude each other"),
+    ("no-image", "give IMAGE, or --slot-a IMAGE and --slot-b IMAGE"),
+])
+def test_slot_images_that_do_not_go_together_are_status_1_before_any_request(
+        fake, m3_images, capsys, case, message):
+    a, b = str(m3_images["A"]), str(m3_images["B"])
+    arguments = {"image-and-pair": ["--slot-a", a, "--slot-b", b, a],
+                 "slot-a-alone": ["--slot-a", a], "slot-b-alone": ["--slot-b", b],
+                 "pair-and-address": ["--slot-a", a, "--slot-b", b, "--address", "0x2000"],
+                 "no-image": ["--check-linked-slot"]}[case]
+    with pytest.raises(SystemExit) as stopped:
+        flasher.main(["--can", "udp:1", *arguments])
+    assert stopped.value.code == 1
+    assert fake.calls == [] and not hasattr(fake, "spec")
+    assert f"python -m fcn_tools.flasher: error: {message}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("options", [["--slot-a", "{host}", "--slot-b", "{m3}"],
+                                     ["--slot-a", "{m3}", "--slot-b", "{host}"],
+                                     ["--check-linked-slot", "{host}"]],
+                         ids=["host-for-a", "host-for-b", "host-checked"])
+def test_a_host_image_is_never_checked_for_a_slot_and_is_status_1(fake, m3_images, image_file,
+                                                                  tmp_path, capsys, options):
+    # A host image runs from either slot: the check is for mps2-an385 images only, so asking it
+    # of a host image is an argument the flasher refuses, before the bus is opened.
+    report = tmp_path / "report.json"
+    argv = [option.format(host=image_file, m3=m3_images["B"]) for option in options]
+    assert flasher.main(["--can", "udp:1", "--report", str(report), *argv]) == 1
+    assert fake.calls == [] and not hasattr(fake, "spec") and not report.exists()
+    assert (f"fcn_tools.flasher: {image_file}: an image for target host, not mps2-an385"
+            in capsys.readouterr().err)
+
+
+@pytest.mark.parametrize("case, message", [
+    ("image-and-pair", "give an image, or the images for slot A and slot B"),
+    ("neither", "give an image, or the images for slot A and slot B"),
+    ("slot-a-alone", r"the images for slots \['A', 'B'\], not \['A'\]"),
+    ("pair-and-address", "--address and --slot-a/--slot-b exclude each other"),
+])
+def test_flash_refuses_slot_images_that_do_not_go_together_before_the_bus_is_opened(
+        fake, m3_images, case, message):
+    # main() refuses the command-line forms first (above); flash() refuses them for a caller of
+    # the function.
+    image_path, options = {
+        "image-and-pair": (m3_images["A"], {"slot_images": m3_images}),
+        "neither": (None, {}),
+        "slot-a-alone": (None, {"slot_images": {"A": m3_images["A"]}}),
+        "pair-and-address": (None, {"slot_images": m3_images, "address": 0x2000}),
+    }[case]
+    with pytest.raises(ValueError, match=message):
+        flasher.flash("udp:1", image_path, **options)
+    assert fake.calls == [] and not hasattr(fake, "spec")
+
+
+def test_a_file_shorter_than_its_header_says_is_checked_at_the_headers_size(tmp_path):
+    # lib/bootimg takes the payload's size from the header. Word 47 points at the payload's
+    # last byte, and the file ends 16 bytes before it, the payload's trailing 0xFF bytes cut
+    # off: the node's check accepts the file (the bytes missing read 0xFF in erased flash), and
+    # the bootloader would find the vector in the code. Checked at the file's length, the
+    # vector would lie outside the payload, and the image would be linked for no slot.
+    first = (image_format.MPS2_CPU_BASE + image_format.SLOT_ADDRESSES["B"]
+             + image_format.HEADER_SIZE + image_format.TABLE_SIZE)
+    table = m3_payload("B")[:image_format.TABLE_SIZE]
+    code = bytes(range(256)) + bytes(240) + bytes([0xFF]) * 16
+    last = (first + len(code) - 1) | 1
+    payload = table[:47 * 4] + last.to_bytes(4, "little") + code
+    data = image_format.pack(payload, image_format.parse_version("1.1.0"),
+                             image_format.TARGETS["mps2-an385"])[:-16]
+    assert image_format.verify(data, target=image_format.TARGETS["mps2-an385"]).status \
+        == image_format.Status.OK
+    assert image_format.linked_slot(data[image_format.HEADER_SIZE:]) is None
+    report = flasher.Report(can="udp:1", image=None)
+    flasher._check_linked_slot(report, data, "B")    # noqa: SLF001 (the step's own function)
+    assert report.extra["linked_slot"] == "B"
+
+
+#: The address space of the process in the next test: far below the 4 GiB of a payload padded
+#: to a size of 0xFFFFFFFF, far above what Python and the flasher's imports take.
+CHECK_ADDRESS_SPACE = 1 << 30
+
+
+def test_a_header_size_no_slot_holds_is_checked_at_a_slots_size_without_allocating_it(
+        tmp_path):
+    # The header says 0xFFFFFFFF bytes and the file holds a payload with a valid table for
+    # slot B. The node's check refuses the size; the step must still give a verdict, padding
+    # the payload to a slot's size at most. Padded to the header's size it would need 4 GiB:
+    # in a process limited to CHECK_ADDRESS_SPACE that is a MemoryError, not a long wait or a
+    # host out of memory.
+    payload = m3_payload("B")
+    header = replace(image_format.make_header(payload, image_format.parse_version("1.1.0"),
+                                              image_format.TARGETS["mps2-an385"]),
+                     payload_size=0xFFFFFFFF)
+    path = tmp_path / "huge.img"
+    path.write_bytes(image_format.encode_header(header) + payload)
+    assert image_format.verify(path.read_bytes(),
+                               target=image_format.TARGETS["mps2-an385"]).status \
+        == image_format.Status.BAD_PAYLOAD_SIZE
+    script = ("import resource, sys\n"
+              "from pathlib import Path\n"
+              "from fcn_tools import flasher\n"
+              f"resource.setrlimit(resource.RLIMIT_AS, ({CHECK_ADDRESS_SPACE}, "
+              f"{CHECK_ADDRESS_SPACE}))\n"
+              "report = flasher.Report(can='none', image=None)\n"
+              "flasher._check_linked_slot(report, Path(sys.argv[1]).read_bytes(), 'B')\n"
+              "print(report.extra['linked_slot'])\n")
+    done = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert (done.returncode, done.stdout) == (0, "B\n"), done.stderr
+
+
+def test_the_report_of_a_single_image_names_it_when_the_sequence_ends_at_boot_info(
+        fake, image_file):
+    # The image is read before the first request, and the report says which one the sequence
+    # was for even when boot_info, its first step, fails.
+    fake.answers["did_FD00"] = _raising(_negative(udsoncan.services.ReadDataByIdentifier, 0x22))
+    report = flasher.flash("udp:1", image_file).as_json()
+    assert (report["failed_step"], _names(report)) == ("boot_info", ["boot_info"])
+    assert report["image"]["path"] == str(image_file)
+    assert report["image"]["size"] == image_file.stat().st_size
 
 
 def test_a_trial_of_another_version_fails(fake, image_file):
