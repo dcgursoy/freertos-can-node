@@ -10,6 +10,16 @@ void cm3_uart_start(uint32_t base)
     }
 }
 
+void cm3_uart_enable_rx(uint32_t base)
+{
+    /* The divisor first, as for the transmitter (QEMU itself warns only when a transmitter is
+     * enabled with a divisor below 16). */
+    if (UART_BAUDDIV(base) < 16U) {
+        UART_BAUDDIV(base) = UART_BAUDDIV_115200;
+    }
+    UART_CTRL(base) = UART_CTRL(base) | UART_CTRL_RX_EN | UART_CTRL_RX_INTEN;
+}
+
 static void put_byte(uint32_t base, char byte)
 {
     while ((UART_STATE(base) & UART_STATE_TXFULL) != 0U) {

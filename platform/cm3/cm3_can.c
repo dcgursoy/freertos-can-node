@@ -10,7 +10,10 @@
  * driver's task pops. The mirror's byte ring has one producer, IRQ 31, and one consumer, UART1's
  * transmit interrupt (lower priority, so it never interrupts the producer): the producer writes
  * the bytes and then the head count, the consumer reads the head count and then the bytes, each
- * a volatile access, and each count is one 32-bit word, read and written whole.
+ * a volatile access, and each count is one 32-bit word, read and written whole. The link's
+ * decoder belongs to UART1's receive interrupt alone. The counts are written by IRQ 31, UART1's
+ * receive interrupt (both at CM3_PRIO_CAN, so neither interrupts the other) and the task side
+ * inside its critical section, which holds both off.
  */
 #include "cm3_can.h"
 
@@ -64,6 +67,8 @@ static volatile uint32_t s_mirror_tail; /* UART1's drain's */
 
 static cm3_can_stats_t s_stats;
 
+static cm3_link_decoder_t s_link_rx; /* UART1's receive interrupt's */
+
 /* --------------------------------------------------------------------------------- the mirror */
 
 /* IRQ 31 only: one frame into the mirror's ring, whole or not at all. */
@@ -101,6 +106,37 @@ void UART1_TX_Handler(void)
         UART_DATA(UART1_BASE) = (uint32_t)s_mirror[tail & MIRROR_MASK];
         tail++;
         s_mirror_tail = tail;
+    }
+}
+
+/* --------------------------------------------------------------------- the link's receive side */
+
+void UART1_RX_Handler(void)
+{
+    cm3_link_packet_t packet;
+
+    /* THE ORDER IS A RULE: clear INTSTATUS.RX first, then read DATA while STATE.RXFULL. QEMU's
+     * model (cm3_regs.h, The interrupts) holds the line at INTSTATUS.RX and offers its next byte
+     * only once DATA has been read. Read first and clear after, and a byte that arrives between
+     * the last read and the clear has its INTSTATUS.RX cleared with RXFULL still set: the line
+     * stays low, the model offers nothing more, and the link is dead for good. A probe of M8's
+     * design stage measured exactly that with the other order: the link stalled, 0 of 50 acked.
+     * Cleared first, a byte that arrives during or after the loop sets INTSTATUS.RX again and
+     * the interrupt comes back; at worst it finds RXFULL clear and reads nothing. */
+    UART_INTSTATUS(UART1_BASE) = UART_INTSTATUS_RX;
+
+    while ((UART_STATE(UART1_BASE) & UART_STATE_RXFULL) != 0U) {
+        const uint8_t byte = (uint8_t)UART_DATA(UART1_BASE);
+        const cm3_link_result_t result = cm3_link_decoder_push(&s_link_rx, byte, &packet);
+
+        /* Counted only: no packet is acted on yet (cm3_can.h, THE LINK'S RECEIVE SIDE). */
+        if (result == CM3_LINK_PACKET) {
+            s_stats.link_rx_packets++;
+        } else if (cm3_link_is_bad(result)) {
+            s_stats.link_bad++;
+        } else {
+            /* a byte inside a block, or an empty block: nothing to count */
+        }
     }
 }
 
@@ -296,6 +332,14 @@ void cm3_can_start(void)
     NVIC_IPR(CM3_SOFT_IRQ) = (uint8_t)CM3_PRIO_CAN;
     NVIC_ICPR0 = NVIC_BIT_SOFT;
     NVIC_ISER0 = NVIC_BIT_SOFT;
+
+    /* The decoder before the interrupt that feeds it: bytes may be waiting the moment the
+     * receiver is on (a socket keeps what the host wrote). */
+    cm3_link_decoder_init(&s_link_rx);
+    cm3_uart_enable_rx(UART1_BASE);
+    NVIC_IPR(UART1_RX_IRQ) = (uint8_t)CM3_PRIO_CAN;
+    NVIC_ICPR0 = NVIC_BIT_UART1_RX;
+    NVIC_ISER0 = NVIC_BIT_UART1_RX;
 }
 
 void cm3_can_stats(cm3_can_stats_t *out)

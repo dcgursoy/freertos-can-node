@@ -11,8 +11,9 @@ system tests judge it on the host, offline.
 
   - Node A in lib/boot's factory state, adopted by the bootloader, runs 40 s of guest time,
     across the tick wrap at 20 s (config/cm3/FreeRTOSConfig.h: configINITIAL_TICK_COUNT), then
-    the CPU is stopped over QMP and every task's stack and the counters of the transmit queue's
-    slots are copied out (QMP memsave) before the power-off. One run, shared by the tests of its
+    the CPU is stopped over QMP and every task's stack, the counters of the transmit queue's
+    slots and the CAN stand-in's counts (UART1 is a file here, no bridge, so the link received
+    nothing) are copied out (QMP memsave) before the power-off. One run, shared by the tests of its
     part (a module fixture). It is the longest run here, and so the one most exposed to a host
     stall (see below): it is repeated once, and the repetition recorded, when its only fault is
     a start after a WATCHDOG reset it does not cause.
@@ -166,6 +167,8 @@ class NodeRun:
     mirror: canmirror.Mirror
     slots: dict[str, SlotCounts]
     stacks: dict[str, StackB] = field(default_factory=dict)
+    #: cm3_can.c's counts in the stopped guest (fcn_tools.cm3node.read_can_stats).
+    can_stats: dict[str, int] = field(default_factory=dict)
 
 
 def slot_counts(board: qemu.Board, image: elf.ElfFile, slot: int, path: Path) -> SlotCounts:
@@ -198,7 +201,8 @@ method_b = cm3node.method_b
 
 def _run_node_a(target_build, work: Path, image: elf.ElfFile):
     """One run of node A in `work` (see node_a()): the run's result, its console, the slots'
-    counters and the stacks (both empty unless the run got to RUN_SECONDS)."""
+    counters, the stacks and the CAN stand-in's counts (all three empty unless the run got to
+    RUN_SECONDS)."""
     flash = work / "flash.bin"
     packed = _pack(target_build["node_a"].read_bytes())
     flash.write_bytes(flash_format.factory_state({SLOT_A: packed}))
@@ -206,10 +210,12 @@ def _run_node_a(target_build, work: Path, image: elf.ElfFile):
     board.start()
     stacks = {}
     slots = {}
+    can_stats = {}
     try:
         result = board.wait_for(ALIVE.format(RUN_SECONDS), RUN_TIMEOUT_S)
         if result.ended == "matched":
             board.stop()
+            can_stats = cm3node.read_can_stats(board, image, work / "can_stats.bin")
             for name, slot in SLOTS.items():
                 slots[name] = slot_counts(board, image, slot, work / "slot.bin")
             for task, name in TASK_STACKS.items():
@@ -220,7 +226,7 @@ def _run_node_a(target_build, work: Path, image: elf.ElfFile):
     finally:
         board.kill()
     flash.unlink()
-    return result, board.uart0(), slots, stacks
+    return result, board.uart0(), slots, stacks, can_stats
 
 
 def _only_an_unexpected_watchdog(console: str) -> bool:
@@ -248,7 +254,7 @@ def node_a(target_build, artifacts_root) -> NodeRun:
     work.mkdir(parents=True, exist_ok=True)
     image = elf.read(target_build["node_a.elf"])
 
-    result, console, slots, stacks = _run_node_a(target_build, work, image)
+    result, console, slots, stacks, can_stats = _run_node_a(target_build, work, image)
     if _only_an_unexpected_watchdog(console):
         first = work / "attempt1"
         first.mkdir(exist_ok=True)
@@ -261,14 +267,14 @@ def node_a(target_build, artifacts_root) -> NodeRun:
                 f"{fatal[:3]}; its files are in {first}\n")
         (work / "repeated.txt").write_text(note, encoding="utf-8")
         warnings.warn(note.rstrip(), stacklevel=1)  # in pytest's warnings summary, every run
-        result, console, slots, stacks = _run_node_a(target_build, work, image)
+        result, console, slots, stacks, can_stats = _run_node_a(target_build, work, image)
     path = work / "uart0.log"
     _check_starts(console, path, ["POWER_ON"])
     if result.ended != "matched":
         pytest.fail(f"node A never reported {RUN_SECONDS} s alive ({result.ended}); see "
                     f"{path}\n{_tail(console)}", pytrace=False)
     frames, mirror = decode(work / "uart1.bin")
-    return NodeRun(console, path, frames, mirror, slots, stacks)
+    return NodeRun(console, path, frames, mirror, slots, stacks, can_stats)
 
 
 def _pack(raw: bytes, version: str = "1.0.0") -> bytes:
@@ -304,6 +310,10 @@ def test_node_a_is_adopted_and_runs_40_s_across_the_tick_wrap_without_a_fault(no
     overruns = {(frame.raw["TaskIndex"], frame.raw["TaskOverruns"])
                 for frame in named(node_a.frames, "BMS_TaskStats") if frame.raw["TaskOverruns"]}
     assert not overruns, f"overruns (task index, count) {overruns} (host load?)"
+
+    # UART1 is a file here (no bridge): its receiver is on, and 40 s of it took in nothing.
+    stats = node_a.can_stats
+    assert (stats["link_rx_packets"], stats["link_bad"]) == (0, 0), f"UART1 received {stats}"
 
 
 def test_the_mirror_of_node_a_decodes_whole(node_a):

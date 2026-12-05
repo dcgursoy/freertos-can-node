@@ -35,6 +35,7 @@ void SVC_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void PendSV_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void SysTick_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void UART0_TX_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
+void UART1_RX_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void UART1_TX_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void TIMER0_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
 void TIMER1_Handler(void) __attribute__((weak, alias("cm3_exception_entry")));
@@ -81,7 +82,7 @@ __attribute__((section(".vectors"), used)) static const uintptr_t s_vectors[48] 
     ENTRY(SysTick_Handler),  /* 15: SysTick */
     EXCEPTION,               /* 16: IRQ 0, UART0 RX */
     ENTRY(UART0_TX_Handler), /* 17: IRQ 1, UART0 TX */
-    EXCEPTION,               /* 18: IRQ 2, UART1 RX */
+    ENTRY(UART1_RX_Handler), /* 18: IRQ 2, UART1 RX */
     ENTRY(UART1_TX_Handler), /* 19: IRQ 3, UART1 TX */
     IRQS_4,                  /* 20-23: IRQ 4-7 */
     ENTRY(TIMER0_Handler),   /* 24: IRQ 8, timer 0 */

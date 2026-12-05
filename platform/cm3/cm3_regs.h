@@ -64,11 +64,12 @@
  * above it, is never held off by a critical section and calls no kernel function; the others
  * lie below it and may call the FROM_ISR API. PendSV and SysTick are 0xFF (the port's). */
 #define CM3_PRIO_TIMER0 0x80U /* the time base's wrap count */
-#define CM3_PRIO_CAN    0xC0U /* IRQ 31, the CAN stand-in */
+#define CM3_PRIO_CAN    0xC0U /* IRQ 31, the CAN stand-in, and UART1's receive (IRQ 2), its link */
 #define CM3_PRIO_UART   0xE0U /* the console's and the CAN mirror's transmit drains */
 
 /* The bits of the node's interrupts in ISER0, ICER0, ISPR0 and ICPR0 (literals, see above). */
 #define NVIC_BIT_UART0_TX 0x00000002U /* IRQ 1 */
+#define NVIC_BIT_UART1_RX 0x00000004U /* IRQ 2 */
 #define NVIC_BIT_UART1_TX 0x00000008U /* IRQ 3 */
 #define NVIC_BIT_TIMER0   0x00000100U /* IRQ 8 */
 #define NVIC_BIT_SOFT     0x80000000U /* IRQ 31 */
@@ -111,16 +112,28 @@
 #define UART_INTSTATUS(base) CM3_REG((base) + 0x00CU) /* read: pending; write 1: clear */
 #define UART_BAUDDIV(base)   CM3_REG((base) + 0x010U)
 
-#define UART_STATE_TXFULL  0x01U
-#define UART_CTRL_TX_EN    0x01U
-#define UART_CTRL_TX_INTEN 0x04U
-#define UART_INTSTATUS_TX  0x01U
-/* The transmit interrupts. QEMU 8.2.2's hw/arm/mps2.c wires UART n's receive interrupt to IRQ
- * 2n and its transmit interrupt to 2n + 1 (uartirq[] = {0, 2, 4, 18, 20}). Its model
+/* The bits of STATE, CTRL and INTSTATUS: QEMU 8.2.2's FIELD() definitions in
+ * hw/char/cmsdk-apb-uart.c (tests/cm3/check_cm3_regs_h.c pins them). */
+#define UART_STATE_TXFULL    0x01U
+#define UART_STATE_RXFULL    0x02U /* DATA holds a received byte not read yet */
+#define UART_STATE_RXOVERRUN 0x08U
+#define UART_CTRL_TX_EN      0x01U
+#define UART_CTRL_RX_EN      0x02U
+#define UART_CTRL_TX_INTEN   0x04U
+#define UART_CTRL_RX_INTEN   0x08U
+#define UART_INTSTATUS_TX    0x01U
+#define UART_INTSTATUS_RX    0x02U
+/* The interrupts. QEMU 8.2.2's hw/arm/mps2.c wires UART n's receive interrupt to IRQ 2n and its
+ * transmit interrupt to 2n + 1 (uartirq[] = {0, 2, 4, 18, 20}). Its model
  * (hw/char/cmsdk-apb-uart.c) sets INTSTATUS.TX when a byte has been sent with CTRL.TX_INTEN set
  * and holds the line high until INTSTATUS.TX is cleared; enabling TX_INTEN with nothing sent
- * raises nothing, so a writer starts a drain by pending the interrupt itself (ISPR). */
+ * raises nothing, so a writer starts a drain by pending the interrupt itself (ISPR). Receiving
+ * is the same level: a byte sets STATE.RXFULL and, with CTRL.RX_INTEN, INTSTATUS.RX, and the
+ * line stays high until INTSTATUS.RX is cleared; the model takes the next byte from its
+ * character device only once DATA has been read (RXFULL clear), so the reader paces the sender
+ * and nothing overruns (cm3_can.c's UART1_RX_Handler says in which order to clear and read). */
 #define UART0_TX_IRQ 1U
+#define UART1_RX_IRQ 2U
 #define UART1_TX_IRQ 3U
 
 /* --------------------------------------------------------------- IRQ 31, software only */

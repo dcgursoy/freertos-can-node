@@ -79,10 +79,10 @@ has one address in the bootloader and in both images:
 The board's peripherals the programs use, at the addresses of
 [cm3_regs.h](../platform/cm3/cm3_regs.h): timer 0 (0x40000000, IRQ 8), the 25 MHz time base,
 extended to 64 bits by counting its wraps ([cm3_time.h](../platform/cm3/cm3_time.h)); UART0
-(0x40004000, transmit IRQ 1), the console; UART1 (0x40005000, transmit IRQ 3), the node's CAN
-mirror; the CMSDK watchdog (0x40008000), whose interrupt is the NMI; and IRQ 31, which no device
-of the AN385 drives (cm3_regs.h:127-131, from QEMU 8.2.2's hw/arm/mps2.c), pended by the CAN
-stand-in itself.
+(0x40004000, transmit IRQ 1), the console; UART1 (0x40005000, receive IRQ 2 and transmit IRQ 3),
+the node's CAN mirror and the receiving end of its link to the host; the CMSDK watchdog
+(0x40008000), whose interrupt is the NMI; and IRQ 31, which no device of the AN385 drives
+(cm3_regs.h:140-144, from QEMU 8.2.2's hw/arm/mps2.c), pended by the CAN stand-in itself.
 
 ### One image per slot
 
@@ -127,7 +127,7 @@ lib/ code and with the same log lines, through [platform/common](../platform/com
    VTOR, which is 0x0 after every reset: the bootloader's own table. The reset handler
    ([cm3_startup.c](../platform/cm3/cm3_startup.c)) reads the entry state (MSP, PRIMASK and
    CONTROL, before any push), sets VTOR to its own table if it differs, copies .data, zeroes
-   .bss and paints the 8 KiB main stack (cm3_startup.c:167-189).
+   .bss and paints the 8 KiB main stack (cm3_startup.c:168-190).
 2. **The retained cell**, opened keeping the reset reason for the image
    (`cm3_retained_open(true)`, boot_main_cm3.c:226). A cell that is not valid is a power-on and is
    written afresh; a hand-off an earlier start left in it is cleared.
@@ -247,6 +247,7 @@ more urgent:
 | timer 0 | 8 | 0x80 (`CM3_PRIO_TIMER0`) | counts the time base's wraps; above every critical section, calls no kernel function |
 | configMAX_SYSCALL_INTERRUPT_PRIORITY | | 0xA0 | BASEPRI inside a critical section |
 | the CAN stand-in | 31 (pended through ISPR0) | 0xC0 (`CM3_PRIO_CAN`) | completes the loaded frames, calls the driver's ISR, yields |
+| UART1 receive | 2 | 0xC0 | cuts the link's bytes into packets and counts them; clears INTSTATUS.RX first, then reads while RXFULL |
 | UART0 transmit | 1 | 0xE0 (`CM3_PRIO_UART`) | drains the log ring |
 | UART1 transmit | 3 | 0xE0 | drains the CAN mirror |
 | PendSV, SysTick | | 0xFF (port.c:390-391) | the kernel |
@@ -345,15 +346,32 @@ vectors that test_cm3_link.c holds the C codec to in QEMU: their bytes, and the 
 means. A change to one codec's bytes that is not made to the other fails, and so does a change
 to the fields the host reads out of a packet.
 
+**The link's receive side.** UART1 also receives. Its receive interrupt (IRQ 2, at the stand-in's
+0xC0) cuts the bytes into the same packets with cm3_link.h's stream decoder and counts them:
+whole packets in `link_rx_packets`, bad blocks in `link_bad` (cm3_can.h's `cm3_can_stats_t`,
+read by `fcn_tools.cm3node.read_can_stats()`). Nothing acts on a packet yet, and with UART1 a
+file nothing arrives (node A's 40 s run in test_node_cm3.py ends with both counts 0). The
+handler clears INTSTATUS.RX before it reads DATA, and then reads while STATE.RXFULL: QEMU's model
+holds the interrupt line at INTSTATUS.RX and offers its next byte only once DATA has been read,
+so clearing after the reads would wipe the flag of a byte that arrived in between and stall the
+link for good (cm3_can.c says why, in the handler). QEMU paces the sender by the guest's reads:
+a byte waits in the socket until DATA has been read, so nothing overruns.
+[tests/target/test_link_cm3.py](../tests/target/test_link_cm3.py) is the host's end of the link
+itself (a TCP listener, no bridge): 500 FRAME_IN packets written in one go are each counted
+once, and one bad block of each kind (CRC, cut short, unknown type, wrong length, overlong) is
+counted as bad without taking the good packet after it along. For now every whole packet counts
+in `link_rx_packets`, whichever direction its type is for.
+
 What this tests on the Cortex-M3: can_tx, the transmit queue and the driver's ISR in a real NVIC
 interrupt; the event FIFO and the abort contract
 ([tests/target/test_can_standin_cm3.py](../tests/target/test_can_standin_cm3.py) with
 [tests/cm3/can_selftest.c](../tests/cm3/can_selftest.c): bus order, the ninth frame refused,
 the abort mark, invalid frames, a mirror that holds exactly the frames sent); and all telemetry,
 Heartbeat, PackStatus, NodeInfo, BootInfo and TaskStats, decoded, the protected ones E2E-checked
-([tests/target/test_node_cm3.py](../tests/target/test_node_cm3.py):309).
+([tests/target/test_node_cm3.py](../tests/target/test_node_cm3.py):319).
 
-What it does not test: reception, ISO-TP and UDS, a download over the bus, bus faults and bus off.
+What it does not test: the reception of frames (the link's packets are counted, not delivered),
+ISO-TP and UDS, a download over the bus, bus faults and bus off.
 The confirm of a trial needs CAN conditions (error active, no bus off, an acknowledged frame in
 every health period, [app/update.h](../app/update.h)), and the stand-in makes them true by
 construction, so a confirm on the target proves the supervision part only. The deep stack paths
@@ -504,11 +522,13 @@ and runs every test labelled for the target, in two parts:
    critical section against IRQ 31, the log ring paced, flooded and with a task and an interrupt
    against each other, the high-water mark of a known 600-byte frame, every fatal path); the CAN
    stand-in's test; UART1 as a TCP client of a listener on the host (QEMU connects as it starts,
-   and does not start without the listener); and the node scenarios: node A adopted for 40 s of
-   guest time across the tick wrap, its mirror decoded with the DBC and E2E, its stacks by both
-   methods within 64 B, its build id the ELF's; node B staged, confirmed after its window and
-   started confirmed after a power-off; a faulting trial rolled back behind node A. The flash
-   files are made by the host's flash tool (the release preset's, which the script builds).
+   and does not start without the listener); UART1's receive side, node A counting the packets
+   the test writes to it over that connection, and the bad blocks as bad; and the node scenarios:
+   node A adopted for 40 s of guest time across the tick wrap, its mirror decoded with the DBC
+   and E2E, its stacks by both methods within 64 B, its build id the ELF's, nothing received on
+   UART1 without a bridge; node B staged, confirmed after its window and started confirmed after
+   a power-off; a faulting trial rolled back behind node A. The flash files are made by the
+   host's flash tool (the release preset's, which the script builds).
 
 A test asserts what happened, never how long it took, and waits for an outcome with a timeout far
 above what it needs. Without the cross toolchain, newlib or QEMU the script says so and exits 0;
@@ -534,7 +554,7 @@ serially, and a reset cause WATCHDOG that a test does not cause fails it with a 
 ([tests/target/conftest.py](../tests/target/conftest.py)), so that it is not mistaken for a
 bootloader bug. Node A's 40 s run, the longest, is repeated once when its only fault is such a
 reset, with a warning in pytest's summary and the first attempt's files kept; a second one fails
-(test_node_cm3.py:12-18, :31-41). The self-test's contention phase waits for enough lines from
+(test_node_cm3.py:12-19, :32-42). The self-test's contention phase waits for enough lines from
 timer 1's interrupt and gives the same hint when a loaded host holds it off to its cap. The bench
 does the same with a start after a WATCHDOG reset no workload causes: the run is repeated once and
 recorded (`repeated`), and a second one writes no result.
@@ -549,7 +569,7 @@ recorded (`repeated`), and a second one writes no result.
 - **Node A's 40 s run is repeated once on a host-stall watchdog**, with a warning, as described
   under [host load](#how-the-target-tests-run): QEMU runs without -icount, and a stall of the
   host has let the node's 500 ms watchdog expire on a quiet host
-  ([test_node_cm3.py](../tests/target/test_node_cm3.py):31-38).
+  ([test_node_cm3.py](../tests/target/test_node_cm3.py):32-39).
 - **The flash task's smallest margin, 644 B, comes from W2's confirm path**: its peak is 1,340 B
   in W2, where it confirms the trial, and 1,020 B in W1 and W3
   (`stacks.flash.peak_a_bytes.by_workload`). The path of its slot writer, which a download over
@@ -599,7 +619,7 @@ hardware:
   that no such race exists; the arguments are in the code (cm3_can.c, cm3_log_ring.c, cm3_time.h),
   and the pure parts have host unit tests.
 - **No baud timing.** QEMU's UART sends a byte as soon as DATA is written, whatever BAUDDIV says
-  ([cm3_uart.h](../platform/cm3/cm3_uart.h), cm3_regs.h:132-134). The log ring and the mirror's
+  ([cm3_uart.h](../platform/cm3/cm3_uart.h), cm3_regs.h:145-147). The log ring and the mirror's
   ring never meet a UART slower than the code, so the log ring's peak of 143 B
   (`summary.log_ring_peak`) says nothing about what a UART at 115,200 baud would leave in it. A
   real part's UART takes 10 bit times a byte, about 87 µs at 115,200 baud (computed, not

@@ -21,7 +21,9 @@
 #     read by the next start), the CAN stand-in's own test (tests/cm3/can_selftest.c: bus order,
 #     the refusal at 8 outstanding frames, the abort mark, invalid frames, the UART1 mirror),
 #     UART1 as a TCP client of a listener on the host (tests/target/test_qemu_cm3.py: QEMU
-#     connects as it starts, and does not start without the listener), and the node scenarios
+#     connects as it starts, and does not start without the listener), UART1's receive side
+#     (tests/target/test_link_cm3.py: node A counts the packets the test writes to it over that
+#     connection, and the bad blocks as bad), and the node scenarios
 #     (the node linked for slot A and for slot B, <build>/node: node A adopted for 40 s across the
 #     tick wrap, its CAN frames read back from the UART1 mirror and decoded with the DBC and E2E,
 #     its stacks read by the node and from the stopped guest; node B staged and confirmed; a

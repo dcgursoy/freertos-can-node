@@ -25,7 +25,9 @@ heap_4's free bytes, minimum ever free and size (its array ucHeap; heap_4 sets t
 first pvPortMalloc(), and until then both counters read 0 and pxEnd is NULL). They are what
 plat_reset()'s report prints (its "counts:" line), read without a reset, because a run that ends
 in a power-off has none. A static that several files define under one name (s_stats) is found
-among the symbols of its own file.
+among the symbols of its own file. read_can_stats() reads every word of cm3_can_stats_t by name
+(CAN_STATS), among them the link's receive counts, and refuses an ELF whose struct has another
+size: cm3_can.h only ever appends words, and each one appended is named here.
 
 Nothing here is a time: QEMU runs without -icount.
 """
@@ -59,6 +61,9 @@ STACK_FILL = 0xA5
 #: without reaching deeper code than before, an exception frame and the context the port saves.
 #: bench/target.py's margin (configured - peak - 64 B) keeps the same 64 B free for them.
 STACK_TOLERANCE = 64
+#: The words of cm3_can_stats_t (platform/cm3/cm3_can.h), in their order.
+CAN_STATS = ("tx_done", "tx_aborted", "tx_refused", "mirror_dropped", "link_rx_packets",
+             "link_bad")
 
 
 class NodeImageError(LookupError):
@@ -186,6 +191,18 @@ def read_counters(board: qemu.Board, image: elf.ElfFile, scratch: Path) -> NodeC
     return NodeCounters(*log, *can, heap_set_up=heap_end != 0, heap_free=free,
                         heap_minimum_ever_free=minimum,
                         heap_total=local_symbol(image, "heap_4.c", "ucHeap").size)
+
+
+def read_can_stats(board: qemu.Board, image: elf.ElfFile, scratch: Path) -> dict[str, int]:
+    """cm3_can.c's counts (cm3_can_stats_t) in the guest `board` running `image`, by the names of
+    CAN_STATS; NodeImageError if the ELF's s_stats is not that many words. Stop the CPU first
+    for counts that agree with each other; a running guest gives each word as it was when read."""
+    symbol = local_symbol(image, "cm3_can.c", "s_stats")
+    if symbol.size != 4 * len(CAN_STATS):
+        raise NodeImageError(f"cm3_can.c's s_stats has {symbol.size} bytes, CAN_STATS names "
+                             f"{len(CAN_STATS)} words")
+    words = struct.unpack(f"<{len(CAN_STATS)}I", _copy(board, symbol.value, symbol.size, scratch))
+    return dict(zip(CAN_STATS, words))
 
 
 def decode_mirror(path: str | Path) -> tuple[list[DecodedFrame], canmirror.Mirror, int]:

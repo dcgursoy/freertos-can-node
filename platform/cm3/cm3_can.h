@@ -43,6 +43,13 @@
  * CM3_CAN_MIRROR_RING_BYTES drained by UART1's transmit interrupt (IRQ 3, CM3_PRIO_UART); a
  * packet that does not fit is dropped whole and counted (cm3_can_stats()), so the counters of
  * the telemetry show the gap.
+ *
+ * THE LINK'S RECEIVE SIDE. UART1 also receives: its receive interrupt (IRQ 2, CM3_PRIO_CAN,
+ * UART1_RX_Handler) cuts the bytes into cm3_link.h's packets with cm3_link_decoder_push() and
+ * counts them, whole packets in link_rx_packets and bad blocks in link_bad. Nothing acts on a
+ * packet yet: the controller above stays the stand-in, and with UART1 a file (no bridge) nothing
+ * is received. Until the epoch gate is applied, a whole packet of the node's own direction
+ * (FRAME_OUT, ONLINE, SIM_DONE) counts in link_rx_packets too, not yet as bad.
  */
 #ifndef FCN_CM3_CAN_H
 #define FCN_CM3_CAN_H
@@ -62,16 +69,19 @@
 /** Bytes the mirror's ring holds. */
 #define CM3_CAN_MIRROR_RING_BYTES 2048U
 
-/** The stand-in's counts since cm3_can_start(). */
+/** The stand-in's counts since cm3_can_start(). Words are only ever appended, so that a reader
+ *  of the first ones (tools/fcn_tools/cm3node.py) stays right. */
 typedef struct {
-    uint32_t tx_done;        /**< frames completed with TX_DONE (and mirrored, or dropped) */
-    uint32_t tx_aborted;     /**< frames completed with TX_ABORTED */
-    uint32_t tx_refused;     /**< plat_can_tx() calls refused: 8 frames outstanding */
-    uint32_t mirror_dropped; /**< packets the mirror's ring had no room for */
+    uint32_t tx_done;         /**< frames completed with TX_DONE (and mirrored, or dropped) */
+    uint32_t tx_aborted;      /**< frames completed with TX_ABORTED */
+    uint32_t tx_refused;      /**< plat_can_tx() calls refused: 8 frames outstanding */
+    uint32_t mirror_dropped;  /**< packets the mirror's ring had no room for */
+    uint32_t link_rx_packets; /**< whole packets UART1 received (CM3_LINK_PACKET) */
+    uint32_t link_bad;        /**< bad blocks UART1 received (cm3_link_is_bad()) */
 } cm3_can_stats_t;
 
-/** Start the stand-in: UART1 for the mirror and its transmit interrupt, the event FIFO, IRQ 31.
- *  Call once, from main(), before app_start(). */
+/** Start the stand-in: the event FIFO, IRQ 31, UART1 for the mirror and its transmit interrupt,
+ *  and UART1's receiver and its interrupt. Call once, from main(), before app_start(). */
 void cm3_can_start(void);
 
 /** The counts. Any context. */
@@ -82,5 +92,8 @@ void IRQ31_Handler(void);
 
 /** UART1's transmit interrupt (IRQ 3): the mirror's drain. */
 void UART1_TX_Handler(void);
+
+/** UART1's receive interrupt (IRQ 2): the link's bytes into counted packets. */
+void UART1_RX_Handler(void);
 
 #endif /* FCN_CM3_CAN_H */
