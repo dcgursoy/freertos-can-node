@@ -594,6 +594,9 @@ class Bridge:
             self._take_guest_bytes(data)
 
     def _take_guest_bytes(self, data: bytes) -> None:
+        """Everything the guest reader does with the bytes it read: uart1.bin, the counters,
+        the decoding and the bus. tests/target/test_bridged_telemetry_cm3.py pauses the reader
+        by wrapping this method, so it must stay the reader's one path for all of that."""
         now = time.monotonic()
         self._uart1.write(data)
         self._uart1.flush()

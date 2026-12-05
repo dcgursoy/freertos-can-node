@@ -231,7 +231,8 @@ jobs:
           if-no-files-found: warn
           # test-results/ holds the JUnit files, the runner's reports (decoded FATAL lines), and
           # target-logs/: each scenario's UART0 logs and UART1 files (the node's CAN mirror),
-          # and its flash files when it failed.
+          # a bridge's counters (canbridge.json) for a run on a bus, and its flash files when it
+          # failed.
           path: |
             build/cm3/test-results/
             build/analysis-cm3/*.log

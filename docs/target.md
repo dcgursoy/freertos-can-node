@@ -28,7 +28,7 @@ figures ([architecture.md](architecture.md#schedulability)).
 | The node | [node_main_cm3.c](../platform/cm3/node_main_cm3.c), [ld/image.ld](../platform/cm3/ld/image.ld) (`fcn_node_cm3_a.elf`, `fcn_node_cm3_b.elf`) | the host's start order; one link per slot |
 | The node's board | [cm3_log.h](../platform/cm3/cm3_log.h), [cm3_stack.h](../platform/cm3/cm3_stack.h), [cm3_can.h](../platform/cm3/cm3_can.h), [cm3_time.h](../platform/cm3/cm3_time.h) | the log ring, the stack marks, the CAN stand-in and its mirror, the time base |
 | The configuration | [config/cm3/FreeRTOSConfig.h](../config/cm3/FreeRTOSConfig.h) | the port's settings over the shared [config/common](../config/common/FreeRTOSConfig_app.h) |
-| The harness | [tools/fcn_tools/qemu.py](../tools/fcn_tools/qemu.py), [cm3node.py](../tools/fcn_tools/cm3node.py), [canmirror.py](../tools/fcn_tools/canmirror.py) | QEMU's command line, QMP, the flash file; the stacks of a stopped guest; the UART1 mirror |
+| The harness | [tools/fcn_tools/qemu.py](../tools/fcn_tools/qemu.py), [cm3node.py](../tools/fcn_tools/cm3node.py), [canmirror.py](../tools/fcn_tools/canmirror.py), [canbridge.py](../tools/fcn_tools/canbridge.py) | QEMU's command line, QMP, the flash file; the stacks of a stopped guest; the UART1 mirror; UART1 on a CAN bus of the host |
 | The tests | [tests/target](../tests/target), [tests/cm3](../tests/cm3), [scripts/test-target.sh](../scripts/test-target.sh) | see [how the target tests run](#how-the-target-tests-run) |
 | The measurements | [bench/target.py](../bench/target.py), [results/target.json](../results/target.json) | see [the measured figures](#the-measured-figures) |
 
@@ -313,9 +313,8 @@ after the first start).
 ## The CAN stand-in and its UART1 mirror
 
 QEMU's AN385 has no CAN controller, and QEMU's CAN devices need a PCI bus the board does not have. A
-bus would have to come in through a UART (or the board's Ethernet controller) from a bridge process
-on the host, together with lib/can's controller model in the node: a design of its own, left to a
-later, optional milestone. Phase 7 runs the node without a bus.
+bus of the host reaches the node through UART1 and a bridge process (below, on the bus); lib/can's
+controller model does not run in the node yet, so the node only transmits onto that bus.
 [cm3_can.c](../platform/cm3/cm3_can.c) stands for a controller on a bus that acknowledges every
 frame and carries nothing else, and keeps the contract of
 [plat_can.h](../platform/include/plat_can.h) ([cm3_can.h](../platform/cm3/cm3_can.h), THE CONTRACT):
@@ -361,6 +360,25 @@ itself (a TCP listener, no bridge): 500 FRAME_IN packets written in one go are e
 once, and one bad block of each kind (CRC, cut short, unknown type, wrong length, overlong) is
 counted as bad without taking the good packet after it along. For now every whole packet counts
 in `link_rx_packets`, whichever direction its type is for.
+
+**On the bus.** [tools/fcn_tools/canbridge.py](../tools/fcn_tools/canbridge.py) joins a bus of
+the host (a UDP bus slot, which it sends from, or SocketCAN) as one participant and connects it
+to UART1: QEMU's UART1 is a TCP client of the bridge, and every FRAME_OUT the node writes is
+sent on the bus, as a node sends its frames; the bridge keeps every byte the guest wrote in
+uart1.bin, which the mirror's readers take as before, and its counters in canbridge.json. A
+target test gets such a run from `TargetBoard.bridged()`
+([tests/target/conftest.py](../tests/target/conftest.py)).
+[tests/target/test_bridged_telemetry_cm3.py](../tests/target/test_bridged_telemetry_cm3.py)
+reads node A's telemetry as a second participant of the test's UDP bus: the frames it received
+are, in their order, the FRAME_OUT packets of uart1.bin, decoded with the DBC and E2E-checked as
+test_node_cm3.py does from the file. Three seconds into the run the bridge's reader stops
+reading for 2 s while the node goes on transmitting, and no frame is lost: the node's
+`mirror_dropped` stays 0, although more bytes waited than the node's 2 KiB ring holds (the test
+asserts that too, so the pause shows something). TCP is why: the connection's buffers held what
+the node wrote meanwhile (8-13 KB in the first read after the pause on the development laptop, a
+host-dependent amount), where a Unix socket takes about 280 bytes of QEMU's one-byte writes: in a
+scratch run with the bridge on a Unix socket the node's ring overflowed and lost hundreds of
+frames (about 540 on that laptop, host-dependent).
 
 What this tests on the Cortex-M3: can_tx, the transmit queue and the driver's ISR in a real NVIC
 interrupt; the event FIFO and the abort contract
@@ -523,18 +541,21 @@ and runs every test labelled for the target, in two parts:
    against each other, the high-water mark of a known 600-byte frame, every fatal path); the CAN
    stand-in's test; UART1 as a TCP client of a listener on the host (QEMU connects as it starts,
    and does not start without the listener); UART1's receive side, node A counting the packets
-   the test writes to it over that connection, and the bad blocks as bad; and the node scenarios:
-   node A adopted for 40 s of guest time across the tick wrap, its mirror decoded with the DBC
-   and E2E, its stacks by both methods within 64 B, its build id the ELF's, nothing received on
-   UART1 without a bridge; node B staged, confirmed after its window and started confirmed after
-   a power-off; a faulting trial rolled back behind node A. The flash files are made by the
-   host's flash tool (the release preset's, which the script builds).
+   the test writes to it over that connection, and the bad blocks as bad; node A's telemetry read
+   from a UDP bus through the bridge, equal frame for frame to UART1's stream, none lost across
+   a 2 s pause of the bridge's reader; and the node scenarios: node A adopted for 40 s of guest
+   time across the tick wrap, its mirror decoded with the DBC and E2E, its stacks by both methods
+   within 64 B, its build id the ELF's, nothing received on UART1 without a bridge; node B
+   staged, confirmed after its window and started confirmed after a power-off; a faulting trial
+   rolled back behind node A. The flash files are made by the host's flash tool (the release
+   preset's, which the script builds).
 
 A test asserts what happened, never how long it took, and waits for an outcome with a timeout far
 above what it needs. Without the cross toolchain, newlib or QEMU the script says so and exits 0;
 with `FCN_REQUIRE_TARGET=1` it fails instead. The reports are in
 `$FCN_BUILD_ROOT/cm3/test-results/`: the JUnit files, each unit-test program's QEMU command line
-and output, and each scenario's UART0 log and UART1 file (and its flash files when it failed).
+and output, and each scenario's UART0 log and UART1 file, with a bridge's counters
+(canbridge.json) for a run on a bus (and its flash files when it failed).
 `scripts/test-system.sh` leaves the `target` marker out.
 
 **CI's `target` job** ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) runs on
@@ -554,8 +575,10 @@ serially, and a reset cause WATCHDOG that a test does not cause fails it with a 
 ([tests/target/conftest.py](../tests/target/conftest.py)), so that it is not mistaken for a
 bootloader bug. Node A's 40 s run, the longest, is repeated once when its only fault is such a
 reset, with a warning in pytest's summary and the first attempt's files kept; a second one fails
-(test_node_cm3.py:12-19, :32-42). The self-test's contention phase waits for enough lines from
-timer 1's interrupt and gives the same hint when a loaded host holds it off to its cap. The bench
+(test_node_cm3.py:12-19, :32-42). A bridged run on the bus is repeated the same way
+(`TargetBoard.repeat_on_watchdog()`, which writes repeated.txt). The self-test's contention
+phase waits for enough lines from timer 1's interrupt and gives the same hint when a loaded host
+holds it off to its cap. The bench
 does the same with a start after a WATCHDOG reset no workload causes: the run is repeated once and
 recorded (`repeated`), and a second one writes no result.
 

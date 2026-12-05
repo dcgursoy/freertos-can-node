@@ -14,30 +14,43 @@ one QEMU process (fcn_tools.qemu) whose UART0 goes to run<N>/uart0.log (UART1, t
 mirror, to run<N>/uart1.bin). A run ends with a kill,
 a power-off, as soon as the console shows what the test waits for.
 
+A bridged() run is a power-on with UART1 on a CAN bus instead: the test's own UDP bus
+(tests/conftest.py's `ports`), through the bridge of fcn_tools.canbridge, which joins the bus as
+one participant and keeps its copy of UART1's stream in run<N>/uart1.bin and its counters in
+run<N>/canbridge.json. The test does what it needs while the guest runs, inside the with block.
+
 TIMES. QEMU runs without -icount, as fast as the host lets it: a time here is never a figure,
 and a test waits for an outcome with a timeout far above what it needs. The one thing host load
 can change is a watchdog expiry where none was meant (the bootloader arms 2 s for the image's
 start, the payload 500 ms): a reset cause WATCHDOG a test did not expect fails it with a
-"host load?" hint, so that it is not mistaken for a bootloader bug.
+"host load?" hint, so that it is not mistaken for a bootloader bug. A test of a bridged() run
+repeats it once through repeat_on_watchdog() when that start is its only fault, as
+test_node_cm3.py repeats node A's run (its module text says why such a start is the host's);
+power_on() runs are short and not repeated.
 
 ARTIFACTS. The UART logs stay in the work directory; the flash files only when the test fails
 (2 MiB each), so that CI's upload holds what a failure needs.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
 import os
 import re
 import subprocess
+import time
+import warnings
 from pathlib import Path
+from typing import Callable, Iterator, TypeVar
 
 import pytest
 
+from fcn_tools import canbridge, paths, qemu
 from fcn_tools import flash as flash_format
 from fcn_tools import image as image_format
-from fcn_tools import paths, qemu
+from fcn_tools.ports import PortBlock
 
 #: The kinds of tests/cm3/payload.
 PAYLOAD_KINDS = ("good", "reset", "fault", "hang", "nmihang", "loop")
@@ -48,8 +61,33 @@ FAULT_BOOTS = ("no_select_table", "slot_write")
 #: How long a test waits for what it expects in one power-on. No figure (see TIMES): far above
 #: what the scenario needs (the longest, payload-nmihang, needs 3 x 2 x 2 s of guest time).
 RUN_TIMEOUT_S = 90.0
+#: How long a bridged() run waits for QEMU to connect to the bridge, which it does while it
+#: starts, before the guest runs. No figure: far above what that takes.
+CONNECT_TIMEOUT_S = 30.0
 
 _CAUSE = re.compile(r"fcn_boot \S+ starting: reset cause (\w+)")
+
+_T = TypeVar("_T")
+
+
+class UnexpectedWatchdog(pytest.fail.Exception):
+    """A test's failure by a start after a WATCHDOG reset that its scenario does not cause (see
+    TIMES), with the run's console: the one failure repeat_on_watchdog() may repeat a run for."""
+
+    def __init__(self, message: str, console: str) -> None:
+        super().__init__(message, pytrace=False)
+        self.console = console
+
+
+def _only_an_unexpected_watchdog(console: str) -> bool:
+    """Whether a run that starts once went wrong only by starts after WATCHDOG resets: every
+    start but the first is one, and nothing but the watchdog's own FATAL line reports a
+    failure (test_node_cm3.py's rule for node A's run)."""
+    starts = _CAUSE.findall(console)
+    fatal = [line for line in console.splitlines() if "FATAL" in line]
+    return (len(starts) >= 2 and starts[0] == "POWER_ON"
+            and all(cause == "WATCHDOG" for cause in starts[1:])
+            and all(line.startswith("FATAL watchdog") for line in fatal))
 
 
 def _required() -> bool:
@@ -227,17 +265,95 @@ class TargetBoard:
         self.runs += 1
         result = qemu.run(self.build[boot], self.flash, self.dir / f"run{self.runs}", timeout,
                           until=until, count=count)
-        causes = _CAUSE.findall(result.uart0)
-        if "WATCHDOG" in causes and not watchdog_expected:
-            pytest.fail(f"run {self.runs}: a start after a WATCHDOG reset that this scenario does "
-                        f"not cause (host load? QEMU runs without -icount, so a loaded host can "
-                        f"let the watchdog expire): see {self.dir}/run{self.runs}/uart0.log\n"
-                        f"{_tail(result.uart0)}", pytrace=False)
+        self._check_watchdog(result.uart0, watchdog_expected)
         if result.ended != "matched":
             pytest.fail(f"run {self.runs}: {count} x /{until}/ not on the console ({result.ended}"
                         f"); see {self.dir}/run{self.runs}/uart0.log\n{_tail(result.uart0)}",
                         pytrace=False)
         return result.uart0
+
+    @contextlib.contextmanager
+    def bridged(self, ports: PortBlock) -> Iterator["BridgedRun"]:
+        """One QEMU process (a power-on) of the bootloader with UART1 on the UDP bus
+        `ports.bus`, for the block of a with statement, which gets the running board and its
+        bridge (BridgedRun). The parameters the update tests need (design: arm=, fault=, the
+        sim port) come with the bridge's support for them.
+
+        The bridge (fcn_tools.canbridge.Bridge, in run<N>/) listens first; QEMU connects to it
+        as it starts, before the guest runs, and the block begins once it has. The block waits
+        for what it needs itself (qemu.Board.wait_for()). Its end is a power-off: QEMU killed,
+        then the bridge closed, so that the guest's last bytes still reach uart1.bin and the
+        bus; a BridgeError of the close fails the test. A start after a WATCHDOG reset fails
+        the test with UnexpectedWatchdog, as in power_on(): after the block, and in place of a
+        failed assertion of the block, which such a start more likely caused."""
+        self.runs += 1
+        path = self.dir / f"run{self.runs}"
+        spec = f"udp:{ports.bus}"
+        with canbridge.Bridge(spec, path) as bridge:
+            board = qemu.Board(self.build["boot"], self.flash, path, uart1=bridge.chardev_args())
+            board.start()
+            try:
+                self._wait_for_qemu(board, bridge, path)
+                yield BridgedRun(board, bridge, spec, path)
+            except (AssertionError, pytest.fail.Exception):
+                board.kill()
+                self._check_watchdog(board.uart0(), watchdog_expected=False)
+                raise
+            finally:
+                board.kill()
+        self._check_watchdog(board.uart0(), watchdog_expected=False)
+
+    def repeat_on_watchdog(self, attempt: Callable[[], _T]) -> _T:
+        """attempt()'s result; attempt() once more if it failed only by a start after a WATCHDOG
+        reset (UnexpectedWatchdog, and nothing else wrong on the console: see TIMES). attempt()
+        makes its own flash file (factory(), which refuses an existing one): the first attempt's
+        flash file moves to its run<N>/ with the run's other files, and is deleted with the
+        board's flash files if the test passes. The repetition is a warning in pytest's summary
+        and is written to repeated.txt. A second such start fails. (The design's D13 adds a
+        second cause to repeat for with the update tests.)"""
+        try:
+            return attempt()
+        except UnexpectedWatchdog as error:
+            if not _only_an_unexpected_watchdog(error.console):
+                raise
+            fatal = [line for line in error.console.splitlines()
+                     if line.startswith("FATAL watchdog")]
+            note = (f"repeated once: run {self.runs} had a start after a WATCHDOG reset that "
+                    f"this scenario does not cause (host load? QEMU runs without -icount): "
+                    f"{fatal[:3]}; its files are in {self.dir}/run{self.runs}\n")
+            (self.dir / "repeated.txt").write_text(note, encoding="utf-8")
+            warnings.warn(note.rstrip(), stacklevel=2)  # in pytest's warnings summary
+            if self.flash.exists():
+                self.flash.replace(self.dir / f"run{self.runs}" / self.flash.name)
+        return attempt()
+
+    def _wait_for_qemu(self, board: qemu.Board, bridge: canbridge.Bridge, path: Path) -> None:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        while not bridge.wait_connected(0.05):
+            if not board.running() or time.monotonic() >= deadline:
+                log = board.log_path.read_text(errors="replace") if board.log_path.exists() else ""
+                pytest.fail(f"run {self.runs}: QEMU did not connect UART1 to the bridge "
+                            f"({'it ended' if not board.running() else 'timeout'}); see "
+                            f"{path}/qemu.log\n{_tail(log)}", pytrace=False)
+
+    def _check_watchdog(self, console: str, watchdog_expected: bool) -> None:
+        if "WATCHDOG" in _CAUSE.findall(console) and not watchdog_expected:
+            raise UnexpectedWatchdog(
+                f"run {self.runs}: a start after a WATCHDOG reset that this scenario does not "
+                f"cause (host load? QEMU runs without -icount, so a loaded host can let the "
+                f"watchdog expire): see {self.dir}/run{self.runs}/uart0.log\n{_tail(console)}",
+                console)
+
+
+@dataclasses.dataclass
+class BridgedRun:
+    """A power-on of TargetBoard.bridged(): the running board, its bridge, the bus they are on
+    (a bus specification, fcn_tools.bus.open_bus()) and the run's directory, which keeps
+    uart0.log, qemu.log, the bridge's uart1.bin and canbridge.json."""
+    board: qemu.Board
+    bridge: canbridge.Bridge
+    can: str
+    path: Path
 
 
 def _tail(text: str, lines: int = 40) -> str:

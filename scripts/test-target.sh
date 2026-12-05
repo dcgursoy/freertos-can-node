@@ -23,7 +23,9 @@
 #     UART1 as a TCP client of a listener on the host (tests/target/test_qemu_cm3.py: QEMU
 #     connects as it starts, and does not start without the listener), UART1's receive side
 #     (tests/target/test_link_cm3.py: node A counts the packets the test writes to it over that
-#     connection, and the bad blocks as bad), and the node scenarios
+#     connection, and the bad blocks as bad), node A on a UDP bus through the CAN bridge
+#     (tests/target/test_bridged_telemetry_cm3.py: its telemetry read off the bus is UART1's
+#     stream, none lost across a pause of the bridge's reader), and the node scenarios
 #     (the node linked for slot A and for slot B, <build>/node: node A adopted for 40 s across the
 #     tick wrap, its CAN frames read back from the UART1 mirror and decoded with the DBC and E2E,
 #     its stacks read by the node and from the stopped guest; node B staged and confirmed; a
@@ -33,7 +35,8 @@
 # Reports in <build>/test-results/: ctest-cm3.xml and pytest-target.xml (JUnit); per unit-test
 # program the QEMU command line, the program's output and the runner's report in cm3-runs/; per
 # boot or node scenario the UART0 log and the UART1 file (the node's CAN mirror) of every QEMU run
-# in target-logs/<test>/ (and the flash files, if the test failed).
+# in target-logs/<test>/, with the bridge's counters (canbridge.json) for a run on a bus (and the
+# flash files, if the test failed).
 #
 # Without the cross toolchain, newlib for it or QEMU the script says so and exits 0; with
 # FCN_REQUIRE_TARGET=1 (CI's target job) it fails instead. The same holds for pytest and the
