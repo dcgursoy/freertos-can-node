@@ -1178,10 +1178,13 @@ The flash task reads the metadata once and logs
 - **A test hook the product does not have.** `--confirm-periods N` on the host node's command
   line makes the window N healthy periods instead of 50 (`confirm.periods_needed` reports the
   window of the run; the log says `a trial confirms itself after N healthy health periods
-  (--confirm-periods)`). Phase 5's tests that leave the confirm to the tester's routine give the
-  trial a window of 36,000 periods, an hour (`update_bench.TRIAL_WINDOW_PERIODS`), so that it
-  cannot confirm itself before the routine: every wait of those tests ends long before. Every
-  other test runs with the product's window.
+  (--confirm-periods)`, and at the confirm `trial in slot B ran N health periods of 100 ms in
+  good health: writing its confirm`, the window as given, which need not make whole seconds).
+  Phase 5's tests that leave the confirm to the tester's routine give the trial a window of
+  36,000 periods, an hour (`update_bench.TRIAL_WINDOW_PERIODS`), so that it cannot confirm
+  itself before the routine: every wait of those tests ends long before. One test of
+  tests/system/test_held_ends.py gives 2 periods, so that its cut of the supply falls in the
+  confirm. Every other test runs with the product's window.
 - **Why 5 s, and why these conditions** (update.h, WHY 5 SECONDS). The watchdog manager finds a
   task that stops within 300 to 400 ms and the hardware watchdog resets the node 500 ms after its
   last kick, so an image that hangs or crashes in its first seconds is reset well inside the

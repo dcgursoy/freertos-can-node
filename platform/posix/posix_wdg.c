@@ -72,13 +72,17 @@ static void to_timespec(uint64_t ns, struct timespec *out)
     out->tv_nsec = (long)(ns % 1000000000ULL);
 }
 
-/* The count ran out: say so on stderr, as the other fatal paths do, and reset. */
-static _Noreturn void expire(uint64_t counted_ns, uint32_t timeout_ms)
+/* The count ran out: say so on stderr, as the other fatal paths do, and reset. `kicks` is the
+ * count the expiry was decided on: the application logs its own at a supervision expiry
+ * (app.c), and a test compares the two. */
+static _Noreturn void expire(uint64_t counted_ns, uint32_t timeout_ms, uint64_t kicks)
 {
     char text[128];
-    const int len =
-        snprintf(text, sizeof(text), "FATAL watchdog: not kicked for %llu ms (timeout %u ms)\n",
-                 (unsigned long long)(counted_ns / NS_PER_MS), (unsigned int)timeout_ms);
+    const int len = snprintf(text, sizeof(text),
+                             "FATAL watchdog: not kicked for %llu ms (timeout %u ms) after %llu "
+                             "kicks\n",
+                             (unsigned long long)(counted_ns / NS_PER_MS), (unsigned int)timeout_ms,
+                             (unsigned long long)kicks);
 
     if (len > 0) {
         const size_t count = ((size_t)len < sizeof(text)) ? (size_t)len : (sizeof(text) - 1U);
@@ -141,7 +145,7 @@ static void *watchdog_main(void *arg)
         }
 
         if ((counted >= timeout_ns) && !atomic_load(&s_stop)) {
-            expire(counted, timeout_ms);
+            expire(counted, timeout_ms, seen_kicks);
         }
     }
 

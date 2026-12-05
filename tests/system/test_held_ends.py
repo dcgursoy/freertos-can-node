@@ -210,7 +210,9 @@ def test_the_board_starts_again_at_once_after_a_reset_of_the_node(held, start_no
         first = start_node("--confirm-periods", "2", "--flash-cut", "1:5", flash_file=flash,
                            retained_file=cell)
         assert first.wait_for_reset(timeout=RUN_WAIT_S) == RESET_POWER_LOSS
-        assert "writing its confirm" in first.log()
+        # The window as given, which is not whole seconds (app.c, confirm_trial()).
+        assert ("trial in slot B ran 2 health periods of 100 ms in good health: writing its "
+                "confirm") in first.log()
         cause = "POWER_ON"
     held.holding(1)
 

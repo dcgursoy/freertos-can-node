@@ -463,8 +463,9 @@ IWDG of an STM32 is:
 **The host model** ([platform/posix/posix_wdg.c](../platform/posix/posix_wdg.c)) is a thread
 outside the scheduler, created by `plat_wdg_start()`, that stands for the watchdog's own clock.
 Every millisecond it adds the time since its last pass to the time counted since the last kick;
-when that reaches the timeout it writes `FATAL watchdog: not kicked for <n> ms (timeout <t> ms)`
-to stderr and calls `plat_reset(PLAT_RESET_WATCHDOG)`: the process ends with exit status 11.
+when that reaches the timeout it writes `FATAL watchdog: not kicked for <n> ms (timeout <t> ms)
+after <k> kicks` to stderr, `<k>` the kicks it counted since its start, and calls
+`plat_reset(PLAT_RESET_WATCHDOG)`: the process ends with exit status 11.
 
 - **Never early**: the counted time is never more than the real time since the last kick it saw.
 - **Late by at most one pass and the host's wake-up latency** while the host runs the thread.
@@ -529,8 +530,12 @@ still counts it):
 1. j1 + 100 ms and j1 + 200 ms: two examinations without an indication; the entity is FAILED.
 2. j1 + 300 ms, 300 to 400 ms after a: the third makes it EXPIRED and the global status STOPPED.
    That health job logs `supervision: <task> expired (<n> alive in its last cycle); no more
-   kicks: reset within 500 ms`, sets SUPERVISION_EXPIRED, which goes out in that period's
-   BMS_Fault, and withholds its kick.
+   kicks after <k>: reset within 500 ms`, `<k>` the kicks the health task made, sets
+   SUPERVISION_EXPIRED, which goes out in that period's BMS_Fault, and withholds its kick.
+   The hardware watchdog's FATAL line gives its own count of the same kicks, and the
+   functional hang test asserts the two are equal: the kick check of the harness
+   (`NodeProcess.lost_kicks()`) reads the statistics, which a run that ends in a reset does
+   not write.
 3. j1 + 700 ms, 500 ms after the last kick: the hardware watchdog resets the node, 400 ms after
    the frame that reported the expiry and 700 to 800 ms after the last indication. The exit
    status is 11 and the retained cell records WATCHDOG.

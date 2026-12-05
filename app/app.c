@@ -948,12 +948,15 @@ static void supervise(void)
         const uint8_t first = wdgm_first_expired(&s_wdgm);
         const bool known = first < (uint8_t)SUPERVISED_ENTITIES;
 
+        /* The kicks so far are all there will be: the hardware watchdog's FATAL line gives its
+         * own count (posix_wdg.c), and a test compares the two, so a kick lost on its way to the
+         * watchdog shows in a run that ends in a reset too. */
         LOG_ERR(TAG,
-                "supervision: %s expired (%lu alive in its last cycle); no more kicks: reset "
-                "within %u ms",
+                "supervision: %s expired (%lu alive in its last cycle); no more kicks after %lu: "
+                "reset within %u ms",
                 known ? s_supervised[first].name : "the state",
                 known ? (unsigned long)s_wdgm.entity[first].last_count : 0UL,
-                (unsigned int)APP_WDG_TIMEOUT_MS);
+                (unsigned long)s_supervision.kicks, (unsigned int)APP_WDG_TIMEOUT_MS);
         s_expiry_recorded = true;
     }
 }
@@ -1237,14 +1240,21 @@ static void describe_metadata(void)
 static boot_status_t confirm_trial(void)
 {
     const uint64_t start_ns = plat_time_ns();
-    /* The window in whole seconds: the product's, or the one a host test gave (app_config_t). */
-    const uint32_t window_s = (s_config.confirm_periods != 0U)
-                                  ? (s_config.confirm_periods / (1000U / APP_HEALTH_PERIOD_MS))
-                                  : UPDATE_CONFIRM_AFTER_S;
     bool written = false;
 
-    LOG_INF(TAG, "trial in slot %s ran %u s in good health: writing its confirm",
-            slot_name(s_handoff.slot), (unsigned int)window_s);
+    /* The window as it was given, so the line is exact: the product's in seconds, a host test's
+     * (app_config_t) in health periods, which need not make whole seconds (2 periods are 0.2 s,
+     * not 0 s). */
+    if (s_config.confirm_periods != 0U) {
+        LOG_INF(TAG,
+                "trial in slot %s ran %lu health periods of %u ms in good health: writing its "
+                "confirm",
+                slot_name(s_handoff.slot), (unsigned long)s_config.confirm_periods,
+                (unsigned int)APP_HEALTH_PERIOD_MS);
+    } else {
+        LOG_INF(TAG, "trial in slot %s ran %u s in good health: writing its confirm",
+                slot_name(s_handoff.slot), (unsigned int)UPDATE_CONFIRM_AFTER_S);
+    }
 
     const boot_status_t status = flash_jobs_self_confirm(&s_jobs, &written);
     const uint64_t took_ns = plat_time_ns() - start_ns;

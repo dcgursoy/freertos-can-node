@@ -196,9 +196,11 @@ fcn_add_platform_test(shutdown_guard STATUS 70 LABELS platform TIMEOUT 3
 
 # The hardware watchdog. Not kicked after six kicks, it resets with status 11 (the self-test
 # exits 0 when that came no earlier than the timeout after the last kick and at most 50 ms
-# later; 75 if later); kicked every quarter timeout for 3 s, it lets the run end orderly.
+# later; 75 if later), and its FATAL line counts exactly those six; kicked every quarter
+# timeout for 3 s, it lets the run end orderly.
+set(_fatal_wdg "^FATAL watchdog: not kicked for [0-9]+ ms")
 fcn_add_platform_test(wdg_expire STATUS 0 LABELS platform timing PROGRAM wdg_selftest
-                      STDERR "^FATAL watchdog: not kicked for [0-9]+ ms \\(timeout 200 ms\\)$"
+                      STDERR "${_fatal_wdg} \\(timeout 200 ms\\) after 6 kicks$"
                       ARGS expire 200)
 fcn_add_platform_test(wdg_kicked STATUS 0 LABELS platform timing PROGRAM wdg_selftest
                       ARGS kicked 200 3)
@@ -213,7 +215,7 @@ fcn_add_platform_test(wdg_kick_cost STATUS 0 LABELS platform PROGRAM wdg_selftes
 fcn_add_platform_test(retained_resets STATUS 0 LABELS platform PROGRAM wdg_selftest
                       ARGS retained "${_dir}/selftest_retained_cell.bin")
 fcn_add_platform_test(retained_watchdog STATUS 0 LABELS platform PROGRAM wdg_selftest
-                      STDERR "^FATAL watchdog: not kicked for [0-9]+ ms \\(timeout 100 ms\\)$"
+                      STDERR "${_fatal_wdg} \\(timeout 100 ms\\) after 0 kicks$"
                       ARGS watchdog-cause 100 "${_dir}/selftest_retained_wdg.bin")
 # sensor.hang under the scheduler: "on" blocks the reading task, "spin" starves the ones below.
 fcn_add_platform_test(sensor_hang_on STATUS 0 LABELS platform PROGRAM wdg_selftest

@@ -1036,7 +1036,14 @@ def test_the_cause_of_a_start_is_reported_from_the_first_frames_on(open_link, wo
 #: (app/app.c, SUPERVISION); the rest is room for a slow host. Not a timing tolerance: it only
 #: bounds the wait (the timing tests below measure the time).
 RESET_WAIT_S = 10.0
-FATAL_LINE = re.compile(r"FATAL watchdog: not kicked for (\d+) ms \(timeout 500 ms\)")
+#: The hardware watchdog's line on stderr (platform/posix/posix_wdg.c): the time it counted
+#: without a kick, and the kicks it counted since its start.
+FATAL_LINE = re.compile(r"FATAL watchdog: not kicked for (\d+) ms \(timeout 500 ms\) after (\d+) "
+                        r"kicks")
+#: The health task's line at the supervision's expiry (app/app.c, supervise()): the entity, and
+#: the kicks it made, which are all it makes.
+EXPIRY_LINE = re.compile(r"supervision: (\w+) expired \((\d+) alive in its last cycle\); no more "
+                         r"kicks after (\d+): reset within 500 ms$", re.MULTILINE)
 
 
 def test_a_hanging_sensor_task_ends_in_a_watchdog_reset_and_nothing_else(
@@ -1131,9 +1138,16 @@ def test_a_hanging_sensor_task_ends_in_a_watchdog_reset_and_nothing_else(
     assert len(recorder.frames(PACK_STATUS, 0, first_end)) <= stuck - 1
     stderr = node.stderr().strip().splitlines()
     assert len(stderr) == 1 and FATAL_LINE.fullmatch(stderr[0]), stderr
-    assert int(FATAL_LINE.fullmatch(stderr[0]).group(1)) >= 500
+    fatal = FATAL_LINE.fullmatch(stderr[0])
+    assert int(fatal.group(1)) >= 500
     log = node.log()
     assert log.count("supervision: sensor expired") == 1
+    # Every kick the health task made reached the hardware watchdog, counted by both: the check
+    # of the kicks (NodeProcess.lost_kicks()) for a run that ends in a reset, which writes no
+    # statistics.
+    expiries = EXPIRY_LINE.findall(log)
+    assert [entity for entity, _, _ in expiries] == ["sensor"], log
+    assert int(expiries[0][2]) == int(fatal.group(2)) > 0, (expiries, stderr)
     assert log.count("no sample from the sensor task for 30 ms") == 1
     assert fault_lines(log) == [("SAMPLE_TIMEOUT", True), ("SUPERVISION_EXPIRED", True)]
     assert not node.stats_path.exists()             # a reset writes no statistics
@@ -1479,6 +1493,11 @@ def test_a_sensor_stall_beyond_the_failed_tolerance_ends_in_a_reset(open_link):
     log = link.node.log()
     assert log.count("supervision: sensor expired (0 alive in its last cycle)") == 1, log
     assert "samples again after" in log                    # it went on, and was reset all the same
+    # No kick after the expiry although the task went on: the watchdog counted the kicks the
+    # health task logged at the expiry, no more.
+    expiries = EXPIRY_LINE.findall(log)
+    assert len(expiries) == 1, log
+    assert int(expiries[0][2]) == int(FATAL_LINE.fullmatch(stderr[0]).group(2)), (expiries, stderr)
 
 
 @pytest.mark.timing
