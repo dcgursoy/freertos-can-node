@@ -1949,7 +1949,9 @@ static void stop_node(void)
     vTaskPrioritySet(NULL, (UBaseType_t)configMAX_PRIORITIES - 1U); /* STOP_PRIORITY */
     node_stats_capture_can(&s_final_stats);
     capture_app(&s_final_stats);
-    LOG_INF(TAG, "stopping after %lu ticks", (unsigned long)xTaskGetTickCount());
+    /* The priority as the kernel has it now, so that the system tests can see the raise. */
+    LOG_INF(TAG, "stopping after %lu ticks at priority %lu", (unsigned long)xTaskGetTickCount(),
+            (unsigned long)uxTaskPriorityGet(NULL));
     plat_end_scheduler();
 }
 

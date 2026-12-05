@@ -121,18 +121,34 @@ def test_a_udp_port_that_is_not_plain_digits_is_refused_at_start(node_binary, po
 
 
 @pytest.mark.parametrize("option", ["--log-file", "--stats-json"])
-@pytest.mark.parametrize("where", ["missing directory", "a directory"])
+@pytest.mark.parametrize("where", ["missing directory", "a directory", "read-only file",
+                                   "read-only directory"])
 def test_an_output_file_that_cannot_be_written_is_refused_at_start(node_binary, ports, workdir,
                                                                    option, where):
     # Before the fix the log went to stderr instead, with exit status 0, and the statistics
-    # were found unwritable only after the whole run: an hour here.
-    path = (str(workdir / "no-such-directory" / "out.txt") if where == "missing directory"
-            else str(workdir))
+    # were found unwritable only after the whole run: an hour here. The read-only cases are
+    # the two permission checks (node_main.c, output_path_usable()): a file that exists is
+    # checked for write access, a new file's directory for write and search access; that the
+    # file or the directory merely exists is not enough.
+    if where.startswith("read-only") and os.geteuid() == 0:
+        pytest.skip("root may write whatever the permission bits say")
+    if where == "missing directory":
+        path, reason = workdir / "no-such-directory" / "out.txt", "No such file or directory"
+    elif where == "a directory":
+        path, reason = workdir, "Is a directory"
+    elif where == "read-only file":
+        path, reason = workdir / "read-only.txt", "Permission denied"
+        path.write_text("kept\n")
+        path.chmod(0o444)
+    else:
+        (workdir / "read-only").mkdir(mode=0o555)
+        path, reason = workdir / "read-only" / "out.txt", "Permission denied"
     out = run_node(node_binary, "--duration-s", "3600", "--can", f"udp:{ports.bus}",
-                   option, path)
+                   option, str(path))
     assert out.returncode == 1
-    reason = "No such file or directory" if where == "missing directory" else "Is a directory"
     assert out.stderr == f"fcn_node: cannot write {option} {path}: {reason}\n"
+    if where == "read-only file":
+        assert path.read_text() == "kept\n"
 
 
 # ---------------------------------------------------------------------- the receive path

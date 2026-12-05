@@ -646,12 +646,14 @@ static void test_socketcan_participants_exchange_frames_on_vcan0(void)
     b.close(&b);
 }
 
-static void test_socketcan_drops_a_base_identifier_above_0x7ff(void)
+static void test_socketcan_takes_base_identifiers_up_to_0x7ff_and_drops_those_above(void)
 {
     const char *const interface = test_interface();
+    const can_frame_t highest = make_frame(0x7FFU, 0U, 1U, 0x58U);
     const can_frame_t marker = make_frame(0x5A6U, 0U, 1U, 0x11U);
     can_backend_t node;
     can_frame_t received = {0};
+    bool highest_found = false;
     bool found = false;
 
     s_interface_lock = lock_interface(interface);
@@ -666,23 +668,34 @@ static void test_socketcan_drops_a_base_identifier_above_0x7ff(void)
     }
 
     /* Base format (no CAN_EFF_FLAG), but with bits above the 11 of a base identifier. The
-     * kernel passes them on. Masked to 11 bits, 0xEF0 would be 0x6F0, the node's ping, and
-     * 0x12345 would be 0x345. Then a valid frame from the same sender, which arrives after
-     * them. */
+     * kernel passes them on. Masked to 11 bits, 0xEF0 would be 0x6F0, the node's ping,
+     * 0x12345 would be 0x345, and 0x800, the lowest of them, would be 0x000. Then 0x7FF, the
+     * highest base identifier, which is taken, so that a check off by one either way fails;
+     * and last a valid frame from the same sender, which arrives after them all. */
     send_raw(interface, 0xEF0U, 1U, 0x55U);
     send_raw(interface, 0x12345U, 1U, 0x56U);
+    send_raw(interface, 0x800U, 1U, 0x57U);
+    send_raw(interface, highest.id, highest.dlc, highest.data[0]);
     send_raw(interface, marker.id, marker.dlc, marker.data[0]);
 
     for (int attempt = 0; (attempt < 50) && !found; attempt++) {
         TEST_ASSERT_EQUAL_INT(1, receive_within(&node, &received, RECEIVE_TIMEOUT_MS));
         TEST_ASSERT_NOT_EQUAL_MESSAGE(0x6F0U, received.id, "0xEF0 became the ping 0x6F0");
         TEST_ASSERT_NOT_EQUAL_MESSAGE(0x345U, received.id, "0x12345 became 0x345");
+        TEST_ASSERT_NOT_EQUAL_MESSAGE(0x000U, received.id, "0x800 became 0x000");
+
+        if ((received.id == highest.id) && (received.flags == 0U)) {
+            assert_frames_equal(&highest, &received);
+            highest_found = true;
+        }
+
         found = (received.id == marker.id) && (received.flags == 0U);
     }
 
+    TEST_ASSERT_TRUE_MESSAGE(highest_found, "the base identifier 0x7FF was dropped");
     TEST_ASSERT_TRUE_MESSAGE(found, "the valid frame did not arrive");
     assert_frames_equal(&marker, &received);
-    TEST_ASSERT_EQUAL_UINT64(2U, node.rx_malformed);
+    TEST_ASSERT_EQUAL_UINT64(3U, node.rx_malformed);
     node.close(&node);
 }
 
@@ -702,6 +715,6 @@ int main(void)
     RUN_TEST(test_transport_specifications_are_taken_apart);
     RUN_TEST(test_backend_specification_strings);
     RUN_TEST(test_socketcan_participants_exchange_frames_on_vcan0);
-    RUN_TEST(test_socketcan_drops_a_base_identifier_above_0x7ff);
+    RUN_TEST(test_socketcan_takes_base_identifiers_up_to_0x7ff_and_drops_those_above);
     return UNITY_END();
 }

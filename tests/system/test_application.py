@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -126,6 +127,19 @@ def test_the_task_table_in_the_statistics_is_schedulable_and_names_the_tasks(sta
     assert {name: in_table[name] for name in running} == running
     assert {name for name in in_table if name not in running} == {"can_irq", "tick_irq"}
     assert min(in_table["can_irq"], in_table["tick_irq"]) > max(running.values())
+
+
+def test_the_node_stops_above_the_priority_of_every_task(start_node):
+    # stop_node() (app/app.c) reads the task table at the health task's own priority, then
+    # raises the task above every other, so that no task runs between the counters it reads
+    # and the end of the scheduler. Strictly above: at the receive task's priority, time
+    # slicing would still run that task. Its log line gives the priority after the raise.
+    node = start_node("--duration-s", "1")
+    assert node.wait(timeout=20) == EXIT_OK
+    stop = re.search(r"stopping after \d+ ticks at priority (\d+)", node.log())
+    assert stop is not None, node.log()
+    priorities = {task["name"]: task["priority"] for task in node.stats()["tasks"]}
+    assert int(stop.group(1)) > max(priorities.values()), (stop.group(0), priorities)
 
 
 def test_every_cyclic_message_is_published_with_the_samples_or_periods_it_belongs_to(start_node):
