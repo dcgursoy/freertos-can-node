@@ -2,7 +2,7 @@
 /*
  * The packets of UART1 (platform/cm3/cm3_link.c), in QEMU: the encoder and the decoder against a
  * table of vectors, the fixed length of each type, what the decoder makes of a cut, a corrupt or
- * an overlong block, and the epoch gate.
+ * an overlong block, the 16-byte layout of a frame, and the epoch gate.
  *
  * THE VECTORS are the one table of the link's wire bytes. They were computed with
  * fcn_tools.canmirror's COBS encoder and fcn_tools.e2e's CRC-8, not with the code under test, and
@@ -15,7 +15,9 @@
  * the payload and the wire bytes (the delimiter included) in lower-case hex, each one string
  * literal or several adjacent ones that C joins, laid out by clang-format: a reader ignores the
  * white space between the tokens. The FRAME_OUT vectors are also the bytes the Phase-7 mirror
- * wrote for their frames (canmirror.encode_frame()).
+ * wrote for their frames (canmirror.encode_frame()). In frame_in_crc_zero and frame_out_crc_zero
+ * one data byte (0x10, 0x35) was searched for with canmirror so that the packet's CRC is 0x00:
+ * COBS's trailing-zero case, a block that ends with the code byte 0x01.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -45,6 +47,10 @@ static const vector_t s_vectors[] = {
      "020101010101010101010101010101010102ed00"},
     {"frame_in_uds", 0x11U, "e0070000080000000322fd0000000000",
      "0411e0070102080101040322fd0101010102e100"},
+    {"frame_in_crc_zero", 0x11U, "e0070000080000000322f11000000000",
+     "0411e0070102080101050322f110010101010100"},
+    {"frame_out_crc_zero", 0x01U, "e8070000030000000210350000000000",
+     "0401e80701020301010402103501010101010100"},
     {"online", 0x02U, "7856341201", "080278563412017a00"},
     {"online_zero_nonce", 0x02U, "0000000001", "020201010103016700"},
     {"sim_done", 0x03U,
@@ -81,6 +87,9 @@ static const frame_vector_t s_frames[] = {
     {"frame_out_remote", {.id = 0x7FFU, .flags = CAN_FLAG_RTR, .dlc = 2U, .data = {0U}}},
     {"frame_out_empty", {.id = 0x000U, .flags = 0U, .dlc = 0U, .data = {0U}}},
     {"frame_in_uds", {.id = 0x7E0U, .flags = 0U, .dlc = 8U, .data = {0x03U, 0x22U, 0xFDU}}},
+    {"frame_in_crc_zero",
+     {.id = 0x7E0U, .flags = 0U, .dlc = 8U, .data = {0x03U, 0x22U, 0xF1U, 0x10U}}},
+    {"frame_out_crc_zero", {.id = 0x7E8U, .flags = 0U, .dlc = 3U, .data = {0x02U, 0x10U, 0x35U}}},
 };
 
 #define FRAMES (sizeof(s_frames) / sizeof(s_frames[0]))
@@ -340,6 +349,29 @@ static void test_every_type_has_a_vector(void)
         }
         TEST_ASSERT_TRUE_MESSAGE(found, "a type without a vector");
     }
+}
+
+/* COBS's trailing-zero case: a packet whose last byte, its CRC, is 0x00 ends its block with a code
+ * byte 0x01, an empty last run, before the delimiter. Only such packets catch a decoder that drops
+ * the zero before an empty last run, or an encoder that leaves that code byte out, so the table
+ * keeps at least one. */
+static void test_the_table_has_a_packet_whose_crc_is_zero(void)
+{
+    uint32_t found = 0U;
+
+    for (uint32_t v = 0U; v < VECTORS; v++) {
+        uint8_t bytes[CM3_LINK_PACKET_MAX];
+        uint8_t wire[CM3_LINK_WIRE_MAX];
+        const uint32_t n = 1U + from_hex(s_vectors[v].payload, &bytes[1], CM3_LINK_PAYLOAD_MAX);
+        const uint32_t wire_bytes = from_hex(s_vectors[v].wire, wire, sizeof(wire));
+
+        bytes[0] = s_vectors[v].type;
+        if ((crc8_j1850_update(CRC8_J1850_INIT, bytes, n) ^ CRC8_J1850_XOROUT) == 0U) {
+            TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x01U, wire[wire_bytes - 2U], s_vectors[v].name);
+            found++;
+        }
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(1U, found);
 }
 
 static void test_the_frame_vectors_are_the_layouts_of_their_frames(void)
@@ -631,6 +663,68 @@ static void test_the_layout_has_one_encoding_per_frame(void)
     TEST_ASSERT_EQUAL_HEX8(CAN_FLAG_EXT, frame.flags);
 }
 
+/* An identifier with bits above bit 28 set: they would land on the layout's error (29), remote
+ * (30) and extended (31) flags. Only the 29 identifier bits are kept, and the flags are the
+ * frame's own. */
+static void test_the_layout_keeps_29_bits_of_the_identifier(void)
+{
+    static const struct {
+        can_frame_t frame;
+        uint32_t can_id;
+    } cases[] = {
+        {{.id = 0xFFFFFFFFU, .flags = 0U, .dlc = 1U, .data = {0x5AU}}, 0x1FFFFFFFU},
+        {{.id = 0xFFFFFFFFU, .flags = CAN_FLAG_EXT, .dlc = 1U, .data = {0x5AU}}, 0x9FFFFFFFU},
+        {{.id = 0xE0000123U, .flags = CAN_FLAG_RTR, .dlc = 1U, .data = {0x5AU}}, 0x40000123U},
+    };
+
+    for (uint32_t c = 0U; c < (sizeof(cases) / sizeof(cases[0])); c++) {
+        uint8_t layout[CM3_LINK_LAYOUT_BYTES];
+
+        cm3_link_frame_to_layout(&cases[c].frame, layout);
+        TEST_ASSERT_EQUAL_HEX32(cases[c].can_id, cm3_link_get_u32(layout));
+        TEST_ASSERT_EQUAL_UINT8(1U, layout[4]);
+    }
+}
+
+/* A length code above 8: the layout says 8 and holds the 8 data bytes, and the copy of the data
+ * stops at the layout's end (a length of 15 would write 7 bytes past it). A remote frame's length
+ * is capped too, with no data bytes. */
+static void test_the_layout_caps_the_length_at_8_and_writes_nothing_past_it(void)
+{
+    static const uint8_t dlcs[] = {9U, 15U, 0xFFU};
+
+    for (uint32_t i = 0U; i < (sizeof(dlcs) / sizeof(dlcs[0])); i++) {
+        for (uint32_t remote = 0U; remote < 2U; remote++) {
+            /* The layout, and bytes after it that must keep their fill. */
+            struct {
+                uint8_t layout[CM3_LINK_LAYOUT_BYTES];
+                uint8_t after[CM3_LINK_LAYOUT_BYTES];
+            } out;
+            const can_frame_t frame = {.id = 0x123U,
+                                       .flags = (remote != 0U) ? CAN_FLAG_RTR : 0U,
+                                       .dlc = dlcs[i],
+                                       .data = {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U}};
+            can_frame_t back;
+
+            for (uint32_t b = 0U; b < CM3_LINK_LAYOUT_BYTES; b++) {
+                out.layout[b] = 0xA5U;
+                out.after[b] = 0xA5U;
+            }
+            cm3_link_frame_to_layout(&frame, out.layout);
+            TEST_ASSERT_EQUAL_UINT8_MESSAGE(CAN_MAX_DLC, out.layout[4], "the length is not capped");
+            for (uint32_t b = 0U; b < CAN_MAX_DLC; b++) {
+                TEST_ASSERT_EQUAL_HEX8((remote != 0U) ? 0U : frame.data[b], out.layout[8U + b]);
+            }
+            for (uint32_t b = 0U; b < CM3_LINK_LAYOUT_BYTES; b++) {
+                TEST_ASSERT_EQUAL_HEX8_MESSAGE(0xA5U, out.after[b], "a byte past the layout");
+            }
+            /* And the layout is a valid one, of the capped frame. */
+            TEST_ASSERT_TRUE(cm3_link_layout_to_frame(out.layout, &back));
+            TEST_ASSERT_EQUAL_UINT8(CAN_MAX_DLC, back.dlc);
+        }
+    }
+}
+
 /* ------------------------------------------------------------------------------- the epoch gate */
 
 #define NONCE       0x5EED0001U
@@ -789,6 +883,7 @@ int main(void)
     RUN_TEST(test_the_vectors_encode_to_their_wire_bytes);
     RUN_TEST(test_the_vectors_decode_to_their_packets_at_the_delimiter);
     RUN_TEST(test_every_type_has_a_vector);
+    RUN_TEST(test_the_table_has_a_packet_whose_crc_is_zero);
     RUN_TEST(test_the_frame_vectors_are_the_layouts_of_their_frames);
     RUN_TEST(test_the_encoder_refuses_a_length_that_is_not_the_types_and_a_byte_that_is_no_type);
     RUN_TEST(test_a_packet_one_byte_long_or_short_is_bad_for_its_length);
@@ -800,6 +895,8 @@ int main(void)
     RUN_TEST(test_a_cut_packet_costs_the_packet_after_it_and_no_more);
     RUN_TEST(test_a_leading_delimiter_keeps_the_online_after_a_cut_whole);
     RUN_TEST(test_the_layout_has_one_encoding_per_frame);
+    RUN_TEST(test_the_layout_keeps_29_bits_of_the_identifier);
+    RUN_TEST(test_the_layout_caps_the_length_at_8_and_writes_nothing_past_it);
     RUN_TEST(test_the_gate_drops_everything_before_sync_with_its_nonce);
     RUN_TEST(test_once_open_every_sync_is_ignored_and_a_bad_block_is_bad);
     RUN_TEST(test_the_nodes_own_packets_are_bad_on_either_side_of_sync);

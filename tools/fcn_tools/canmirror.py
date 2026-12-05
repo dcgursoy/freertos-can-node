@@ -3,9 +3,10 @@
 
 QEMU's mps2-an385 has no CAN controller, so the node on the M3 runs over a stand-in
 (platform/cm3/cm3_can.c) that completes every frame and writes each one it completed with
-TX_DONE to UART1 as a FRAME_OUT packet, which the target harness puts into a file
-(fcn_tools.qemu: uart1.bin). read() turns that file back into frames, as python-can's
-can.Message, which the DBC decoder and its E2E check take as they take a frame from the bus:
+TX_DONE to UART1 as a FRAME_OUT packet (made by platform/cm3/cm3_link.c's encoder). The target
+harness puts what UART1 sends into a file (fcn_tools.qemu: uart1.bin), and read() turns that
+file back into frames, as python-can's can.Message, which the DBC decoder and its E2E check
+take as they take a frame from the bus:
 
     from fcn_tools import canmirror
     from fcn_tools.decode import Decoder
@@ -307,9 +308,9 @@ def encode(packet_type: int, value: Value) -> bytes:
 
 
 def encode_frame(message: can.Message) -> bytes:
-    """The bytes the mirror writes for `message`, delimiter included: the FRAME_OUT cm3_can.c
-    writes for a frame it completed. ValueError (from fcn_tools.udpbus.encode) for a message
-    that is not a valid classical frame."""
+    """The bytes the mirror writes for `message`, delimiter included: the FRAME_OUT that
+    cm3_link.c's encoder makes for a frame cm3_can.c completed. ValueError (from
+    fcn_tools.udpbus.encode) for a message that is not a valid classical frame."""
     return encode(FRAME_OUT, message)
 
 

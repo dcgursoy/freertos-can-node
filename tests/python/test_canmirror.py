@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MIT
 """fcn_tools.canmirror, the reader of the CAN mirror of the Cortex-M3 build (UART1), without
-QEMU: COBS both ways, against packets the node's own encoder (platform/cm3/cm3_can.c) wrote in
-a QEMU run of node A, and every block the reader must refuse rather than turn into a frame. The
-link's other packets (platform/cm3/cm3_link.h): each type both ways, its fixed length, the order
-of the checks, the node's control packets in the mirror, and the stream decoder fed in pieces.
-The link's vectors, shared with the C codec, are in test_canlink_vectors.py. The mirror of a
-running node is decoded in tests/target/test_node_cm3.py."""
+QEMU: COBS both ways, against packets the node's own encoder (then in platform/cm3/cm3_can.c,
+now in cm3_link.c) wrote in a QEMU run of node A, and every block the reader must refuse rather
+than turn into a frame. The link's other packets (platform/cm3/cm3_link.h): each type both ways,
+its fixed length, the order of the checks, the node's control packets in the mirror, and the
+stream decoder fed in pieces. The link's vectors, shared with the C codec, are in
+test_canlink_vectors.py. The mirror of a running node is decoded in
+tests/target/test_node_cm3.py."""
 from __future__ import annotations
 
 import can
@@ -325,6 +326,7 @@ ONLINE_WIRE = canmirror.encode_online(0x01020304)
     (b"\x01", "length"),                                      # nothing: no type, no CRC
     (b"\x02\x02", "length"),                                  # a type, no CRC
     (raw(0x02, bytes(4), crc=False)[:-1], "crc"),             # wrong length and CRC: CRC first
+    (raw(0x04, bytes(16), crc=False)[:-1], "crc"),            # no type and a bad CRC: CRC first
     (ONLINE_WIRE[:3] + bytes([ONLINE_WIRE[3] ^ 0x40]) + ONLINE_WIRE[4:-1], "crc"),
     (raw(0x04, bytes(16))[:-1], "type"),                      # CRC holds, no such type
     (raw(0x14, bytes(3))[:-1], "type"),                       # no type: before the length

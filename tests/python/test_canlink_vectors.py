@@ -78,6 +78,8 @@ MEANINGS = {
     "frame_out_remote": frame(0x7FF, dlc=2, remote=True),
     "frame_out_empty": frame(0x000),
     "frame_in_uds": frame(0x7E0, b"\x03\x22\xfd" + bytes(5)),
+    "frame_in_crc_zero": frame(0x7E0, b"\x03\x22\xf1\x10" + bytes(4)),
+    "frame_out_crc_zero": frame(0x7E8, b"\x02\x10\x35"),
     "online": canmirror.Online(0x12345678, 1),
     "online_zero_nonce": canmirror.Online(0, 1),
     "sim_done": canmirror.SimDone(7, canmirror.SIM_FAULT, ok=1, state=1, fault=3, tec=128, rec=0,
@@ -112,6 +114,16 @@ def test_the_table_has_vectors_of_every_type_with_unique_names():
     names = [name for name, _, _, _ in VECTORS]
     assert len(names) == len(set(names)) and len(names) >= 6
     assert {packet_type for _, packet_type, _, _ in VECTORS} == canmirror.ALL_TYPES
+
+
+def test_the_table_has_a_frame_in_and_a_frame_out_whose_crc_is_zero():
+    # COBS's trailing-zero case: a CRC of 0x00, the packet's last byte, ends the block with an
+    # empty last run, the code byte 0x01, before the delimiter. A codec that drops that last zero
+    # or leaves out its code byte passes every vector without one, so the table keeps one of each
+    # frame type.
+    zero_crc = {packet_type for _, packet_type, payload, wire in VECTORS
+                if canmirror.crc8(bytes([packet_type]) + payload) == 0 and wire[-2:] == b"\x01\x00"}
+    assert {canmirror.FRAME_IN, canmirror.FRAME_OUT} <= zero_crc
 
 
 def test_the_constants_are_cm3_link_h_s():
