@@ -773,7 +773,7 @@ def session_checks(stats: Mapping, bus_offs: int, episodes: int, log: Sequence[L
         if observer_overflow == 0:
             # The queue's counters are taken just before the scheduler ends, the controller's
             # after the hardware thread stopped: a frame that left in between is heard, and
-            # counted by the queue as pending (node_main.c, write_can_stats).
+            # counted by the queue as pending (node_stats_json.c, write_can_stats).
             checks.append(Check(f"{name}: frames heard, from sent to sent + pending",
                                 slot["sent"], heard.get(message["id"], 0),
                                 at_most=slot["sent"] + slot["pending"]))

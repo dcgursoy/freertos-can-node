@@ -200,6 +200,49 @@ def test_a_stalled_host_is_accounted_as_dropped_ticks(start_node, ports):
     assert before <= after <= tick["dropped"], (before, after, tick)
 
 
+#: The short stalls below: each long enough that the count falls at least two ticks behind the
+#: clock, short enough that a lag of up to POSIX_TICK_MAX_CATCH_UP_TICKS (6) remains when the
+#: host runs the node again a little late.
+_SHORT_STALL_S = 0.004
+_SHORT_STALLS = 10
+
+
+@pytest.mark.timing
+def test_a_short_stall_is_made_up_tick_by_tick(start_node, ports):
+    """A stall of the node for a few ticks is made up, not given up (posix_tick_plan.h): the
+    tick code raises a replacement for each tick missing, and the statistics count them as
+    tick.catch_ups (docs/can-simulation.md). A stall of 4 ms leaves the count at least two
+    ticks behind: the tick thread was asleep at most a period before the boundary it slept to,
+    and resumes 3 ms or more after it. So every stall that gave up no tick made up at least
+    one; one that gave up ticks instead, because the host ran the node again more than about
+    6 ms after the stall began, says nothing and is not counted. The node also makes up ticks
+    of its own on a busy host, so the count is a lower bound only."""
+    bus = open_bus(f"udp:{ports.bus}")
+    try:
+        node = start_node("--duration-s", "3")
+        # The tick is running once the first status frame is out (see the test above).
+        assert wait_for_id(bus, ID_STATUS, timeout=10.0) is not None
+    finally:
+        bus.shutdown()
+    made_up = 0
+    with node.sim() as sim:
+        for _ in range(_SHORT_STALLS):
+            before = sim.can_status()["ticks_dropped"]
+            node.send_signal(signal.SIGSTOP)
+            time.sleep(_SHORT_STALL_S)
+            node.send_signal(signal.SIGCONT)
+            # Long enough for the tick thread to have run and counted after the stall.
+            time.sleep(0.03)
+            if sim.can_status()["ticks_dropped"] == before:
+                made_up += 1
+    assert node.wait(timeout=30) == EXIT_OK
+
+    tick = node.stats()["tick"]
+    check_timing(made_up > 0, f"each of the {_SHORT_STALLS} stalls of {_SHORT_STALL_S * 1e3} ms "
+                              f"gave up ticks: the host did not run the node again in time")
+    assert tick["catch_ups"] >= made_up, (made_up, tick)
+
+
 @pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
 def test_a_stop_signal_ends_the_node_through_its_orderly_path(start_node, stop_signal):
     node = start_node()

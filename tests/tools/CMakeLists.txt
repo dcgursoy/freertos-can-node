@@ -78,7 +78,8 @@ target_link_libraries(fcn_flash_held PRIVATE fcn_boot_host fcn_build_id fcn_exit
 add_executable(fcn_node_held "${CMAKE_SOURCE_DIR}/platform/posix/node_main.c")
 target_compile_definitions(fcn_node_held PRIVATE _POSIX_C_SOURCE=200809L
                                                  FCN_VERSION="${PROJECT_VERSION}")
-target_link_libraries(fcn_node_held PRIVATE fcn_app fcn_platform_posix fcn_build_id fcn_exit_held)
+target_link_libraries(fcn_node_held PRIVATE fcn_app fcn_platform_posix fcn_node_stats_json
+                                            fcn_build_id fcn_exit_held)
 
 add_executable(fcn_payload_crash_held payload.c)
 target_compile_definitions(fcn_payload_crash_held PRIVATE PAYLOAD_KIND=1 _POSIX_C_SOURCE=200809L)

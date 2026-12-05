@@ -43,7 +43,7 @@ def can_stats(node) -> dict:
 
 def assert_every_received_frame_is_accounted_for(stats: dict) -> None:
     """What the controller model delivered was taken by the driver, lost to a receive FIFO
-    overrun, or still in the FIFO when the node stopped; nothing else (node_main.c)."""
+    overrun, or still in the FIFO when the node stopped; nothing else (node_stats_json.c)."""
     controller, driver = stats["controller"], stats["driver"]
     assert controller["rx_frames"] == (driver["rx_frames"] + driver["rx_fifo_overruns"]
                                        + driver["rx_fifo_pending"])

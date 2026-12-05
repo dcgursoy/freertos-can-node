@@ -354,6 +354,15 @@ node, rather than the tester, stood still.
   application does: the hooks read the kernel's state and write a buffer allocated and written
   once before the scheduler starts.
 
+[platform/posix/node_stats_json.c](../platform/posix/node_stats_json.c) writes the file from
+what node_main.c gathers after the orderly stop. Its unit test,
+[tests/platform/test_node_stats_json.c](../tests/platform/test_node_stats_json.c), gives it inputs
+of its own and compares the output byte for byte with the expected files in
+[tests/platform/node_stats_json/](../tests/platform/node_stats_json/): every number 0 with every
+optional part missing, every counter at the largest value of its type, and a value of its own
+in every member. A member dropped, renamed, fed from another
+counter or printed too narrow fails it; a change of the statistics changes these files too.
+
 ## Schedulability
 
 [tools/fcn_tools/sched.py](../tools/fcn_tools/sched.py) checks whether the node's tasks meet their

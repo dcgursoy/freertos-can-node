@@ -88,10 +88,21 @@ set_target_properties(fcn_flash_program PROPERTIES OUTPUT_NAME fcn_flash
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 fcn_target_defaults(fcn_flash_program)
 
+# The node's statistics as JSON (node_stats_json.h): the formatting only, of what node_main.c
+# gathers after the run, so that tests/platform/test_node_stats_json.c gives it every value
+# without a run. It runs no kernel code: the kernel is linked for its headers, which
+# posix_platform.h includes, and the application's logic for the names of its enumerations.
+add_library(fcn_node_stats_json STATIC node_stats_json.c)
+target_include_directories(fcn_node_stats_json PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(fcn_node_stats_json PUBLIC fcn_host_io fcn_app_logic fcn_log
+                                                 freertos_kernel)
+fcn_target_defaults(fcn_node_stats_json)
+
 # The node as a Linux process: the application on top of this platform layer.
 add_executable(fcn_node node_main.c)
 target_compile_definitions(fcn_node PRIVATE _POSIX_C_SOURCE=200809L
                                             FCN_VERSION="${PROJECT_VERSION}")
-target_link_libraries(fcn_node PRIVATE fcn_app fcn_platform_posix fcn_build_id)
+target_link_libraries(fcn_node PRIVATE fcn_app fcn_platform_posix fcn_node_stats_json
+                                       fcn_build_id)
 set_target_properties(fcn_node PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 fcn_target_defaults(fcn_node)

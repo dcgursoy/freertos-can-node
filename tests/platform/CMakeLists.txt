@@ -120,6 +120,18 @@ add_test(NAME platform_boot_host COMMAND test_boot_host)
 set_tests_properties(platform_boot_host PROPERTIES
     LABELS "platform" TIMEOUT 60 ENVIRONMENT "${_fcn_sanitizer_env}")
 
+# The node's statistics writer (platform/posix/node_stats_json.h) without a run: its output for
+# inputs the test fills, against the expected files of node_stats_json/, byte for byte. A file
+# that differs is written as <name>.actual.json into this directory of the build.
+add_executable(test_node_stats_json test_node_stats_json.c)
+target_compile_definitions(test_node_stats_json PRIVATE _POSIX_C_SOURCE=200809L
+    NODE_STATS_JSON_EXPECTED_DIR="${CMAKE_CURRENT_SOURCE_DIR}/node_stats_json")
+target_link_libraries(test_node_stats_json PRIVATE fcn_node_stats_json unity)
+fcn_target_defaults(test_node_stats_json NO_COVERAGE)
+add_test(NAME platform_node_stats_json COMMAND test_node_stats_json)
+set_tests_properties(platform_node_stats_json PROPERTIES
+    LABELS "platform" TIMEOUT 60 ENVIRONMENT "${_fcn_sanitizer_env}")
+
 # ------------------------------------------------- the CAN controller without a scheduler
 # The test plays the driver: it calls plat_can.h itself and polls, against the real hardware
 # thread on a UDP bus of its own, with faults applied through simulation control.

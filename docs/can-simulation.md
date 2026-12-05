@@ -275,6 +275,10 @@ boundary because a made-up tick had turned out one too many, the tick it replace
 late (`tick.give_backs`,
 [bug-log entry 011](bug-log.md#011-a-tick-made-up-for-a-late-one-kept-the-count-a-tick-ahead-of-the-clock));
 neither is a dropped tick, and neither shows in `ticks_dropped`.
+`test_a_short_stall_is_made_up_tick_by_tick` in [test_smoke.py](../tests/system/test_smoke.py)
+stops the node ten times for 4 ms, which leaves the count at least two ticks behind, and checks
+that each stall that gave up no tick (`ticks_dropped` unchanged) made up at least one: a lower
+bound, because a busy host makes the node make up ticks of its own.
 
 ### The bus-off trace
 
