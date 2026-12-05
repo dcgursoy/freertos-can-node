@@ -49,7 +49,9 @@ the bytes are compared, not the paths, because WSL reaches one tree through more
 mount). The editable install of scripts/setup-python.sh points the virtual environment at the
 one checkout it was made from: a bench of another checkout, run without `PYTHONPATH` set to its
 own `tools/`, imports that checkout's fcn_tools and is refused, where it would otherwise have
-written into that checkout's results/ under its commit. run_all.py refuses the same for itself.
+written into that checkout's results/ under its commit. The script must also be tracked by git
+(committed, or at least added): the result names the commit and the tracked changes only, so a
+script git does not track would be named by neither. run_all.py refuses the same for itself.
 
 **Which binaries.** A bench builds the release preset first (`scripts/build.sh release`) unless
 it is told which binaries to use: `--no-build` (the release build as it is), or the environment

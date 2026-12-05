@@ -183,6 +183,24 @@ _GIT_CONFIG = ("-c", "user.name=t", "-c", "user.email=t@localhost", "-c",
 
 needs_cmake_and_git = pytest.mark.skipif(
     shutil.which("cmake") is None or shutil.which("git") is None, reason="needs cmake and git")
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+#: A tree as provenance() records it, clean at COMMIT; its build id is COMMIT.
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+CLEAN = {"git_commit": COMMIT, "git_modified_files": []}
+
+
+@pytest.fixture
+def a_clean_tree(monkeypatch) -> str:
+    """provenance() records a tree clean at COMMIT, whatever this checkout's state; returns its
+    build id, COMMIT. The tests of write_result() and its checks need the tree's id, and with
+    the checkout's own provenance a dirty checkout would make each of them hash its changes
+    (changes_hash(): git diff over the tree and its submodules) several times, which takes
+    minutes on the 9p mount of a Windows drive, and would tie them to what is uncommitted. How
+    the id follows from a tree is tested above, on repositories made for the test."""
+    real = results.provenance()  # once: git status, as on a clean tree
+    monkeypatch.setattr(results, "provenance", lambda: {**real, **CLEAN})
+    return COMMIT
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -405,6 +423,45 @@ def test_a_script_this_checkout_does_not_have_is_refused(tmp_path):
     assert f"{new} is not {paths.REPO_ROOT / 'bench' / new.name}" in results.script_mismatch(new)
 
 
+@needs_git
+def test_a_script_git_does_not_track_is_refused(tmp_path, monkeypatch):
+    """A script git does not track is the file at its path, byte for byte, but no commit holds
+    it and no diff of the build id does (the status and the diff of the id leave untracked files
+    out): every check of a bench refuses it. Added to the index it is part of the dirty tree's
+    id, and committed of the commit's: both pass. In a repository made for the test, which
+    stands for the checkout fcn_tools is imported from."""
+    repo = _checkout(tmp_path / "repo")
+    _git(repo, "init", "-q")
+    committed = repo / "bench" / "committed.py"
+    committed.write_text("print('committed figures')\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "first")
+    added = repo / "bench" / "added.py"
+    added.write_text("print('added figures')\n")
+    _git(repo, "add", "--", "bench/added.py")
+    untracked = repo / "bench" / "untracked.py"
+    untracked.write_text("print('untracked figures')\n")
+    monkeypatch.setattr(paths, "REPO_ROOT", repo)
+
+    assert results.script_mismatch(committed) is None
+    assert results.script_mismatch(added) is None
+    refused = f"{untracked} is not tracked by git"
+    assert refused in results.script_mismatch(untracked)
+    # Its bytes at its path in another mount of the tree: still the file git does not track.
+    copy = _checkout(tmp_path / "mount") / "bench" / "untracked.py"
+    copy.write_bytes(untracked.read_bytes())
+    assert refused in results.script_mismatch(copy)
+
+    monkeypatch.setattr(sys, "argv", [str(untracked)])
+    with pytest.raises(results.BuildIdMismatch, match=re.escape(refused)):
+        results.require_tree_build({}, {"node statistics": COMMIT}, CLEAN)
+    with pytest.raises(results.BuildIdMismatch, match=re.escape(refused)):
+        results.write_result("probe", {}, out_dir=tmp_path / "out",
+                             reported_build_ids={"node statistics": COMMIT})
+    assert not (tmp_path / "out" / "probe.json").exists()
+    assert refused in results.build_id_mismatch({COMMIT}, CLEAN)
+
+
 def test_a_script_in_no_checkout_is_refused(tmp_path):
     loose = tmp_path / "run_all.py"
     loose.write_bytes(RUN_ALL.read_bytes())
@@ -412,7 +469,8 @@ def test_a_script_in_no_checkout_is_refused(tmp_path):
     assert "lies in no checkout" in results.script_mismatch(loose)
 
 
-def test_every_check_of_a_bench_refuses_a_script_of_another_checkout(tmp_path, monkeypatch):
+def test_every_check_of_a_bench_refuses_a_script_of_another_checkout(tmp_path, monkeypatch,
+                                                                     a_clean_tree):
     """require_tree_build() before the bench measures, write_result() when it writes (nothing
     is written) and build_id_mismatch() for platform_timing.py, although every binary and
     every reported id is the tree's."""
@@ -420,7 +478,7 @@ def test_every_check_of_a_bench_refuses_a_script_of_another_checkout(tmp_path, m
     copy.write_text("# another checkout's analysis\n")
     monkeypatch.setattr(sys, "argv", [str(copy), "--seconds", "10"])
     clean = results.provenance()
-    tree = results.tree_build_id(clean)
+    tree = a_clean_tree
     node = _program(tmp_path, "fcn_node", f"fcn_node 0.1.0 (FreeRTOS V11.3.3) build {tree}")
     refused = re.escape(f"{copy} is not")
     with pytest.raises(results.BuildIdMismatch, match=refused):
@@ -545,14 +603,8 @@ def test_a_summary_without_units_writes_nothing(tmp_path):
     assert not (tmp_path / "probe.json").exists()
 
 
-def _tree_id() -> str:
-    """The tree's build id. Each call runs git status over the submodules as well, seconds on
-    the 9p mount of a Windows drive: a test asks once."""
-    return results.tree_build_id(results.provenance())
-
-
-def test_a_result_of_binaries_of_this_tree_records_their_build(tmp_path):
-    tree = _tree_id()
+def test_a_result_of_binaries_of_this_tree_records_their_build(tmp_path, a_clean_tree):
+    tree = a_clean_tree
     node = _program(tmp_path, "fcn_node", f"fcn_node 0.1.0 (FreeRTOS V11.3.3) build {tree}")
     out = tmp_path / "out"
     path = results.write_result("probe", {}, out_dir=out, binaries={"fcn_node": node},
@@ -565,6 +617,7 @@ def test_a_result_of_binaries_of_this_tree_records_their_build(tmp_path):
     assert build["reported"] == {"node statistics": tree}
 
 
+@pytest.mark.usefixtures("a_clean_tree")
 def test_a_result_of_another_build_is_not_written_and_the_old_one_stays(tmp_path):
     node = _program(tmp_path, "fcn_node", f"fcn_node 0.1.0 (FreeRTOS V11.3.3) build {'c' * 40}")
     out = tmp_path / "out"
@@ -577,14 +630,15 @@ def test_a_result_of_another_build_is_not_written_and_the_old_one_stays(tmp_path
     assert (out / "probe.json").read_text() == "old\n"
 
 
-def test_a_binary_that_changed_while_measured_is_refused(tmp_path):
-    node = _program(tmp_path, "fcn_node", f"fcn_node 0.1.0 (FreeRTOS V11.3.3) build {_tree_id()}")
+def test_a_binary_that_changed_while_measured_is_refused(tmp_path, a_clean_tree):
+    node = _program(tmp_path, "fcn_node", f"fcn_node 0.1.0 (FreeRTOS V11.3.3) build {a_clean_tree}")
     with pytest.raises(results.BuildIdMismatch, match="changed while"):
         results.write_result("probe", {}, out_dir=tmp_path, binaries={"fcn_node": node},
                              binary_sha256={"fcn_node": "0" * 64})
     assert not (tmp_path / "probe.json").exists()
 
 
+@pytest.mark.usefixtures("a_clean_tree")
 def test_a_tree_that_changed_during_the_write_puts_the_old_result_back(tmp_path, monkeypatch):
     out = tmp_path / "out"
     out.mkdir()

@@ -86,12 +86,13 @@ keep their analysis functions in it). So a bench also refuses to measure (exit s
 unless its own script is the file at the same path in that checkout, byte for byte
 (`fcn_tools.results.script_mismatch()`, in `require_tree_build()` and `write_result()`). A
 script of another checkout (to which the virtual environment's editable install gives this
-checkout's `fcn_tools`) or of no checkout is refused, so the script the result's `command`
-names, in the checkout whose commit the result names, is the one that computed it.
-platform_timing refuses it as well, before it measures and again when it comes to write (exit 4;
-before phase 8 only when it came to write, exit 1), and bench/run_all.py before it starts
-anything. The bytes are compared, not the paths: under WSL the same tree is reached
-through two mounts (/home/dev/fcn and /mnt/c/...). The tests of the review of phase 6 plant a
+checkout's `fcn_tools`) or of no checkout is refused, and so is a script git does not track
+(it is the file at its path, but the commit and the tracked changes a result names do not hold
+it; a script added to the index is part of the dirty tree's id). So the script the result's
+`command` names, in the checkout whose commit the result names, is the one that computed it.
+platform_timing refuses it as well, before it measures and again when it comes to write
+(exit 4), and bench/run_all.py before it starts anything. The bytes are compared, not the
+paths: under WSL the same tree is reached through two mounts (/home/dev/fcn and /mnt/c/...). The tests of the review of phase 6 plant a
 script of another checkout (tests/python/test_results.py, tests/python/test_run_all.py):
 `require_tree_build()` and `write_result()` refuse it, the latter writing nothing,
 platform_timing's check (`build_id_mismatch()`) names it, and a copy of bench/run_all.py in

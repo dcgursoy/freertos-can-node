@@ -113,11 +113,21 @@ def test_a_part_of_the_plan_is_chosen_by_name():
 
 def test_a_dirty_tree_is_refused(monkeypatch, capsys):
     monkeypatch.setattr(run_all, "dirty_files", lambda: ["app/app.c"])
-    built = []
-    monkeypatch.setattr(run_all.subprocess, "run", lambda *a, **k: built.append(a))
+    started = []
+    real_run = subprocess.run
+
+    def run(command, *args, **kwargs):
+        # git answers (the script check asks it whether it tracks run_all.py); nothing else may
+        # start, no build and no bench.
+        if command[0] == "git":
+            return real_run(command, *args, **kwargs)
+        started.append(command)
+        return None
+
+    monkeypatch.setattr(run_all.subprocess, "run", run)
     assert run_all.main([]) == 1
     assert "app/app.c" in capsys.readouterr().err
-    assert built == []
+    assert started == []
 
 
 def test_list_prints_the_plan_and_runs_nothing(capsys):

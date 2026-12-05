@@ -38,7 +38,10 @@ THE SCRIPT. A result names the commit of paths.REPO_ROOT, the checkout this pack
 from, and its command names the bench script by its path in its own checkout; the script
 computes the figures. script_mismatch() says why the script running is not the file at that
 path in REPO_ROOT, byte for byte: a script of another checkout (the editable install of
-scripts/setup-python.sh points the virtual environment at one checkout) or of none.
+scripts/setup-python.sh points the virtual environment at one checkout) or of none; or why that
+file is not part of the tree a result names, as git does not track it. The provenance and the
+build id cover the tracked files only (an edit of a tracked script makes the tree dirty, its
+diff part of the hash), so an untracked script would be named by no commit and no diff.
 require_tree_build() refuses such a script before the bench measures (platform_timing.py's
 too), write_result() when it writes, and build_id_mismatch() when platform_timing.py writes, so
 that no result names code that did not compute it.
@@ -346,6 +349,14 @@ def tree_build_id(provenance: dict, repo: Path | None = None) -> str:
     return "unknown" if digest == "unknown" else f"{commit}-dirty-{digest}"
 
 
+def _tracked(relative: str) -> bool:
+    """Whether git tracks the file at `relative` in paths.REPO_ROOT: whether its index lists it,
+    as it does a file committed or added, which the build id then covers. False when git cannot
+    be asked: nothing then shows that a commit or a diff holds the file."""
+    listed = _git("ls-files", "-z", "--", f":(literal){relative}")
+    return relative in listed.split("\0")
+
+
 def script_mismatch(script: Path | None = None) -> str | None:
     """Why the bench script `script` (default the one running, sys.argv[0], as provenance()
     names it) is not this checkout's own, or None if it is (see THE SCRIPT in the module text).
@@ -353,7 +364,9 @@ def script_mismatch(script: Path | None = None) -> str | None:
     It must be the file at its path in its own checkout under paths.REPO_ROOT, with the same
     bytes. The bytes are compared, not the paths: under WSL the same tree is reached through
     more than one mount (/home/dev/fcn and /mnt/c/...), and a copy with the same bytes computes
-    the same figures, as a bench imports nothing from its own directory."""
+    the same figures, as a bench imports nothing from its own directory. And git must track that
+    file: the result names the tree by its commit and its tracked changes only, so a script git
+    does not track compares equal to itself but lies in no commit and in no diff of the id."""
     path = Path(sys.argv[0] if script is None else script).resolve()
     root, relative = _checkout_of(path)
     if root is None:
@@ -369,6 +382,11 @@ def script_mismatch(script: Path | None = None) -> str | None:
                 f"{paths.REPO_ROOT}, whose commit a result would name, but the figures would be "
                 f"computed by the script of {root}. Run that checkout's bench with "
                 f"PYTHONPATH={root / 'tools'}, or the bench of {paths.REPO_ROOT}")
+    if not _tracked(relative):
+        return (f"the bench script {own} is not tracked by git in {paths.REPO_ROOT}: a result "
+                "names the commit and the tracked changes of the tree, which do not hold it, so "
+                "it would name no code that computed its figures. Commit it, or add it (git add) "
+                "for a result of the dirty tree")
     return None
 
 
