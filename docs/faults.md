@@ -122,9 +122,11 @@ status byte that a UDS tester reads. It is plain C11 with no state of its own: t
 owns one `dtc_state_t` and one constant table of events (`dtc_event_config_t`, the event id is
 the index of its entry). The module calls no operating system, allocates nothing and does not
 lock; its owner serialises all calls. The rules come from ISO 14229-1 Annex D (the definitions
-of the statusOfDTC bits) and the AUTOSAR Diagnostic Event Manager (Dem, the counter-based
-debouncing, cited by its parameter and type names). Where the norm leaves a choice, the header
-marks it CHOICE, and the tables below repeat it.
+of the statusOfDTC bits) and the AUTOSAR "Specification of Diagnostic Event Manager" (Dem;
+AUTOSAR_CP_SWS_DiagnosticEventManager, R24-11; the counter-based debouncing, cited by its
+parameter and type names, and by a requirement number where it fixes a behaviour that could
+pass for a choice). Where the norm leaves a choice, the header marks it CHOICE, and the tables
+below repeat it.
 
 `dtc_init()` refuses a table with a DTC number outside 0x000001..0xFFFFFE (an entry left out of
 the table has 0x000000; 0xFFFFFF is the group with which ClearDiagnosticInformation means all
@@ -145,9 +147,13 @@ between its passed threshold (below 0) and its failed threshold (above 0):
 
 A pre-report that falls short of its threshold is evidence, not a test result: it moves the
 counter and leaves the status byte alone. "The test completed" means that FAILED or PASSED was
-reached. After a jump down the step of the same report is still applied (CHOICE). The start of
-an operation cycle and a clear set the counter to 0 (CHOICE). The arithmetic is done in 32 bits,
-so the largest step from an extreme threshold cannot overflow.
+reached. After a jump down the step of the same report is still applied, as the Dem requires
+(SWS_Dem_00423: first the reset to the jump-down value, then the pre-passed step). The
+jump-down value is 0 (CHOICE: the default of DemDebounceCounterJumpDownValue, ECUC_Dem_00638;
+an entry has no parameter for it). A clear and the start of an operation cycle set the counter
+to 0, as the Dem requires (SWS_Dem_00343 and SWS_Dem_00344: its internal debounce algorithm is
+reset, which gives a fault detection counter of 0). The arithmetic is done in 32 bits, so the
+largest step from an extreme threshold cannot overflow.
 
 Example: failed threshold 5, passed −4, step up 2, step down 1. Three PREFAILED take the
 counter to 2, 4 and 5, and the third is FAILED. Without jump down the DTC passes at the ninth

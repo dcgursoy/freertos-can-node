@@ -148,7 +148,8 @@ static result_t debounce(const dtc_event_config_t *config, dtc_event_state_t *ev
         }
         break;
     case DTC_REPORT_PREPASSED:
-        /* CHOICE: the jump goes to 0, and the step of the same report follows it. */
+        /* The jump, then the step of the same report (SWS_Dem_00423). CHOICE: the jump-down
+         * value is 0, so the jump applies to a counter above 0 and goes to 0. */
         if (config->jump_down && (counter > 0)) {
             counter = 0;
         }
@@ -332,7 +333,7 @@ bool dtc_start_operation_cycle(dtc_state_t *state)
             }
 
             /* The start of the next (bits 1 and 6); TF and the bits about the time since the
-             * last clear stay. CHOICE: the debouncing starts again from 0. */
+             * last clear stay. The debouncing starts again from 0 (SWS_Dem_00344). */
             status &= (uint8_t)~DTC_STATUS_TFTOC;
             status |= DTC_STATUS_TNCTOC;
             ev->status = status;

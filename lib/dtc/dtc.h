@@ -7,10 +7,11 @@
  * Sources: ISO 14229-1 (Unified diagnostic services), Annex D, the definitions of the
  * DTCStatusMask and statusOfDTC bits, and the sub-functions of ReadDTCInformation (0x19) and
  * ClearDiagnosticInformation (0x14) that the read access below is shaped for; the AUTOSAR
- * "Specification of Diagnostic Event Manager" (Dem) for the counter-based debouncing, the
- * report values (Dem_EventStatusType) and the operation cycle. The Dem is referred to by the
- * names of its configuration parameters and functions, not by requirement numbers. Where the
- * norm leaves a choice, the choice made here is marked CHOICE.
+ * "Specification of Diagnostic Event Manager" (Dem; AUTOSAR_CP_SWS_DiagnosticEventManager,
+ * R24-11) for the counter-based debouncing, the report values (Dem_EventStatusType) and the
+ * operation cycle. The Dem is referred to by the names of its configuration parameters and
+ * functions, and by a requirement number where it fixes a behaviour that could pass for a
+ * choice. Where the norm leaves a choice, the choice made here is marked CHOICE.
  *
  * EVENTS AND DTCS. The caller describes its monitors in a table of dtc_event_config_t, one
  * entry per event; the event id is the index of the entry. Every event has a DTC of its own
@@ -38,12 +39,17 @@
  *              result is FAILED.
  *   PASSED     likewise: counter = passed_threshold, the test result is PASSED.
  *
- * CHOICE: after a jump down, the step of the same report is still applied, so that an event
- * that comes from FAILED needs as many PREPASSED reports to pass as it needs from 0. A counter
- * at a threshold stays there: one more PREFAILED at failed_threshold gives FAILED again, one more
- * PREPASSED at passed_threshold gives PASSED again. CHOICE: dtc_start_operation_cycle() and
- * dtc_clear_all() set the counter to 0, so that evidence collected before either does not count
- * after it.
+ * After a jump down, the step of the same report is still applied: the Dem resets the counter
+ * to the jump-down value "before performing the pre-passed debounce event" (SWS_Dem_00423).
+ * CHOICE: the jump-down value is 0, the default of DemDebounceCounterJumpDownValue
+ * (ECUC_Dem_00638, which allows -32768..32767), and the entry has no parameter for it; so an
+ * event that comes from FAILED needs as many PREPASSED reports to pass as it needs from 0. A
+ * counter at a threshold stays there: one more PREFAILED at failed_threshold gives FAILED again,
+ * one more PREPASSED at passed_threshold gives PASSED again. dtc_clear_all() and
+ * dtc_start_operation_cycle() set the counter to 0, so that evidence collected before either
+ * does not count after it: the Dem resets its internal debounce algorithm at a clear of the
+ * event memory (SWS_Dem_00343) and at the start of an operation cycle (SWS_Dem_00344), and a
+ * reset gives a fault detection counter of 0.
  *
  * A pre-report that does not reach its threshold is evidence, not a test result: it moves the
  * counter and leaves the status byte alone. Below, "FAILED" and "PASSED" mean test results,
