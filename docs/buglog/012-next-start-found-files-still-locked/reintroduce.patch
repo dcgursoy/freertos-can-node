@@ -1,6 +1,17 @@
+--- a/platform/posix/posix_retained.c
++++ b/platform/posix/posix_retained.c
+@@ -263,7 +263,7 @@
+         /* The lock explicitly, and only then the descriptor: the close alone removes the lock
+          * only when nothing else refers to the open file description, and a process forked
+          * while the cell was open does until it closes its copy of the descriptor. */
+-        (void)flock(s_fd, LOCK_UN);
++        /* the bug: no release here; the lock is left to the kernel */
+         (void)close(s_fd);
+         s_fd = -1;
+         s_locked = false;
 --- a/platform/posix/posix_flash.c
 +++ b/platform/posix/posix_flash.c
-@@ -334,8 +334,7 @@
+@@ -325,8 +325,7 @@
  static void end_without_kernel(void)
  {
      posix_retained_note_reset(PLAT_RESET_POWER_LOSS);
@@ -10,29 +21,18 @@
      _exit((int)PLAT_RESET_POWER_LOSS);
  }
  
-@@ -800,7 +799,7 @@
+@@ -801,7 +800,7 @@
          /* The lock explicitly, and only then the descriptor: the close alone removes the lock
-          * only when nothing else refers to the open file description, and the memory map of a
-          * process forked while the file was mapped does, for as long as that map exists. */
+          * only when nothing else refers to the open file description, and a process forked
+          * while the file was open does until it closes its copy of the descriptor. */
 -        (void)flock(s_fd, LOCK_UN);
 +        /* the bug: no release here; the lock is left to the kernel */
          (void)close(s_fd);
          s_fd = -1;
      }
---- a/platform/posix/posix_retained.c
-+++ b/platform/posix/posix_retained.c
-@@ -486,7 +486,7 @@
-         /* The lock explicitly, and only then the descriptor: the close alone removes the lock
-          * only when nothing else refers to the open file description, and the memory map of a
-          * process forked while the cell was mapped does, for as long as that map exists. */
--        (void)flock(s_fd, LOCK_UN);
-+        /* the bug: no release here; the lock is left to the kernel */
-         (void)close(s_fd);
-         s_fd = -1;
-         s_locked = false;
 --- a/platform/posix/posix_lifecycle.c
 +++ b/platform/posix/posix_lifecycle.c
-@@ -102,8 +102,7 @@
+@@ -103,8 +103,7 @@
   * (posix_flash_unlock()). */
  static _Noreturn void release_and_exit(int status)
  {

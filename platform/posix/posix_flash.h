@@ -183,22 +183,22 @@ void posix_flash_set_power_loss(posix_flash_power_loss_fn end);
 void posix_flash_close(void);
 
 /**
- * Give the open flash file up at once, keeping it open: no store of this process reaches the
- * file any more, and its lock is released (flock LOCK_UN). The lock belongs to the open file
- * description (flock(2)), which the mapping refers to as the descriptor does: without this
- * call it lasts as long as any reference to the description, also one that outlives the
- * process or its image (while another process holds a reference to the memory map,
- * posix_retained.c). The mapping is replaced, at its address and in one step, by a private
- * copy-on-write mapping of the file: the device's reads still come from the file, and a
- * program or erase made after the call, by a thread that is still running when another ends
- * the run, changes this process's copy only. From the call on another process can open and
+ * Give the open flash file up at once, keeping it open: no store of this process reaches the file
+ * any more, and its lock is released (flock LOCK_UN). The lock belongs to the open file description
+ * (flock(2)): without this call it lasts as long as any reference to the description, also one that
+ * outlives the process or its image for a moment (a process that reads /proc/<pid>/fd or
+ * /proc/<pid>/fdinfo holds one; the mapping does not, it goes through a description of its own:
+ * posix_flash.c, THE LOCK AND THE END OF A RUN). The mapping is replaced, at its address and in one
+ * step, by a private copy-on-write mapping of the file: the device's reads still come from the
+ * file, and a program or erase made after the call, by a thread that is still running when another
+ * ends the run, changes this process's copy only. From the call on another process can open and
  * lock the file. If the mapping cannot be replaced, the lock is kept (it then goes with the
- * memory map). Does nothing without a flash; a second call changes nothing in the file.
- * For every end of a run that does not get to posix_flash_close(): the bootloader directly
- * before the exec of the image, which opens and locks the file itself, and directly before
- * _exit() the power cut without a kernel, plat_reset() and the shutdown guard
- * (posix_lifecycle.c). The context that ends the run, any thread: two system calls (mmap,
- * flock), and no lock of this process taken.
+ * descriptor, at the end of the process). Does nothing without a flash; a second call changes
+ * nothing in the file. For every end of a run that does not get to posix_flash_close(): the
+ * bootloader directly before the exec of the image, which opens and locks the file itself, and
+ * directly before _exit() the power cut without a kernel, plat_reset() and the shutdown guard
+ * (posix_lifecycle.c). The context that ends the run, any thread: two system calls (mmap, flock),
+ * and no lock of this process taken.
  */
 void posix_flash_unlock(void);
 

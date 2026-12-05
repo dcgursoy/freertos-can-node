@@ -17,8 +17,8 @@ set(_fcn_run_selftest "${CMAKE_CURRENT_SOURCE_DIR}/run_selftest.sh")
 
 # The self-tests of the hardware watchdog, the retained cell across resets and the sensor's
 # hang under the scheduler (wdg_selftest.c), a program of their own. map_keeper.c is the
-# process that keeps a child's mapping of a file alive past the child's end, for this program,
-# flash_selftest and the two Unity tests of the files' locks.
+# process that keeps a child's descriptors and mappings of its files alive past the child's end,
+# for this program, flash_selftest and the two Unity tests of the files' locks.
 add_executable(wdg_selftest wdg_selftest.c map_keeper.c)
 target_compile_definitions(wdg_selftest PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(wdg_selftest PRIVATE fcn_platform_posix)
@@ -102,7 +102,8 @@ target_sources(test_posix_retained PRIVATE map_keeper.c)
 # commands, cuts that end a child process with the model's tear, and the commands served from
 # a thread of their own while operations run (run under TSan too). flash_script.c is the
 # sequence of operations it shares with flash_selftest below; map_keeper.c the process that
-# keeps a mapping of the file alive for the tests of the lock (docs/bug-log.md, entry 012).
+# keeps a descriptor or a mapping of the file alive for the tests of the lock (docs/bug-log.md,
+# entry 012).
 add_executable(test_posix_flash test_posix_flash.c flash_script.c map_keeper.c)
 target_compile_definitions(test_posix_flash PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(test_posix_flash PRIVATE fcn_host_io unity Threads::Threads)
@@ -221,7 +222,7 @@ fcn_add_platform_test(wdg_start_rules STATUS 0 LABELS platform PROGRAM wdg_selft
 fcn_add_platform_test(wdg_kick_cost STATUS 0 LABELS platform PROGRAM wdg_selftest
                       ARGS kick-cost 100000)
 # The retained cell across real resets of a FreeRTOS program, a watchdog reset among them.
-# Every child leaves a keeper of its mapping of the cell behind (map_keeper.h), so each next
+# Every child leaves a keeper of its descriptor of the cell behind (map_keeper.h), so each next
 # start, which follows at once, opens the cell only if the run before it released the cell's
 # lock itself, at its reset or at its close (docs/bug-log.md, entry 012).
 fcn_add_platform_test(retained_resets STATUS 0 LABELS platform PROGRAM wdg_selftest
@@ -244,7 +245,7 @@ fcn_add_platform_test(flash_task_wait STATUS 0 LABELS platform timing PROGRAM fl
                       ARGS task-wait "${_dir}/selftest_flash_task_wait.bin")
 # A cut under the scheduler ends the child through plat_reset() with status 12 and the model's
 # tear: the first, a middle and the last write of the script, and one past its end. A keeper of
-# the child's mappings outlives it, and the parent opens the cell and the flash at once: both
+# the child's descriptors outlives it, and the parent opens the cell and the flash at once: both
 # locks were released by the child itself (entry 012).
 foreach(_cut IN ITEMS 1:5 6:77 10:4242 11:1)
     string(REPLACE ":" "_" _name "${_cut}")
@@ -256,7 +257,7 @@ endforeach()
 # watchdog's thread (status 11) and by the shutdown guard (70): the lock is removed only once
 # the mapping of the file is private, nothing the task programs after that reaches the file,
 # and the parent opens the cell and the flash at once while a keeper still has the child's
-# mappings (entry 012).
+# descriptors (entry 012).
 foreach(_end IN ITEMS watchdog guard)
     fcn_add_platform_test(flash_end_while_writing_${_end} STATUS 0 LABELS platform
                           PROGRAM flash_selftest

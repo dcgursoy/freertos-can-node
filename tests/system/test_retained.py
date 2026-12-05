@@ -70,11 +70,12 @@ def wait_until_free(path: Path, seconds: float = 10.0) -> None:
     """Wait until no process holds the lock of the file `path`: after a kill. A node releases
     its locks itself at every end it controls, a reset and a power cut among them, so the next
     start can follow such an end at once. A killed node runs nothing: its lock goes when the
-    kernel has taken its memory map down, and another process can hold that map for a moment
-    after the kill has been seen (one that reads /proc/<pid>/stat does; docs/bug-log.md, 012).
-    The bench that pulled the plug therefore waits here, as it would wait for a supply to be
-    gone, before it switches the board on again; the node itself never waits for a file that
-    is in use. The lock is tried as the node tries it and given up at once. Not a timing
+    kernel closes its descriptors at the exit (its mappings go through descriptions that are
+    never locked, platform/posix/posix_retained.c), and a process that reads the node's
+    /proc/<pid>/fd or /proc/<pid>/fdinfo at that moment holds the locked description a moment
+    longer. The bench that pulled the plug therefore waits here, as it would wait for a supply
+    to be gone, before it switches the board on again; the node itself never waits for a file
+    that is in use. The lock is tried as the node tries it and given up at once. Not a timing
     tolerance: the wait only bounds how long the test waits."""
     deadline = time.monotonic() + seconds
     with open(path, "rb") as file:

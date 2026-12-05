@@ -2,15 +2,16 @@
 /*
  * The held end, linked into fcn_flash_held, fcn_node_held, fcn_payload_crash_held and
  * fcn_boot_held (tests/tools/CMakeLists.txt): the real programs' own sources, linked with
- * -Wl,--wrap=_exit. It keeps the program's memory map alive after the program has ended, every
- * time, as a process that reads /proc/<pid>/stat or /proc/<pid>/maps of the program at the
- * moment of its end does now and then (docs/bug-log.md, 012): the end starts a process that
- * shares the memory map (clone() with CLONE_VM) and holds it until the test lets it go. The
- * map's shared mappings of the flash file and of the retained cell, if the program left any,
- * then still exist when the program's exit has been seen and the next process opens the files,
- * and with them the open file descriptions that the program locked. So the next process can
- * lock the files only if the program released its locks itself before it ended
- * (posix_flash_unlock() and posix_retained_unlock(), or the two closes). For
+ * -Wl,--wrap=_exit. It keeps the program's memory map and its descriptors of the flash file and
+ * of the retained cell alive after the program has ended, every time, as a process that reads
+ * /proc/<pid>/stat or /proc/<pid>/maps of the program at the moment of its end does now and then
+ * for the map, and one that reads /proc/<pid>/fd or /proc/<pid>/fdinfo does for a descriptor
+ * (docs/bug-log.md, 012): the end starts a process that shares the memory map (clone() with
+ * CLONE_VM), keeps its copies of those descriptors (held_files.h) and holds both until the test
+ * lets it go. The open file descriptions that the program locked, if it left any open, then
+ * still exist when the program's exit has been seen and the next process opens the files. So
+ * the next process can lock the files only if the program released its locks itself before it
+ * ended (posix_flash_unlock() and posix_retained_unlock(), or the two closes). For
  * tests/system/test_held_ends.py.
  *
  * WHICH ENDS. An _exit() of the program's own code goes through __wrap__exit() below: a reset
@@ -31,15 +32,15 @@
  * passing without the memory map held.
  *
  * THE HOLDER is a process of its own (no CLONE_THREAD, and no CLONE_FILES: its descriptor table
- * is a copy of the program's) that shares the program's memory map. It blocks every signal,
- * closes every descriptor of its copy but the FIFO's write end, so that it refers to the two
- * files only through the memory map, and waits for as long as somebody has the FIFO open for
- * reading: until the test ends it, or until the test has ended without that (a holder whose
- * test died ends by itself). No time limits the hold, so how long the test takes over the
- * files decides nothing. It runs on a stack of its own in the shared map but with the thread
- * pointer of the thread that ended the program, whose per-thread state of the C library and
- * of the sanitizers it would otherwise share: it makes raw system calls only, and the
- * sanitizers do not instrument it.
+ * is a copy of the program's) that shares the program's memory map. It blocks every signal, closes
+ * every descriptor of its copy but those of regular files and the FIFO's write end
+ * (held_files_close_others(); a pipe the test reads to its end is not held open by it), and waits
+ * for as long as somebody has the FIFO open for reading: until the test ends it, or until the test
+ * has ended without that (a holder whose test died ends by itself). No time limits the hold, so how
+ * long the test takes over the files decides nothing. It runs on a stack of its own in the shared
+ * map but with the thread pointer of the thread that ended the program, whose per-thread state of
+ * the C library and of the sanitizers it would otherwise share: it makes raw system calls only, and
+ * the sanitizers do not instrument it.
  */
 #include <fcntl.h>
 #include <poll.h>
@@ -53,6 +54,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "held_files.h"
+
 /* The names are fixed by the linker's --wrap convention. */
 _Noreturn void __real__exit(int status);
 _Noreturn void __wrap__exit(int status);
@@ -62,24 +65,17 @@ _Noreturn void __wrap__exit(int status);
 static _Alignas(16) unsigned char s_stack[HOLDER_STACK_SIZE];
 static int s_fifo = -1; /* the FIFO's write end, as the holder's copy of the table has it */
 static atomic_flag s_ended = ATOMIC_FLAG_INIT; /* one end, one holder */
+static held_files_t s_files;                   /* the descriptors the holder keeps */
 
 __attribute__((no_sanitize("address", "undefined"))) static int hold(void *unused)
 {
     /* The kernel's signal set is 64 bits wide on every Linux. */
     const unsigned long long every_signal = ~0ULL;
-    const unsigned int keep = (unsigned int)s_fifo;
     struct pollfd fifo = {.fd = s_fifo, .events = 0, .revents = 0};
 
     (void)unused;
     (void)syscall(SYS_rt_sigprocmask, SIG_BLOCK, &every_signal, NULL, sizeof(every_signal));
-
-    /* If close_range() is missing (Linux before 5.9), the holder keeps its copies of the
-     * program's descriptors, which refer to the files as well, and still holds and ends. */
-    if (keep > 0U) {
-        (void)syscall(SYS_close_range, 0U, keep - 1U, 0U);
-    }
-
-    (void)syscall(SYS_close_range, keep + 1U, ~0U, 0U);
+    held_files_close_others(&s_files);
 
     /* A poll that asks for no event, without a timeout: it returns only for POLLERR, which the
      * write end of a FIFO has once nobody has the FIFO open for reading. The test keeps its
@@ -117,6 +113,7 @@ static void hold_the_memory_map(void)
     }
 
     s_fifo = fifo;
+    held_files_choose(&s_files, fifo);
 
     const pid_t holder = clone(hold, s_stack + sizeof(s_stack), CLONE_VM | SIGCHLD, NULL);
 

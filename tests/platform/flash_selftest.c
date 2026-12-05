@@ -21,10 +21,10 @@
  *                            line, and the log the line logged just before (plat_reset() writes
  *                            out the log; an end that skipped it would lose the line); N past
  *                            the script's end lets the child end in order. Either way the
- *                            child leaves a keeper of its mappings of both files behind
- *                            (map_keeper.h), and the parent opens the cell and the flash at
- *                            once: the child released both locks itself, at the reset or at
- *                            its closes (docs/bug-log.md, 012)
+ *                            child leaves a keeper of its descriptors and mappings of both
+ *                            files behind (map_keeper_fork(), map_keeper.h), and the parent
+ *                            opens the cell and the flash at once: the child released both
+ *                            locks itself, at the reset or at its closes (docs/bug-log.md, 012)
  *   end-while-writing <watchdog|guard> <flash> <cell>
  *                            a run that is ended from outside the scheduler while a task
  *                            programs the flash: by the hardware watchdog (plat_reset() from
@@ -37,8 +37,9 @@
  *                            by then. Its flock() sees the order of the release: when the
  *                            flash file's lock is removed, the mapping of the file must be the
  *                            private one already. And the parent opens the cell and the flash
- *                            at once, while a keeper still has the child's mappings: the end
- *                            released both locks, the guard's as well as the reset's
+ *                            at once, while a keeper still has the child's descriptors of both
+ *                            files: the end released both locks, the guard's as well as the
+ *                            reset's
  *
  * A reset ends the process, so task-cut and end-while-writing play the bench as wdg_selftest.c
  * does: they fork, the child runs the FreeRTOS program, and the parent, which never starts the
@@ -315,7 +316,7 @@ typedef struct {
     const char *cell;
     const char *log; /* the child's log file */
     posix_flash_cut_t cut;
-    const map_keeper_t *keeper; /* of the child's mappings of both files */
+    const map_keeper_t *keeper; /* of the child's descriptors and mappings of both files */
     bool by_guard;              /* end-while-writing: the shutdown guard ends the run */
 } cut_plan_t;
 
@@ -339,10 +340,10 @@ static void script_task(void *arg)
     idle_forever();
 }
 
-/* The child: the retained cell and the flash as the node opens them, a keeper of the two
- * mappings forked before any thread exists, the cut armed as --flash-cut arms it, the node's
- * wait, and the platform's end of a power cut. The operations take no time, so that the cut
- * comes at once (see LAST_LINE). */
+/* The child: the retained cell and the flash as the node opens them, a keeper of their descriptors
+ * and mappings forked before any thread exists, the cut armed as --flash-cut arms it, the node's
+ * wait, and the platform's end of a power cut. The operations take no time, so that the cut comes
+ * at once (see LAST_LINE). */
 static int child_cut(const cut_plan_t *plan)
 {
     const nor_timing_t instant = {.page_program_ns = 0U, .sector_erase_ns = 0U};
@@ -356,7 +357,7 @@ static int child_cut(const cut_plan_t *plan)
     }
 
     if (map_keeper_fork(plan->keeper) < 0) {
-        (void)fprintf(stderr, "cannot fork the keeper of the mappings\n");
+        (void)fprintf(stderr, "cannot fork the keeper of the files\n");
         posix_flash_close();
         posix_retained_close();
         return 3;
@@ -545,8 +546,8 @@ static int cmd_task_cut(const char *flash, const char *cell, const char *spec)
     }
 
     /* After a power cut the cell is gone; after an orderly end it is a valid one. The open
-     * comes while the keeper still has the child's mapping of the cell: the child released the
-     * cell's lock itself. */
+     * comes while the keeper still has the child's descriptor of the cell: the child released
+     * the cell's lock itself. */
     if (!posix_retained_open(cell, error, sizeof(error))) {
         (void)fprintf(stderr, "%s\n", error);
         ok = false;
@@ -575,7 +576,7 @@ static int cmd_task_cut(const char *flash, const char *cell, const char *spec)
     }
 
     if (!map_keeper_end(&keeper)) {
-        (void)fprintf(stderr, "the keeper of the child's mappings did not end\n");
+        (void)fprintf(stderr, "the keeper of the child's files did not end\n");
         ok = false;
     }
 
@@ -788,8 +789,9 @@ void __wrap__exit(int status)
 }
 
 /* The child: the cell and the flash as the node opens them (the part's own times, the node's
- * wait), a keeper of the two mappings forked before any thread exists, and the writer. The run
- * is ended from outside the scheduler and does not come back from posix_platform_run(). */
+ * wait), a keeper of their descriptors and mappings forked before any thread exists, and the
+ * writer. The run is ended from outside the scheduler and does not come back from
+ * posix_platform_run(). */
 static int child_end_while_writing(const cut_plan_t *plan)
 {
     static cut_plan_t s_plan; /* the task's argument outlives this call */
@@ -803,7 +805,7 @@ static int child_end_while_writing(const cut_plan_t *plan)
     }
 
     if (map_keeper_fork(plan->keeper) < 0) {
-        (void)fprintf(stderr, "cannot fork the keeper of the mappings\n");
+        (void)fprintf(stderr, "cannot fork the keeper of the files\n");
         posix_flash_close();
         posix_retained_close();
         return END_NOT_FROM_OUTSIDE;
@@ -921,8 +923,8 @@ static int cmd_end_while_writing(const char *end, const char *flash, const char 
         }
     }
 
-    /* The next start, at once: the keeper still has the child's mappings of both files, so the
-     * end released both locks itself. A watchdog reset is in the cell; the guard records
+    /* The next start, at once: the keeper still has the child's descriptors of both files, so
+     * the end released both locks itself. A watchdog reset is in the cell; the guard records
      * nothing, and the cell is as the child's start left it. */
     if (!posix_retained_open(cell, error, sizeof(error))) {
         (void)fprintf(stderr, "%s\n", error);
@@ -949,7 +951,7 @@ static int cmd_end_while_writing(const char *end, const char *flash, const char 
     }
 
     if (!map_keeper_end(&keeper)) {
-        (void)fprintf(stderr, "the keeper of the child's mappings did not end\n");
+        (void)fprintf(stderr, "the keeper of the child's files did not end\n");
         ok = false;
     }
 

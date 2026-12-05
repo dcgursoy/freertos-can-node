@@ -1,23 +1,27 @@
 # SPDX-License-Identifier: MIT
 """The ends of the programs that had the flash file or the retained cell open, with the ended
-program's memory map held alive after its end (docs/bug-log.md, 012).
+program's memory map and its descriptors of both files held alive after its end
+(docs/bug-log.md, 012).
 
-A flock lock belongs to the open file description, and a shared mapping of the file refers to
-that description as the descriptor does. A program that leaves its locks to its exit therefore
-holds them for as long as its memory map exists, and another process can hold that map for a
-moment after the exit: the kernel takes a reference for each read of /proc/<pid>/stat or
-/proc/<pid>/maps. The bench starts the next program as soon as it has seen the exit, fcn_flash
-info after a power cut, fcn_boot after a reset, and that program then found the file "in use"
-now and then, on a host where something read those files (CI run 45128453578).
+A flock lock belongs to the open file description, and goes with flock(LOCK_UN) or with the
+last reference to the description, which another process can hold for a moment after the exit.
+Until phase 8 a shared mapping of the file referred to the locked description, so a program that
+left its locks to its exit held them for as long as its memory map existed: the kernel takes a
+reference to the map for each read of /proc/<pid>/stat or /proc/<pid>/maps. The bench starts
+the next program as soon as it has seen the exit, fcn_flash info after a power cut, fcn_boot
+after a reset, and that program then found the file "in use" now and then, on a host where
+something read those files (CI run 45128453578). Since phase 8 the files are mapped through
+descriptions that are never locked, and the locked description has no reference but the
+descriptor, which a read of /proc/<pid>/fd or /proc/<pid>/fdinfo takes as well.
 
-Here the memory map is held every time. The programs under test are the held variants of
+Here both are held every time. The programs under test are the held variants of
 tests/tools/CMakeLists.txt (fcn_flash_held, fcn_boot_held, fcn_node_held and
 fcn_payload_crash_held): the real programs' sources with the held end of tests/tools/exit_held.c
-linked in. Such a program's end starts a process, the holder, which shares the memory map and
-keeps it until the test ends it. The test learns the holder's process id from a FIFO (the `held`
-fixture), starts the next program at once, and checks afterwards that the holder was there all
-the while. A program that left a lock to its exit fails its test every time, and no verdict
-depends on the host's timing.
+linked in. Such a program's end starts a process, the holder, which shares the memory map, keeps
+its copies of the program's descriptors of regular files, and holds both until the test ends
+it. The test learns the holder's process id from a FIFO (the `held` fixture), starts the next
+program at once, and checks afterwards that the holder was there all the while. A program that
+left a lock to its exit fails its test every time, and no verdict depends on the host's timing.
 
 The ends: a power cut in the flash tool, in the bootloader and in the node's flash task; a reset
 of the node by its hardware watchdog (plat_reset() from the watchdog's thread) and one requested
@@ -87,7 +91,8 @@ class Held:
 
     def holding(self, count: int) -> None:
         """`count` holders were started so far, one by each held program that has ended, and
-        every one of them still runs: the memory maps of those programs still exist."""
+        every one of them still runs: the memory maps of those programs, and the descriptions
+        of their files, still exist."""
         self._collect()
         pids = [pid for pid, _ in self._holders]
         assert len(pids) == count, f"{len(pids)} holders were started, not {count}: {pids}"
@@ -158,7 +163,7 @@ def test_the_flash_is_free_at_once_after_a_power_cut_in_the_flash_tool(held, wor
                                                                       cut):
     """fcn_flash stage --flash-cut ends with 12, and fcn_flash info reads the flash at once: the
     two calls of the tests that failed on CI (cut-3.bin and cut-10.bin of test_flash_decoder.py).
-    The cut tool's memory map, with its mapping of the flash file, exists all the while."""
+    The cut tool's memory map and its descriptor of the flash file exist all the while."""
     flash = workdir / "flash.bin"
     factory(flash, images["node-1.0.0"])
     run = subprocess.run(
@@ -186,7 +191,8 @@ def test_the_board_starts_again_at_once_after_a_reset_of_the_node(held, start_no
     task), and by a cut of the flash's supply in the confirm of a trial (from the flash task, as
     PLAT_RESET_POWER_LOSS). At once fcn_flash info reads the flash and fcn_boot starts the board
     again, as a board starts again after a reset: both open the files the node had locked, while
-    the node's memory map still exists. The next run reports the cause the reset left."""
+    the node's memory map and its descriptors of both files still exist. The next run reports the
+    cause the reset left."""
     flash, cell = workdir / "flash.bin", workdir / "cell.bin"
     spec = f"udp:{ports.bus}"
     factory(flash, held_images["node-1.0.0"])

@@ -19,22 +19,26 @@
  * ONE BOARD, ONE CELL. The file is locked with flock() while it is open, and a second node
  * that names it fails to start: two nodes writing one cell would make each other's cause up.
  *
- * THE LOCK BELONGS TO THE OPEN FILE DESCRIPTION, not to the descriptor (flock(2)), and the
- * mapping refers to that description as the descriptor does. Without flock(LOCK_UN) the lock
- * goes only with the last reference: closing the descriptor leaves it held while the mapping
- * exists, and the mapping of a process image that has exec'd or exited exists until the last
- * reference to the old memory map goes, which another process can hold (a read of
+ * THE LOCK BELONGS TO THE OPEN FILE DESCRIPTION, not to the descriptor (flock(2)). Without
+ * flock(LOCK_UN) the lock goes only with the last reference to the description. A mapping is
+ * such a reference, and the mapping of a process image that has exec'd or exited exists until
+ * the last reference to the old memory map goes, which another process can hold (a read of
  * /proc/<pid>/stat or /proc/<pid>/maps takes one). The next process on the cell, started the
  * moment this one has exec'd or its exit has been seen, would then find the cell "in use". So
- * nothing is left to the kernel: posix_retained_unlock() releases the lock at once, whatever
- * still refers to the description, and it is called at every end of a run that does not close
- * the cell: directly before the bootloader's exec, and after the reset is recorded and
- * directly before _exit() in plat_reset() (every reset reason), in the shutdown guard
- * (posix_lifecycle.c), at a power cut without a kernel (posix_flash.c) and in the test
+ * the cell is mapped through a second open file description of the file, opened for the
+ * mapping and never locked, and the locked description is referred to by its descriptor only,
+ * which the kernel closes at the exec (close-on-exec) and at the exit before the exit can be
+ * seen. That covers a process that is killed (SIGKILL, a signal's default action, a
+ * sanitizer's abort), which runs no code of its own. A reader of /proc/<pid>/fd or
+ * /proc/<pid>/fdinfo holds the descriptor's description itself for a moment, so nothing is left
+ * to the kernel where the process can help it: posix_retained_unlock() releases the lock at
+ * once, whatever still refers to the description, and it is called at every end of a run that
+ * does not close the cell: directly before the bootloader's exec, and after the reset is
+ * recorded and directly before _exit() in plat_reset() (every reset reason), in the shutdown
+ * guard (posix_lifecycle.c), at a power cut without a kernel (posix_flash.c) and in the test
  * payloads. posix_retained_close(), the orderly end, releases it the same way after the unmap.
  * While the lock is released nothing here writes into the cell (s_locked), until
- * posix_retained_relock() has it again. A process that is killed (SIGKILL, a signal's default
- * action, a sanitizer's abort) runs none of this: its lock goes with its memory map.
+ * posix_retained_relock() has it again.
  */
 #include "posix_retained.h"
 
@@ -47,6 +51,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "posix_file.h"
 #include "retained_cell.h"
 
 static plat_retained_cell_t *s_cell; /* the mapping, or NULL */
@@ -115,6 +120,7 @@ static bool open_cell(const char *path, bool keep_reason, char *error, size_t er
     bool existed;
     const char *size_verdict = NULL;
     int fd;
+    int map_fd;
     void *map;
 
     if (s_cell != NULL) {
@@ -164,7 +170,16 @@ static bool open_cell(const char *path, bool keep_reason, char *error, size_t er
         }
     }
 
-    map = mmap(NULL, sizeof(plat_retained_cell_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    /* The mapping through a description of its own, never locked (THE LOCK BELONGS TO THE OPEN
+     * FILE DESCRIPTION): the mapping holds it, and its descriptor is not needed once mapped. */
+    map_fd = posix_file_open_for_mapping(path, fd);
+
+    if (map_fd < 0) {
+        return fail(error, error_len, "map", path, fd);
+    }
+
+    map = mmap(NULL, sizeof(plat_retained_cell_t), PROT_READ | PROT_WRITE, MAP_SHARED, map_fd, 0);
+    (void)close(map_fd);
 
     if (map == MAP_FAILED) {
         return fail(error, error_len, "map", path, fd);
@@ -202,8 +217,9 @@ void posix_retained_clear_handoff(void)
 void posix_retained_unlock(void)
 {
     if ((s_cell != NULL) && s_locked) {
-        /* LOCK_UN removes the lock of the open file description at once, also while the
-         * mapping (or any copy of the descriptor) still refers to the description. */
+        /* LOCK_UN removes the lock of the open file description at once, also while a copy of
+         * the descriptor (or a reader of /proc/<pid>/fd or /proc/<pid>/fdinfo) still refers to
+         * the description. */
         (void)flock(s_fd, LOCK_UN);
         s_locked = false;
     }
@@ -245,8 +261,8 @@ void posix_retained_close(void)
         (void)munmap(s_cell, sizeof(plat_retained_cell_t));
         s_cell = NULL;
         /* The lock explicitly, and only then the descriptor: the close alone removes the lock
-         * only when nothing else refers to the open file description, and the memory map of a
-         * process forked while the cell was mapped does, for as long as that map exists. */
+         * only when nothing else refers to the open file description, and a process forked
+         * while the cell was open does until it closes its copy of the descriptor. */
         (void)flock(s_fd, LOCK_UN);
         (void)close(s_fd);
         s_fd = -1;

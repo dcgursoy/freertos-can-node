@@ -631,8 +631,9 @@ which program found the lock, had 87 of 2000 (reader of `stat` and `maps`), 34 o
 only) and 97 of 2000 (`maps` only).
 
 The same holds without chance. `fcn_boot_held` (the regression test below) holds fcn_boot's
-old memory map past the exec every time, through a process that shares the map and has no
-descriptor of either file, only the map's two shared mappings. Started 500 times on the crash
+old memory map past the exec every time, through a process that shares the map and had, then,
+no descriptor of either file, only the map's two shared mappings (since phase 8 it keeps
+fcn_boot's descriptors as well: the regression test below). Started 500 times on the crash
 payload (release build), it failed all 500 starts with the jump of `1bd6024` (`boot_main.c`
 without the two releases) and none with the fix.
 
@@ -703,7 +704,13 @@ timing:
   shares fcn_boot's memory map (`clone()` with `CLONE_VM`) and holds it until the image has
   ended. That is what a reader of `/proc/<pid>/stat` does by chance for a moment, here every
   time: the old map's mappings of the flash and the cell outlive the exec. The node then has
-  to lock the cell and the flash and run to the end of its `--duration-s 1`.
+  to lock the cell and the flash and run to the end of its `--duration-s 1`. Since phase 8
+  the mappings go through open file descriptions that are never locked ([012](#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended)),
+  so the old map no longer holds a locked description, and the holder also keeps its copies of
+  fcn_boot's descriptors of regular files, the flash and the cell among them, as a reader of
+  fcn_boot's `/proc/<pid>/fd` or `/proc/<pid>/fdinfo` does by chance for a moment: the
+  descriptions fcn_boot locked outlive the exec, and the test still fails without the
+  release.
 
 `tests/system/test_boot.py::test_an_image_that_cannot_be_started_leaves_no_hand_off_behind`
 still covers a failed exec end to end: the lock is taken back and the hand-off is gone.
@@ -1009,12 +1016,36 @@ bench/power_loss.py, which starts a board again after ends of every kind, makes 
 finds a file "in use" again and counts it (`lock_retries`); since this fix only a killed run
 can make it count.
 
+(A later loop did show it, in phase 8: the watchdog payload started through the release
+fcn_boot, killed with SIGKILL once its log line was written, and fcn_boot started again at once,
+with a reader of the killed process's `/proc/<pid>/stat` and `maps`: the cell "in use" in 33 of
+3000 starts. Since then the cell and the flash file are mapped through a second open file
+description of each, opened for the mapping and never locked (`posix_file_open_for_mapping()`,
+[platform/posix/posix_file.h](../platform/posix/posix_file.h)), so that the locked description
+has no reference but its descriptor, which the kernel closes at the exit before the exit can be
+seen; the same loop then found it in use in 0 of 3000 starts.
+`tests/platform/test_posix_flash.c::test_a_killed_process_leaves_both_files_free_while_mappings_of_them_outlive_it`
+kills a child that has both files open while a keeper keeps its mappings only
+(`map_keeper_fork_mappings()`). A process that reads the killed process's `/proc/<pid>/fd` or
+`/proc/<pid>/fdinfo` still holds the locked description itself for a moment: in a kernel
+experiment of the same phase, a child that locked a file, mapped it through a second
+description and was killed left its lock behind, when its parent tried the lock right after
+`waitpid()`, in 3, 4, 0 and 2 of 3000 kills in four runs with a reader of the child's `fdinfo`,
+and in 0 of 3000 in each of four runs with a reader of its `stat` and `maps`. That is why
+`tests/system/test_retained.py::test_a_killed_node_leaves_a_power_on` still waits after its kill
+(`wait_until_free()`), why the releases of this fix stay, and why the regression tests below
+hold the program's descriptors since phase 8.)
+
 **Regression test.** Platform tests and a system test, none of which depends on the host's
 timing. The platform tests use a keeper
 ([tests/platform/map_keeper.h](../tests/platform/map_keeper.h)): a process forked by the
-program under test once its files are mapped. It has the mappings too, closes every
-descriptor, and so keeps the open file descriptions that the program locked alive after the
-program has ended, until the test lets it go.
+program under test once its files are mapped. It has the mappings too, and so keeps the open
+file descriptions that the program locked alive after the program has ended, until the test
+lets it go. (Since phase 8 the mappings go through descriptions that are never locked, so the
+keeper of these tests, `map_keeper_fork()`, also keeps its copies of the program's descriptors
+of regular files, as a reader of the program's `/proc/<pid>/fd` or `/proc/<pid>/fdinfo` does
+for a moment, and closes every other descriptor. Until then it closed every descriptor, and the
+mappings held the locked descriptions.)
 
 - `tests/platform/test_posix_flash.c`:
   - `test_a_cut_leaves_both_files_free_while_mappings_of_them_outlive_the_process`: a child
@@ -1058,7 +1089,10 @@ program has ended, until the test lets it go.
   process that shares the program's memory map (`clone()` with `CLONE_VM`), closes every
   descriptor of the two files and holds the map until the test ends it; no time limit ends
   the hold (the holder waits for as long as the test has the FIFO open). That is what a reader
-  of `/proc/<pid>/stat` does by chance for a moment, here every time. The test learns the
+  of `/proc/<pid>/stat` does by chance for a moment, here every time. (Since phase 8 the holder
+  keeps its copies of the program's descriptors of regular files instead of closing them
+  ([tests/tools/held_files.h](../tests/tools/held_files.h)), as a reader of `/proc/<pid>/fdinfo`
+  does, because the mappings no longer refer to the locked descriptions.) The test learns the
   holder's process id from a FIFO, starts the next program at once, and checks afterwards that
   the holder was still there. Eight tests are of ends that left a lock to the kernel:
   `fcn_flash info` after a cut in `fcn_flash stage` (cuts 3 and 10, the two of
@@ -1082,6 +1116,15 @@ of the fixed tree again (the patch below) and with the fix. Runs that failed:
 | `wdg_selftest retained` and `wdg_selftest watchdog-cause 100`, each | 200 | 200 | 0 |
 | `flash_selftest task-cut` with the cuts 1:5, 6:77, 10:4242 and 11:1 (past the script's end: the closes), each | 200 | 200 | 0 |
 | `flash_selftest end-while-writing watchdog` and `guard`, each | 200 | 200 | 0 |
+
+Since phase 8, with the keepers and holders that keep the descriptors, the changes of the patch
+were made to the tree once more (release build, one run each): the cut and the close with a
+keeper in test_posix_flash failed, the close with a keeper in test_posix_retained failed, and
+`wdg_selftest retained`, `wdg_selftest watchdog-cause 100`, `flash_selftest task-cut` (1:5 and
+11:1) and both `end-while-writing` ended with 1, after a start that found a file "in use"
+(`end-while-writing`'s child also with 81); of the system tests, the eight of ends that left a
+lock to the kernel failed and the three that close in order passed. Without the changes all of
+them passed.
 
 The test of the stores after the unlock passes with that patch, which leaves the private mapping
 in place. With `posix_flash_unlock()` as `7de1f51` had it (the lock removed, the mapping left

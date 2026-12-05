@@ -5,12 +5,13 @@
  * or kind refused and left alone, locked while open, and free for another process once
  * posix_flash_unlock() has given it up while it is still open and mapped, after which nothing
  * this process stores reaches the file, or once posix_flash_close() has closed it, also while
- * another process still maps it); the syntax of a cut; the device's rules
- * and counters; the wait function; the simulation commands flash.status and flash.cut with
- * every reply; a cut that ends the process with the status of a power loss (12), leaves exactly
- * the tear that lib/flash's model gives for its seed on a copy, takes the retained cell
- * with it, and leaves both files free for the next process while mappings of them outlive the
- * one that ended; and the commands served by another thread while operations run (also run
+ * another process still has it open); the syntax of a cut; the device's rules and counters; the
+ * wait function; the simulation commands flash.status and flash.cut with every reply; a cut that
+ * ends the process with the status of a power loss (12), leaves exactly the tear that
+ * lib/flash's model gives for its seed on a copy, takes the retained cell with it, and leaves
+ * both files free for the next process while copies of its descriptors and mappings outlive the
+ * one that ended; a process killed with both files open, which leaves them free while its
+ * mappings outlive it; and the commands served by another thread while operations run (also run
  * under ThreadSanitizer).
  *
  * A test that needs a process to end plays the bench: it forks, the child opens the flash and
@@ -19,10 +20,11 @@
  * cut under the FreeRTOS scheduler, are tested by flash_selftest.c.
  *
  * A test of a lock that must be free although something still refers to the file's open file
- * description uses a keeper (map_keeper.h): a process forked while the file was mapped, which
- * has the mapping too. That is the state a process leaves behind that ended while another
- * process held its memory map for a moment, as a reader of /proc/<pid>/maps does
- * (docs/bug-log.md, 012), here for as long as the test wants and so without chance.
+ * description uses a keeper (map_keeper.h): a process forked while the file was open and
+ * mapped, which keeps its copies of the descriptors and the mappings, or the mappings only. That
+ * is the state a process leaves behind that ended while another process read its
+ * /proc/<pid>/fd or /proc/<pid>/fdinfo, or its /proc/<pid>/maps, at that moment
+ * (docs/bug-log.md, 010 and 012), here for as long as the test wants and so without chance.
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -30,6 +32,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -476,10 +479,10 @@ static int lock_from_another_process(const char *path)
 }
 
 /* The bootloader's release before the exec: with the flash still open and mapped, so that its
- * open file description exists (as after an exec whose old memory map another process still
- * holds), posix_flash_unlock() lets another process lock the file; before it, that process
- * cannot. The file stays open until the close; a second release, and one without a flash,
- * change nothing. */
+ * open file description exists (as after an exec while another process holds a reference to the
+ * locked description, a reader of /proc/<pid>/fd or fdinfo), posix_flash_unlock() lets another
+ * process lock the file; before it, that process cannot. The file stays open until the close; a
+ * second release, and one without a flash, change nothing. */
 static void test_a_lock_released_while_the_file_stays_open_lets_another_process_take_it(void)
 {
     open_flash(&FAST);
@@ -544,9 +547,10 @@ static void test_nothing_stored_after_the_file_is_given_up_reaches_the_file(void
     TEST_ASSERT_EQUAL_HEX8_ARRAY(s_before, s_file, DEVICE_SIZE);
 }
 
-/* The orderly end: posix_flash_close() releases the lock itself. With a keeper that still maps
- * the file, the open file description outlives the close, and a lock left to the description's
- * end would still be held: another process, and this one again, could not open the file. */
+/* The orderly end: posix_flash_close() releases the lock itself. With a keeper that still has
+ * a copy of the descriptor (and maps the file), the open file description outlives the close,
+ * and a lock left to the description's end would still be held: another process, and this one
+ * again, could not open the file. */
 static void test_the_close_frees_the_file_while_another_process_still_maps_it(void)
 {
     map_keeper_t keeper;
@@ -867,8 +871,9 @@ static void test_a_cut_from_simulation_control_tears_what_the_model_tears(void)
 
 /* A child that runs the script with a retained cell and the flash, a cut armed as --flash-cut
  * arms it, and the default end of a run by a power cut; its stderr goes to s_stderr. With a
- * `keeper`, the child forks it once both files are mapped, so that mappings of both outlive the
- * child. A run whose cut does not fire ends as a reset ends one: the locks released, no close.
+ * `keeper`, the child forks it once both files are mapped (map_keeper_fork()), so that copies
+ * of its descriptors of both files, and its mappings, outlive the child. A run whose cut does not
+ * fire ends as a reset ends one: the locks released, no close.
  * Returns the child's exit status, or -1 if it did not exit. */
 static int run_child_with_cut(uint32_t cut, uint32_t seed, const map_keeper_t *keeper)
 {
@@ -970,12 +975,13 @@ static void test_a_cut_ends_the_process_as_a_power_loss_with_the_models_tear(voi
     TEST_ASSERT_NULL(strstr(child_stderr(), "FATAL"));
 }
 
-/* The end without a kernel releases both locks itself before the process exits
- * (docs/bug-log.md, 012). A keeper forked by the child keeps mappings of the flash file and of
- * the cell, and with them the two open file descriptions the child locked, alive after the
- * child has ended with 12: a lock left to the exit would still be held when the parent has
- * seen that exit, and the next process, started at once as a bench starts it, could open
- * neither file. The first and the last write of the script, and one in between. */
+/* The end without a kernel releases both locks itself before the process exits (docs/bug-log.md,
+ * 012). A keeper forked by the child keeps its copies of the child's descriptors of the flash file
+ * and of the cell, and with them the two open file descriptions the child locked, alive after the
+ * child has ended with 12, as a reader of the child's /proc/<pid>/fd or /proc/<pid>/fdinfo does for
+ * a moment: a lock left to the exit would still be held when the parent has seen that exit, and the
+ * next process, started at once as a bench starts it, could open neither file. The first and the
+ * last write of the script, and one in between. */
 static void test_a_cut_leaves_both_files_free_while_mappings_of_them_outlive_the_process(void)
 {
     const uint32_t cuts[] = {1U, 4U, FLASH_SCRIPT_WRITES};
@@ -1012,6 +1018,54 @@ static void test_a_cut_leaves_both_files_free_while_mappings_of_them_outlive_the
                                              at("cut", (long)cuts[i]));
         TEST_ASSERT_TRUE(map_keeper_end(&keeper));
     }
+}
+
+/* An end that runs nothing of the process: SIGKILL (a signal's default action and a sanitizer's
+ * abort end a process that way too). No release of the process's own comes, so each lock goes
+ * only when the last reference to its open file description does, and the mappings must not be
+ * such a reference: they go through descriptions of their own, never locked (posix_flash.c, THE
+ * LOCK AND THE END OF A RUN). Then the descriptors the kernel closes at the exit are the last
+ * ones. A keeper forked by the child keeps the mappings of the flash file and of the cell alive
+ * after the kill, and no descriptor (map_keeper_fork_mappings()), as a reader of the killed
+ * process's /proc/<pid>/maps does for a moment; once the parent has seen the kill, another
+ * process must be able to lock each file, and the next start opens both. */
+static void test_a_killed_process_leaves_both_files_free_while_mappings_of_them_outlive_it(void)
+{
+    map_keeper_t keeper;
+    int status = -1;
+
+    prepare_before();
+    (void)unlink(s_cell);
+    TEST_ASSERT_TRUE(map_keeper_prepare(&keeper));
+
+    const pid_t pid = fork();
+
+    TEST_ASSERT_TRUE(pid >= 0);
+
+    if (pid == 0) {
+        if (!posix_retained_open(s_cell, s_error, sizeof(s_error)) ||
+            !posix_flash_open(s_path, &FAST, s_error, sizeof(s_error))) {
+            _exit(2);
+        }
+
+        if (map_keeper_fork_mappings(&keeper) < 0) {
+            _exit(5);
+        }
+
+        (void)kill(getpid(), SIGKILL);
+        _exit(6); /* only if the kill failed */
+    }
+
+    TEST_ASSERT_EQUAL_INT(pid, waitpid(pid, &status, 0));
+    TEST_ASSERT_TRUE_MESSAGE(WIFSIGNALED(status) && (WTERMSIG(status) == SIGKILL),
+                             "the child was not killed");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, lock_from_another_process(s_path), "the flash file");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, lock_from_another_process(s_cell), "the cell");
+    TEST_ASSERT_TRUE_MESSAGE(posix_retained_open(s_cell, s_error, sizeof(s_error)), s_error);
+    posix_retained_close();
+    open_flash(&FAST);
+    posix_flash_close();
+    TEST_ASSERT_TRUE(map_keeper_end(&keeper));
 }
 
 /* ------------------------------------------------------------------ from another thread */
@@ -1141,6 +1195,7 @@ int main(void)
     RUN_TEST(test_a_cut_from_simulation_control_tears_what_the_model_tears);
     RUN_TEST(test_a_cut_ends_the_process_as_a_power_loss_with_the_models_tear);
     RUN_TEST(test_a_cut_leaves_both_files_free_while_mappings_of_them_outlive_the_process);
+    RUN_TEST(test_a_killed_process_leaves_both_files_free_while_mappings_of_them_outlive_it);
     RUN_TEST(test_commands_from_another_thread_reach_the_operations);
 
     const int status = UNITY_END();

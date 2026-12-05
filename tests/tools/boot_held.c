@@ -2,19 +2,21 @@
 /*
  * fcn_boot_held: the bootloader (platform/posix/boot_main.c, the same source) linked with
  * -Wl,--wrap=fexecve, so that its exec of the image goes through __wrap_fexecve() below. That
- * keeps the bootloader's old memory map alive past the exec, every time, as a process that reads
- * /proc/<pid>/stat or /proc/<pid>/maps of the bootloader at the moment of its exec does now and
- * then (docs/bug-log.md, 010): it starts a process that shares the memory map (clone() with
- * CLONE_VM) and holds it until the image has ended. The old map's shared mappings of the flash
- * file and of the retained cell then exist while the image opens and locks both files, and with
- * them the open file descriptions that the bootloader locked. So the image can lock the files
- * only if the bootloader released its locks before the exec (posix_flash_unlock(),
- * posix_retained_unlock()). For tests/system/test_boot.py.
+ * keeps the bootloader's old memory map and its descriptors of the flash file and of the retained
+ * cell alive past the exec, every time, as a process that reads /proc/<pid>/stat or
+ * /proc/<pid>/maps of the bootloader at the moment of its exec does now and then for the map,
+ * and one that reads /proc/<pid>/fd or /proc/<pid>/fdinfo does for a descriptor
+ * (docs/bug-log.md, 010): it starts a process that shares the memory map (clone() with
+ * CLONE_VM), keeps its copies of those descriptors (held_files.h) and holds both until the image
+ * has ended. The open file descriptions that the bootloader locked then exist while the image
+ * opens and locks both files, so the image can lock them only if the bootloader released its
+ * locks before the exec (posix_flash_unlock(), posix_retained_unlock()). For
+ * tests/system/test_boot.py.
  *
  * THE HOLDER is a process of its own (no CLONE_THREAD, and no CLONE_FILES: its descriptor table
  * is a copy of the bootloader's) that shares the bootloader's memory map. It closes every
- * descriptor of its copy but the read end of a pipe, so that it refers to the two files only
- * through the memory map, and reads from the pipe until its write end is closed. The write end
+ * descriptor of its copy but those of regular files and the read end of a pipe
+ * (held_files_close_others()), and reads from the pipe until its write end is closed. The write end
  * is not close-on-exec: the image inherits it, and it is closed when the image ends (or when the
  * bootloader ends, if the exec failed). Then the holder ends, and the old memory map with it.
  * The holder runs on a stack of its own in the shared map but with the bootloader's thread
@@ -35,6 +37,8 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "held_files.h"
+
 /* The names are fixed by the linker's --wrap convention. */
 int __real_fexecve(int fd, char *const argv[], char *const envp[]);
 int __wrap_fexecve(int fd, char *const argv[], char *const envp[]);
@@ -42,25 +46,17 @@ int __wrap_fexecve(int fd, char *const argv[], char *const envp[]);
 #define HOLDER_STACK_SIZE (64U * 1024U)
 
 static _Alignas(16) unsigned char s_stack[HOLDER_STACK_SIZE];
-static int s_read_end = -1; /* the pipe's ends, as the holder's copy of the table has them */
-static int s_write_end = -1;
+static int s_read_end = -1;  /* the pipe's read end, as the holder's copy of the table has it */
+static held_files_t s_files; /* the descriptors the holder keeps */
 
 __attribute__((no_sanitize("address", "undefined"))) static int hold(void *unused)
 {
     unsigned char byte = 0U;
-    const unsigned int keep = (unsigned int)s_read_end;
 
     (void)unused;
 
-    /* The write end first: if close_range() is missing (Linux before 5.9), the holder keeps its
-     * copies of the other descriptors, which refer to the files as well, but still ends. */
-    (void)syscall(SYS_close, s_write_end);
-
-    if (keep > 0U) {
-        (void)syscall(SYS_close_range, 0U, keep - 1U, 0U);
-    }
-
-    (void)syscall(SYS_close_range, keep + 1U, ~0U, 0U);
+    /* The holder's copy of the write end among them: else the read below would never end. */
+    held_files_close_others(&s_files);
 
     /* 0 once every write end is closed. An error ends the hold early as well (only a signal
      * with a handler could interrupt the read, and none reaches the holder). */
@@ -84,7 +80,7 @@ int __wrap_fexecve(int fd, char *const argv[], char *const envp[])
     }
 
     s_read_end = ends[0];
-    s_write_end = ends[1];
+    held_files_choose(&s_files, ends[0]);
 
     /* Only the write end goes to the image. */
     if ((fcntl(ends[0], F_SETFD, FD_CLOEXEC) != 0) ||

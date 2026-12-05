@@ -11,9 +11,13 @@
  * anew and tries to lock it (or holds the lock until the test lets it go). The bootloader's
  * release of the lock before its exec (posix_retained_unlock()) is shown to work while the open
  * file description, and with it the mapping, still exists: that is the state an exec leaves
- * when another process holds a reference to the old memory map (docs/bug-log.md, 010). The
- * close is shown to release the lock while a process forked from the test still maps the cell:
- * the state an exit leaves in the same case (docs/bug-log.md, 012).
+ * when another process holds a reference to it (docs/bug-log.md, 010). The close is shown to
+ * release the lock while a process forked from the test still has a copy of the descriptor: the
+ * state an exit leaves in the same case (docs/bug-log.md, 012). And the helper the cell and the
+ * flash are mapped through, posix_file_open_for_mapping() (posix_file.h), is shown to give a
+ * second open file description of the same file, never locked, and none once the path names
+ * another file or nothing; that both files are mapped through it is shown by the killed-process
+ * test of tests/platform/test_posix_flash.c.
  *
  * What a real reset of the node does to the cell (plat_reset() from a task, and from the
  * hardware watchdog's thread) is tested by tests/platform/wdg_selftest.c, and a cell written by
@@ -36,6 +40,7 @@
 #include "crc/crc.h"
 #include "map_keeper.h"
 #include "plat_retained.h"
+#include "posix_file.h"
 #include "posix_retained.h"
 #include "unity.h"
 
@@ -844,10 +849,10 @@ static void test_taking_back_a_hand_off_where_there_is_none_changes_nothing(void
     TEST_ASSERT_FALSE(info.have_handoff);
 }
 
-/* Why the bootloader releases the lock itself (posix_retained.c, THE LOCK BELONGS TO THE OPEN
- * FILE DESCRIPTION), on the kernel's own terms: a shared mapping refers to the open file
- * description as the descriptor does, so with the descriptor closed the lock is still held, as
- * long as the mapping exists; it goes with the munmap. */
+/* Why the cell is mapped through a description that is never locked (posix_retained.c, THE LOCK
+ * BELONGS TO THE OPEN FILE DESCRIPTION), on the kernel's own terms: a shared mapping refers to
+ * the open file description as the descriptor does, so with the descriptor closed the lock is
+ * still held, as long as the mapping exists; it goes with the munmap. */
 static void test_a_mapping_keeps_the_lock_after_its_descriptor_is_closed(void)
 {
     const plat_retained_cell_t cell = make_cell((uint32_t)PLAT_RESET_POWER_ON, 0U);
@@ -868,11 +873,53 @@ static void test_a_mapping_keeps_the_lock_after_its_descriptor_is_closed(void)
     TEST_ASSERT_EQUAL_INT(LOCKED, lock_from_another_process());
 }
 
+/* The description the cell is mapped through (posix_file.h): a second one of the same file, not
+ * the locked one, so that the lock of the first conflicts with a lock on it; and none once the
+ * path names another file (one renamed over it since the locked open) or nothing. */
+static void test_the_mapping_goes_through_a_second_description_of_the_same_file_only(void)
+{
+    const plat_retained_cell_t cell = make_cell((uint32_t)PLAT_RESET_POWER_ON, 0U);
+    char other[sizeof(s_path) + 8U];
+
+    write_bytes(&cell, sizeof(cell));
+
+    const int locked = open(s_path, O_RDWR | O_CLOEXEC);
+
+    TEST_ASSERT_TRUE(locked >= 0);
+    TEST_ASSERT_EQUAL_INT(0, flock(locked, LOCK_EX | LOCK_NB));
+
+    const int fd = posix_file_open_for_mapping(s_path, locked);
+
+    TEST_ASSERT_TRUE(fd >= 0);
+    TEST_ASSERT_EQUAL_INT(-1, flock(fd, LOCK_EX | LOCK_NB));
+    TEST_ASSERT_EQUAL_INT(EWOULDBLOCK, errno);
+    TEST_ASSERT_TRUE((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+    TEST_ASSERT_EQUAL_INT(0, close(fd));
+
+    /* Another file renamed over the path: the open succeeds, but it is not the locked file. */
+    TEST_ASSERT_TRUE(snprintf(other, sizeof(other), "%s.new", s_path) < (int)sizeof(other));
+    const int new_file = open(other, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+
+    TEST_ASSERT_TRUE(new_file >= 0);
+    TEST_ASSERT_EQUAL_INT(0, close(new_file));
+    TEST_ASSERT_EQUAL_INT(0, rename(other, s_path));
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT(-1, posix_file_open_for_mapping(s_path, locked));
+    TEST_ASSERT_EQUAL_INT(ESTALE, errno);
+
+    /* No file at the path. */
+    TEST_ASSERT_EQUAL_INT(0, unlink(s_path));
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT(-1, posix_file_open_for_mapping(s_path, locked));
+    TEST_ASSERT_EQUAL_INT(ENOENT, errno);
+    TEST_ASSERT_EQUAL_INT(0, close(locked));
+}
+
 /* The orderly end: posix_retained_close() releases the lock itself. A keeper (map_keeper.h), a
- * process forked while the cell was mapped, has the mapping too, and with it a reference to the
- * open file description, which therefore outlives the close: a lock left to the description's
- * end would still be held, and neither another process nor this one could open the cell
- * again. */
+ * process forked while the cell was open, keeps its copy of the descriptor, and with it a
+ * reference to the open file description, which therefore outlives the close: a lock left to
+ * the description's end would still be held, and neither another process nor this one could
+ * open the cell again. */
 static void test_the_close_frees_the_cell_while_another_process_still_maps_it(void)
 {
     map_keeper_t keeper;
@@ -900,10 +947,10 @@ static void test_the_close_frees_the_cell_while_another_process_still_maps_it(vo
 }
 
 /* The bootloader's release before the exec: while the cell is still open and mapped, so that
- * its open file description exists (as after an exec whose old memory map another process
- * still holds), posix_retained_unlock() lets another process lock the file; before it, that
- * process cannot. While the lock is released nothing writes into the cell, and the close
- * afterwards is the close of any open cell. */
+ * its open file description exists (as after an exec while another process holds a reference
+ * to the locked description, a reader of /proc/<pid>/fd or fdinfo), posix_retained_unlock()
+ * lets another process lock the file; before it, that process cannot. While the lock is
+ * released nothing writes into the cell, and the close afterwards is the close of any open cell. */
 static void test_a_lock_released_while_the_cell_stays_open_lets_another_process_take_it(void)
 {
     posix_retained_info_t info;
@@ -1080,6 +1127,7 @@ int main(void)
     RUN_TEST(test_a_hand_off_taken_back_leaves_none_and_keeps_the_reason);
     RUN_TEST(test_taking_back_a_hand_off_where_there_is_none_changes_nothing);
     RUN_TEST(test_a_mapping_keeps_the_lock_after_its_descriptor_is_closed);
+    RUN_TEST(test_the_mapping_goes_through_a_second_description_of_the_same_file_only);
     RUN_TEST(test_the_close_frees_the_cell_while_another_process_still_maps_it);
     RUN_TEST(test_a_lock_released_while_the_cell_stays_open_lets_another_process_take_it);
     RUN_TEST(test_the_lock_comes_back_only_while_nobody_else_holds_the_cell);

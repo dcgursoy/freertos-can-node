@@ -93,11 +93,12 @@ static void claim_the_end(void)
 }
 
 /* The last step of an end that does not return from main(): the locks of the retained cell
- * and of the flash file, then the process. A lock left to the exit would go only with the
- * memory map, which another process can hold for a moment after the exit (posix_retained.c,
- * THE LOCK BELONGS TO THE OPEN FILE DESCRIPTION), and the next start, which the bench makes as
- * soon as it has seen this exit, would find the file "in use". The cell is written before
- * this (s_locked refuses a write after it), and a task that is still running when the hardware
+ * and of the flash file, then the process. A lock left to the exit would go only with the last
+ * reference to its open file description, which another process can hold for a moment after
+ * the exit (one that reads /proc/<pid>/fd or /proc/<pid>/fdinfo; posix_retained.c, THE LOCK
+ * BELONGS TO THE OPEN FILE DESCRIPTION), and the next start, which the bench makes as soon as
+ * it has seen this exit, would find the file "in use". The cell is written before this
+ * (s_locked refuses a write after it), and a task that is still running when the hardware
  * watchdog's thread or the shutdown guard ends the run no longer reaches the flash file
  * (posix_flash_unlock()). */
 static _Noreturn void release_and_exit(int status)

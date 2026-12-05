@@ -144,12 +144,13 @@ TOOL_TIMEOUT_S = 120.0
 MAX_STARTS = 6
 #: A start that finds the flash or the cell still locked by the run before it is made again,
 #: this often at most, after this pause, and counted (the row's lock_retries). A flock lives as
-#: long as its open file description, which a process that holds the ended run's memory map for
-#: a moment (one that reads its /proc entries does) keeps alive after the run's exit. Since
-#: docs/bug-log.md 012 every run releases its locks itself before it ends (a cut, a reset, an
-#: orderly end), so only a run that was killed can leave one, and the count is expected to be
-#: 0. Such a start ends at its first open (status 1, "in use by another ...") and changes
-#: nothing in the flash.
+#: long as its open file description, which a process that reads the ended run's /proc entries
+#: can keep alive for a moment after the run's exit. Since docs/bug-log.md 012 every run
+#: releases its locks itself before it ends (a cut, a reset, an orderly end), so only a run that
+#: was killed can leave one, and since phase 8 only while a reader of its /proc/<pid>/fd or
+#: fdinfo holds the locked description (the mappings go through descriptions that are never
+#: locked, platform/posix/posix_retained.c): the count is expected to be 0. Such a start ends
+#: at its first open (status 1, "in use by another ...") and changes nothing in the flash.
 LOCK_RETRIES = 3
 LOCK_RETRY_S = 0.2
 #: The log's history is at most this many crashing trials long.

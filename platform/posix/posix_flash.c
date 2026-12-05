@@ -10,20 +10,24 @@
  * of the host's kernel could lose the stores, as with the retained cell (posix_retained.c).
  *
  * THE LOCK AND THE END OF A RUN. The file is locked with flock() while it is open. The lock
- * belongs to the open file description, and the mapping refers to that description as the
- * descriptor does: left to the kernel, the lock would go only with the process's memory map,
- * which another process can keep alive for a moment after the process has ended
- * (posix_retained.c, THE LOCK BELONGS TO THE OPEN FILE DESCRIPTION), and the next process to
- * open the file would find it "in use". So the process gives the file up itself wherever a run
- * ends: with posix_flash_close() at an orderly end, and with posix_flash_unlock() directly
- * before the bootloader's exec and before every _exit() (the end without a kernel below;
- * plat_reset() and the shutdown guard of a FreeRTOS program, posix_lifecycle.c). Both first put
- * the file out of this process's reach and then remove the lock with flock(LOCK_UN), which acts
- * at once whatever still refers to the description. The close unmaps the file. The unlock can
- * come while another thread still operates the device (a reset from the hardware watchdog's
- * thread stops no task before the exit does), so it replaces the shared mapping in place by a
- * private copy-on-write mapping of the same file: a store made after that lands in a private
- * page, never in the file, which another process may have locked by then.
+ * belongs to the open file description, and a mapping refers to its description as the
+ * descriptor does: had the mapping the locked description, the lock left to the kernel would go
+ * only with the process's memory map, which another process can keep alive for a moment after
+ * the process has ended (posix_retained.c, THE LOCK BELONGS TO THE OPEN FILE DESCRIPTION), and
+ * the next process to open the file would find it "in use". So the file is mapped through a
+ * second description, never locked, as the cell is: a killed process, which runs nothing of its
+ * own, leaves the lock to the close of its descriptors at its exit. Where it can, the process
+ * gives the file up itself (a process that reads /proc/<pid>/fd or /proc/<pid>/fdinfo can hold
+ * the locked description for a moment): with posix_flash_close() at an orderly end, and with
+ * posix_flash_unlock() directly before the bootloader's exec and before every _exit() (the end
+ * without a kernel below; plat_reset() and the shutdown guard of a FreeRTOS program,
+ * posix_lifecycle.c). Both first put the file out of this process's reach and then remove the
+ * lock with flock(LOCK_UN), which acts at once whatever still refers to the description. The
+ * close unmaps the file. The unlock can come while another thread still operates the device (a
+ * reset from the hardware watchdog's thread stops no task before the exit does), so it replaces
+ * the shared mapping in place by a private copy-on-write mapping of the same file: a store made
+ * after that lands in a private page, never in the file, which another process may have locked
+ * by then.
  *
  * CREATED WHOLE OR NOT AT ALL. A missing file is created with O_EXCL, locked, and then filled
  * with 0xFF by writing it from the start; the file only reaches the device's size once the
@@ -62,6 +66,7 @@
 #include "flash_table.h"
 #include "image/image.h"
 #include "platform.h"
+#include "posix_file.h"
 #include "posix_retained.h"
 #include "posix_sim.h"
 
@@ -727,7 +732,17 @@ bool posix_flash_open(const char *path, const nor_timing_t *timing, char *error,
         return false;
     }
 
-    void *const map = mmap(NULL, FLASH_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    /* The mapping through a description of its own, never locked (THE LOCK AND THE END OF A
+     * RUN): the mapping holds it, and the descriptor is not needed any more once it is mapped. */
+    const int map_fd = posix_file_open_for_mapping(path, fd);
+
+    if (map_fd < 0) {
+        return fail(error, error_len, "map", path, fd);
+    }
+
+    void *const map = mmap(NULL, FLASH_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, map_fd, 0);
+
+    (void)close(map_fd);
 
     if (map == MAP_FAILED) {
         return fail(error, error_len, "map", path, fd);
@@ -784,8 +799,8 @@ void posix_flash_close(void)
         (void)munmap(s_map, FLASH_SIZE);
         s_map = NULL;
         /* The lock explicitly, and only then the descriptor: the close alone removes the lock
-         * only when nothing else refers to the open file description, and the memory map of a
-         * process forked while the file was mapped does, for as long as that map exists. */
+         * only when nothing else refers to the open file description, and a process forked
+         * while the file was open does until it closes its copy of the descriptor. */
         (void)flock(s_fd, LOCK_UN);
         (void)close(s_fd);
         s_fd = -1;
@@ -800,8 +815,8 @@ void posix_flash_unlock(void)
          * program finds the address mapped at every instant, and its stores from here on stay
          * in this process. Only then the lock: if the kernel refuses the mapping, the shared
          * one may still be there and this process could still write the file, so the lock
-         * stays, until the memory map goes. A second call maps again and finds no lock to
-         * remove. */
+         * stays until the process has ended and its descriptor is closed. A second call maps
+         * again and finds no lock to remove. */
         if (mmap(s_map, FLASH_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, s_fd, 0) !=
             MAP_FAILED) {
             /* LOCK_UN removes the lock of the open file description at once, also while the

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # The regression test of the programs themselves: the system tests of the ends of fcn_flash,
 # fcn_boot, the node and the crash payload, run as their held variants (tests/tools/exit_held.c),
-# whose end keeps the program's memory map, and with it the open file descriptions of the flash
-# and the cell, alive until the test lets it go. The next program (fcn_flash info, fcn_boot),
-# started at once, finds a file "in use" unless the program that ended released its locks itself.
-# The three tests of the ends that close the files in order ("in_order") pass with and without
-# the bug and are left out.
+# whose end keeps the program's memory map and its descriptors of the flash and the cell, and with
+# them the open file descriptions it locked, alive until the test lets it go. The next program
+# (fcn_flash info, fcn_boot), started at once, finds a file "in use" unless the program that ended
+# released its locks itself. The three tests of the ends that close the files in order ("in_order")
+# pass with and without the bug and are left out.
 out="$("$FCN_PYTHON" -m pytest tests/system/test_held_ends.py -q -p no:cacheprovider -rs \
     -k "not in_order" --artifacts "$FCN_BUILD_ROOT/system-test-logs" 2>&1)"
 status=$?

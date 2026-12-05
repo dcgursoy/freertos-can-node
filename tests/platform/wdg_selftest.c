@@ -512,11 +512,11 @@ static int cmd_kick_cost(uint32_t kicks)
 /* ------------------------------------------------------------- the cell across resets */
 
 /* THE KEEPERS. While this is set, every child that opens the cell forks a keeper of its
- * mapping (map_keeper.h) before it starts the platform. The mapping, and with it the cell's
- * open file description, then outlives the child, as it does when another process holds the
- * child's memory map at the moment of its end (docs/bug-log.md, 012), and the next step's
- * child opens the cell at once. A run that left the cell's lock to its exit would make that
- * child end with 3 ("in use by another node"). */
+ * descriptor and its mapping of the cell (map_keeper_fork(), map_keeper.h) before it starts the
+ * platform. The cell's locked open file description then outlives the child, as it does when
+ * another process reads the child's /proc/<pid>/fd or /proc/<pid>/fdinfo at the moment of its
+ * end (docs/bug-log.md, 012), and the next step's child opens the cell at once. A run that left
+ * the cell's lock to its exit would make that child end with 3 ("in use by another node"). */
 static const map_keeper_t *s_keeper;
 
 typedef struct {

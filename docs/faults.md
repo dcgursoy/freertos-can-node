@@ -621,12 +621,18 @@ The node releases that lock itself at every end it controls, and the flash file'
 the close at an orderly stop, and with `flock(LOCK_UN)` as the last step before `_exit()` at
 every reset (`plat_reset()`, whatever the reason and whichever thread resets) and in the
 shutdown guard, after the reset has been recorded: once the lock is released nothing writes
-into the cell. A lock left to the exit would last as long as the process's memory map, because
-the cell's mapping refers to the locked open file description, and another process can hold
-that map for a moment after the exit; the next start, which a bench makes as soon as it has seen
-the exit, then failed with "in use" ([bug 012](bug-log.md#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended)).
-A killed node (SIGKILL) releases nothing: its lock goes when the kernel has taken its memory map
-down.
+into the cell. A `flock` lock belongs to the open file description, and without the release the
+kernel removes it only with the last reference to that description, which another process can
+hold for a moment after the exit. Until phase 8 the cell's mapping was such a reference, so a
+lock left to the exit lasted as long as the process's memory map, which a process that reads
+the node's `/proc/<pid>/stat` or `maps` holds for a moment; the next start, which a bench makes
+as soon as it has seen the exit, then failed with "in use" ([bug 012](bug-log.md#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended)).
+Since phase 8 the cell and the flash file are mapped through open file descriptions that are
+never locked, so the locked description has no reference but the node's descriptor, and
+another process holds it past the exit only if it reads the node's `/proc/<pid>/fd` or
+`/proc/<pid>/fdinfo` at that moment (any holder of a reference to the descriptor's file does).
+A killed node (SIGKILL) releases nothing: its locks go when the kernel closes its descriptors at
+the exit, before the exit can be seen, unless such a reader holds one a moment longer.
 
 The node reports what it found in its log (`reset cause WATCHDOG (retained cell: reset, 1 resets
 since power-on)`) and in its statistics (`reset`: `cause`, `cause_code`, `retained_cell`,

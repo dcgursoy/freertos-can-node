@@ -16,6 +16,7 @@ add_library(fcn_host_io STATIC
     can_backend_socketcan.c
     can_backend_udp.c
     posix_can_trace.c
+    posix_file.c
     posix_flash.c
     posix_retained.c
     posix_sensor.c

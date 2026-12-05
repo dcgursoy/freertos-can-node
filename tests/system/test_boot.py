@@ -7,9 +7,9 @@ These tests are about the start: a factory flash, a flash with nothing to start,
 without a retained cell, the reset cause, which the bootloader leaves in the cell for the
 image, an image the bootloader cannot start, or that ends at its own start-up checks, which
 leaves no hand-off behind, and the image's lock of the flash and the cell while the
-bootloader's old memory map outlives the exec. An update's life (a trial, its confirm, its rollback, a damaged
-slot) is in test_update.py, power cuts in test_update_cuts.py; tests/system/update_bench.py is
-the bench they share.
+bootloader's old memory map and its descriptors of both files outlive the exec. An update's life
+(a trial, its confirm, its rollback, a damaged slot) is in test_update.py, power cuts in
+test_update_cuts.py; tests/system/update_bench.py is the bench they share.
 """
 from __future__ import annotations
 
@@ -179,11 +179,12 @@ def test_the_image_locks_both_files_while_the_bootloaders_old_memory_map_lives_o
     """fcn_boot releases its locks of the flash and the cell directly before the exec, so that
     the image can lock both files whatever still refers to the open file descriptions fcn_boot
     locked (docs/bug-log.md, 010). fcn_boot_held (tests/tools/boot_held.c) is fcn_boot whose
-    exec leaves its old memory map, with its shared mappings of both files, alive until the
-    image has ended, as a process that reads /proc/<pid>/stat of fcn_boot at the moment of the
-    exec does now and then: here every time. The node opens and locks the cell, then the
-    flash, and runs; had fcn_boot left the release of its locks to the exec, the node would end
-    at once with 1 (a file "in use")."""
+    exec leaves its old memory map and its descriptors of both files, and with them the
+    descriptions it locked, alive until the image has ended, as a process that reads
+    /proc/<pid>/stat or /proc/<pid>/fdinfo of fcn_boot at the moment of the exec does now and
+    then: here every time. The node opens and locks the cell, then the flash, and runs; had
+    fcn_boot left the release of its locks to the exec, the node would end at once with 1 (a
+    file "in use")."""
     flash, cell = workdir / "flash.bin", workdir / "cell.bin"
     factory(flash, images["node-1.0.0"])
     # The fcn_boot_held of the build whose fcn_boot runs (the asan one in the asan run).

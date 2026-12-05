@@ -27,17 +27,18 @@
  *   6. Releases its locks of the flash file and the cell (posix_flash_unlock(),
  *      posix_retained_unlock()) and fexecve()s the memory file. The process keeps its id: the
  *      test harness that started fcn_boot sees one process, the node, and its exit status. The
- *      image opens and locks both files itself. The exec alone would not free them for it in
- *      time: a lock belongs to the open file description, which the old process image's
- *      mappings refer to as well, and those can outlast the exec (while another process holds
- *      a reference to the old memory map: posix_retained.c, THE LOCK BELONGS TO THE OPEN FILE
- *      DESCRIPTION). So the locks go first, by flock(LOCK_UN), and the descriptors (close-on-
- *      exec) and the cell's mapping stay for a failed exec (the flash's mapping is a private
- *      one from the unlock on, posix_flash_unlock()): then fcn_boot takes the cell's lock again
- *      (posix_retained_relock()) and zeroes the hand-off's words through the mapping
- *      (posix_retained_clear_handoff()) before the run ends with 42. If another process locked
- *      the cell in between, fcn_boot writes nothing into it and says that the hand-off could
- *      not be taken back (plat_retained.h, THE REMAINING WINDOW).
+ *      image opens and locks both files itself. The exec alone would free them only with the
+ *      last reference to each locked open file description, its descriptor (close-on-exec; the
+ *      mappings go through descriptions of their own), and another process can hold one past
+ *      the exec for a moment (one that reads /proc/<pid>/fd or /proc/<pid>/fdinfo:
+ *      posix_retained.c, THE LOCK BELONGS TO THE OPEN FILE DESCRIPTION). So the locks go first,
+ *      by flock(LOCK_UN), and the descriptors (close-on-exec) and the cell's mapping stay for a
+ *      failed exec (the flash's mapping is a private one from the unlock on,
+ *      posix_flash_unlock()): then fcn_boot takes the cell's lock again (posix_retained_relock())
+ *      and zeroes the hand-off's words through the mapping (posix_retained_clear_handoff())
+ *      before the run ends with 42. If another process locked the cell in between, fcn_boot
+ *      writes nothing into it and says that the hand-off could not be taken back
+ *      (plat_retained.h, THE REMAINING WINDOW).
  *      The Cortex-M3's bootloader (platform/cm3/boot_main_cm3.c, docs/target.md) sets VTOR and
  *      the main stack pointer from the slot's vector table and branches to its reset handler
  *      instead (platform/cm3/cm3_jump.c), after the checks of lib/bootimg/bootimg_entry.h.
@@ -58,10 +59,11 @@
  * (plat_retained.h, THE REMAINING WINDOW).
  * Every one of these ends releases the locks of the flash file and the cell itself, as the
  * jump does, so that the next start finds both free at once, whatever still refers to this
- * process's memory map after it has ended (posix_flash.c, THE LOCK AND THE END OF A RUN): 0 and
- * 1 before a file is open, or after the close of the one that was; 12 by the two unlocks of
+ * process's files after it has ended (posix_flash.c, THE LOCK AND THE END OF A RUN): 0 and 1
+ * before a file is open, or after the close of the one that was; 12 by the two unlocks of
  * posix_flash.c's end without a kernel; 40, 41 and 42 by posix_flash_close() and
- * posix_retained_close() at the end of main(). Only a kill leaves them to the kernel.
+ * posix_retained_close() at the end of main(). Only a kill leaves them to the kernel, which
+ * removes them when it closes the descriptors at the exit.
  *
  * THE LOG. Lines in lib/log's format, stamped with CLOCK_MONOTONIC like the node's, appended to
  * --log-file (default stderr): the start (reset cause, cell, the build id of build_id.h, which

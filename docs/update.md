@@ -237,17 +237,22 @@ locked (`flock`), and a second process that names it fails to start: two process
 flash would each change it under the other. A process releases the lock itself wherever its run
 ends, and does not leave it to its exit: with the close at an orderly end, and with
 `posix_flash_unlock()` directly before `_exit()` at a reset, a power cut and the shutdown
-guard. The lock belongs to the file's open file description, which the mapping refers to as
-well, so the kernel alone would remove it only with the process's memory map, and another
-process can hold that map for a moment after the exit: the next start, made as soon as the exit
-is seen, found the file "in use" now and then ([bug 012](bug-log.md#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended)).
+guard. The lock belongs to the file's open file description, and the kernel alone removes it
+only with the last reference to that description, which another process can hold for a moment
+after the exit. Until phase 8 the mapping was such a reference, so the lock went only with the
+process's memory map, which a process that reads `/proc/<pid>/stat` or `maps` holds for a
+moment: the next start, made as soon as the exit is seen, found the file "in use" now and then
+([bug 012](bug-log.md#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended)). Since phase 8 the file is
+mapped through a second open file description that is never locked, so the locked description
+has no reference but the descriptor, which a process that reads `/proc/<pid>/fd` or
+`/proc/<pid>/fdinfo` at the moment of the exit can still hold a moment longer.
 `posix_flash_unlock()` first replaces the shared mapping by a private one, so that a task still
 running when the hardware watchdog's thread resets the node cannot change a file that is no
-longer locked. Only a killed process (SIGKILL) leaves its lock to the kernel. The bootloader
-releases its lock in the same way directly before
-it starts the image, which locks the file again (the jump, below). Without `--flash-file` there
-is no flash: `plat_flash_device()` returns NULL, the simulation commands answer that there is
-none, and the node runs as it did before phase 4.
+longer locked. Only a killed process (SIGKILL) leaves its lock to the kernel, which removes it
+when it closes the descriptor at the exit. The bootloader releases its lock in the same way
+directly before it starts the image, which locks the file again (the jump, below). Without
+`--flash-file` there is no flash: `plat_flash_device()` returns NULL, the simulation commands
+answer that there is none, and the node runs as it did before phase 4.
 
 ### Timing
 
@@ -355,12 +360,15 @@ then take, and after which nothing the process programs or erases reaches the fi
 of a cut, every reply of both commands, and the commands served by another thread while
 operations run (also under ThreadSanitizer). For
 [bug 012](bug-log.md#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended)
-it keeps mappings of the flash file and the cell alive in a process forked for that
-([map_keeper.h](../tests/platform/map_keeper.h)), past the end of a child that is cut and past
-`posix_flash_close()`: another process can lock both files at once all the same. [tests/platform/flash_selftest.c](../tests/platform/flash_selftest.c)
+it keeps copies of the descriptors of the flash file and the cell, and their mappings, alive in
+a process forked for that ([map_keeper.h](../tests/platform/map_keeper.h)), past the end of a
+child that is cut and past `posix_flash_close()`: another process can lock both files at once
+all the same. And it keeps only the mappings alive past a SIGKILL of a child that has both files
+open, which releases nothing: the mappings go through descriptions that are never locked, so
+the kill leaves both files free as well. [tests/platform/flash_selftest.c](../tests/platform/flash_selftest.c)
 does the cut under the FreeRTOS scheduler as well, where the run ends through `plat_reset()`
 and the log line written just before the script must be in the log file; there too the parent
-opens the cell and the flash at once while such a process still maps them. Its
+opens the cell and the flash at once while such a process still has them. Its
 `end-while-writing` has a task program the flash unit by unit while the run is ended from
 outside the scheduler, by the hardware watchdog's thread (status 11) and by the shutdown guard
 (70). The self-test's own `flock()` checks that the file's lock is removed only once the mapping
@@ -966,15 +974,19 @@ It does what a bootloader on a microcontroller does, in the same order:
 6. **The jump.** It releases its locks of the flash and the cell and calls `fexecve()`.
    - The image opens and locks both files itself. Up to the release, directly before the exec,
      fcn_boot holds both locks. The exec alone does not free them for the image in time: a
-     `flock` lock belongs to the open file description, and the old process image's mappings
-     refer to it as its descriptors do. The exec closes the descriptors (close-on-exec), but the
-     mappings go only with the last reference to the old memory map, and another process can
-     hold one past the exec: a read of `/proc/<pid>/stat` or `/proc/<pid>/maps` takes one
+     `flock` lock belongs to the open file description and goes only with the last reference to
+     it, and another process can hold one past the exec. Until phase 8 the old process image's
+     mappings referred to the locked descriptions, and they go only with the last reference to
+     the old memory map, which a read of `/proc/<pid>/stat` or `/proc/<pid>/maps` takes
      ([bug 010](bug-log.md#010-the-image-found-the-files-still-locked-by-the-bootloader-it-had-replaced)).
-     So fcn_boot releases both locks with `flock(LOCK_UN)` (`posix_flash_unlock()`,
-     `posix_retained_unlock()`), which acts at once whatever else refers to the descriptions,
-     and keeps the descriptors and the cell's mapping for a failed exec. (The flash's mapping
-     is a private one from the unlock on: nothing fcn_boot stores can reach the file any more.)
+     Since phase 8 both files are mapped through descriptions that are never locked, so the
+     locked descriptions are referred to only by the descriptors, which the exec closes
+     (close-on-exec), unless a process that reads `/proc/<pid>/fd` or `/proc/<pid>/fdinfo` holds
+     one at that moment. So fcn_boot releases both locks with `flock(LOCK_UN)`
+     (`posix_flash_unlock()`, `posix_retained_unlock()`), which acts at once whatever else
+     refers to the descriptions, and keeps the descriptors and the cell's mapping for a failed
+     exec. (The flash's mapping is a private one from the unlock on: nothing fcn_boot stores can
+     reach the file any more.)
    - If the exec fails, it takes the cell's lock back (`posix_retained_relock()`), then zeroes
      the hand-off's words and seals the cell again through its mapping
      (`posix_retained_clear_handoff()`; the reset reason and the rest of the cell stay as they
@@ -1387,10 +1399,10 @@ that must not race the tester's confirm routine (`--confirm-periods`, above).
 
 | Test file | What it shows |
 |---|---|
-| [test_boot.py](../tests/system/test_boot.py) | a factory flash starts slot A as the confirmed image (ActiveSlot A, BootMode CONFIRMED, its version) and writes nothing; an erased flash ends fcn_boot with 40 and starts nothing; without a retained cell there is no hand-off (ActiveSlot SNA, BootMode NONE); and the reset cause reaches the image through the bootloader: the node reset by its watchdog and started again through fcn_boot reports WATCHDOG in BMS_NodeInfo, its statistics and RESET_WATCHDOG; an image fcn_boot cannot start (a trial whose payload is no program: 42) leaves no hand-off, so a node started then directly on its flash and cell finds none, writes nothing and confirms nothing, and the next start through fcn_boot gives the trial its second attempt; and a trial, the node or a test payload, that ends at its own start-up checks (a `--log-file` it cannot write: 1) has taken its hand-off all the same; and the node started through `fcn_boot_held` ([tests/tools/boot_held.c](../tests/tools/boot_held.c): fcn_boot whose exec leaves its old memory map, and with it the open file descriptions of both files, alive until the image has ended) locks the cell and the flash and runs, because fcn_boot released its locks before the exec ([bug 010](bug-log.md#010-the-image-found-the-files-still-locked-by-the-bootloader-it-had-replaced)) |
+| [test_boot.py](../tests/system/test_boot.py) | a factory flash starts slot A as the confirmed image (ActiveSlot A, BootMode CONFIRMED, its version) and writes nothing; an erased flash ends fcn_boot with 40 and starts nothing; without a retained cell there is no hand-off (ActiveSlot SNA, BootMode NONE); and the reset cause reaches the image through the bootloader: the node reset by its watchdog and started again through fcn_boot reports WATCHDOG in BMS_NodeInfo, its statistics and RESET_WATCHDOG; an image fcn_boot cannot start (a trial whose payload is no program: 42) leaves no hand-off, so a node started then directly on its flash and cell finds none, writes nothing and confirms nothing, and the next start through fcn_boot gives the trial its second attempt; and a trial, the node or a test payload, that ends at its own start-up checks (a `--log-file` it cannot write: 1) has taken its hand-off all the same; and the node started through `fcn_boot_held` ([tests/tools/boot_held.c](../tests/tools/boot_held.c): fcn_boot whose exec leaves its old memory map and its descriptors of both files, and with them the open file descriptions it locked, alive until the image has ended) locks the cell and the flash and runs, because fcn_boot released its locks before the exec ([bug 010](bug-log.md#010-the-image-found-the-files-still-locked-by-the-bootloader-it-had-replaced)) |
 | [test_update.py](../tests/system/test_update.py) | an image staged into slot B starts as a trial, confirms itself after 50 healthy health periods (BMS_BootInfo WAITING with its seconds, then CONFIRMED), and is the confirmed image after a restart; a trial that crashes (13) or hangs until the watchdog's time (11) is started exactly three times and rolled back to A, which reports UPDATE_ROLLBACK in its first BMS_Fault and only in that run; no update can begin while a trial is pending (after a run of the trial that ended by itself before its confirm, lib/boot refuses every address and nothing of the flash changes; while its next run runs, until the test stops it, the tool cannot open the flash the node holds); a trial with one bit flipped in its header or its payload is rejected and never started (REJECT, the DTC); a confirmed image with one bit flipped falls back to the one before it (FALLBACK, the DTC), and the next update goes to the damaged slot; a confirmed image with one bit flipped and nothing before it is not started (40); a trial whose frames nobody acknowledges (started with `--can-fault noack`, simulation control's `can.fault noack` from its start) stays error passive at 128, never bus off, and does not confirm itself in more periods than a window (the node's counts; the flash still holds the trial), and once it is acknowledged again (`can.fault none`) it confirms itself after a whole window that follows every period with the bus lost. Marked `timing`: the confirm is asked for 5 s after the node's start, by its own CLOCK_MONOTONIC log stamps, never earlier than 4.9 s and at most 0.2 s late, in period 50 with no window restart; no period cuts the window short with nothing on the bus but a listener, with the telemetry switched off by a tester, or at 125 kbit/s under a flood above the bus capacity; and the bus lost at run time (`can.fault noack`) once the window has begun cuts it short, and the trial confirms itself after a whole new window once it is acknowledged again (if the command came only after the confirm was asked for, the test process fell behind the node: a missed tolerance) |
 | [test_update_cuts.py](../tests/system/test_update_cuts.py) | power cuts on the system, below |
-| [test_held_ends.py](../tests/system/test_held_ends.py) | the next start at once after every end of a program that had the flash or the cell open, with the ended program's memory map, and so its mappings of both files, kept alive by a process that shares it (the held variants of [tests/tools](../tests/tools/exit_held.c), [bug 012](bug-log.md#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended)): `fcn_flash info` after a power cut in `fcn_flash stage`; `fcn_flash info` and fcn_boot after a reset of the node by its watchdog, by a tester's ECUReset and by a power cut in its confirm, after a power cut in fcn_boot, and after the crash payload's end and its start-up error; and after the ends that close the files in order (fcn_boot's 40 and 42, the node's orderly end) |
+| [test_held_ends.py](../tests/system/test_held_ends.py) | the next start at once after every end of a program that had the flash or the cell open, with the ended program's memory map and its descriptors of both files, and so the open file descriptions it locked, kept alive by a process that shares the map and has a copy of the descriptors (the held variants of [tests/tools](../tests/tools/exit_held.c), [bug 012](bug-log.md#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended)): `fcn_flash info` after a power cut in `fcn_flash stage`; `fcn_flash info` and fcn_boot after a reset of the node by its watchdog, by a tester's ECUReset and by a power cut in its confirm, after a power cut in fcn_boot, and after the crash payload's end and its start-up error; and after the ends that close the files in order (fcn_boot's 40 and 42, the node's orderly end) |
 | [test_flash_file.py](../tests/system/test_flash_file.py) | the flash in the running node: the option, the file, the statistics, the simulation commands |
 | [test_download.py](../tests/system/test_download.py), [test_download_faults.py](../tests/system/test_download_faults.py), [test_download_cuts.py](../tests/system/test_download_cuts.py) | phase 5: the update over the bus, end to end and broken on purpose, power cuts during a download ([diagnostics.md](diagnostics.md#how-it-is-tested)) |
 
@@ -1458,7 +1470,7 @@ has not been counted yet is missing from them, and the cut does not count it eit
 | Level | Tests |
 |---|---|
 | unit (Unity, under ASan and UBSan, and for coverage) | [test_flash.c](../tests/unit/test_flash.c) (the interface and the NOR model, above); [test_sha256.c](../tests/unit/test_sha256.c) (the FIPS 180-4 examples, every length from 0 to 320 bytes against hashlib, every split, the padding boundaries, the 64-bit length); [test_image.c](../tests/unit/test_image.c) (every field at its offset, every rejection in the order of the checks, every flipped bit of an image, steps against the one call, interleaved validations, a failed read at every read); [test_bootimg.c](../tests/unit/test_bootimg.c) (the id, the steps, the results); [test_boot.c](../tests/unit/test_boot.c) (the record bytes, every operation in every state against the reference model, random runs, the ring, the slot writer, the counts above) and [test_boot_cuts.c](../tests/unit/test_boot_cuts.c) (the campaign above), each on two flash models; [test_update.c](../tests/unit/test_update.c) (the confirm's window), [test_fault.c](../tests/unit/test_fault.c) and [test_telemetry.c](../tests/unit/test_telemetry.c) (UPDATE_ROLLBACK, BMS_BootInfo, ActiveSlot) |
-| platform | [test_posix_flash.c](../tests/platform/test_posix_flash.c) and [flash_selftest.c](../tests/platform/flash_selftest.c) (the host's flash, above); [test_posix_retained.c](../tests/platform/test_posix_retained.c) (the hand-off: taken once and zeroed, the rules, the bootloader's open that keeps the reason, and the bootloader taking back the hand-off of an image it could not start: none left, the reason and the count kept, nothing changed where there is none; the lock against a forked process: a mapping keeps it after its descriptor is closed, the bootloader's release lets another process take the cell while it is still open and mapped and writes nothing while released, and the lock comes back only while nobody else holds the cell) |
+| platform | [test_posix_flash.c](../tests/platform/test_posix_flash.c) and [flash_selftest.c](../tests/platform/flash_selftest.c) (the host's flash, above); [test_posix_retained.c](../tests/platform/test_posix_retained.c) (the hand-off: taken once and zeroed, the rules, the bootloader's open that keeps the reason, and the bootloader taking back the hand-off of an image it could not start: none left, the reason and the count kept, nothing changed where there is none; the lock against a forked process: a mapping keeps it after its descriptor is closed, so the cell and the flash are mapped through `posix_file_open_for_mapping()`, shown here to give a second open file description of the same file that is never locked (and none once the path names another file or nothing; that both files are mapped through it is shown by the killed-process test of test_posix_flash.c), the bootloader's release lets another process take the cell while it is still open and mapped and writes nothing while released, and the lock comes back only while nobody else holds the cell) |
 | Python | [test_image.py](../tests/python/test_image.py) (fcn_tools.image against the text and against the C code), [test_sha256_table.py](../tests/python/test_sha256_table.py), [test_flash_tool.py](../tests/python/test_flash_tool.py) (what fcn_flash refuses and leaves), [test_flash_decoder.py](../tests/python/test_flash_decoder.py) (above), [test_simctl.py](../tests/python/test_simctl.py) (the flash commands' client), [test_node.py](../tests/python/test_node.py) (the harness: the bootloader's command line, the restart, the power-loss rule) |
 | system | the table above |
 

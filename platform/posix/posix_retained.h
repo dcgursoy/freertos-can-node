@@ -82,11 +82,11 @@ void posix_retained_clear_handoff(void);
 
 /**
  * Release the lock of the open cell at once (flock LOCK_UN), keeping the file open and mapped.
- * The lock belongs to the open file description (flock(2)), which the mapping refers to as the
- * descriptor does: without this call it lasts as long as any reference to the description,
- * also one that outlives the process image (posix_retained.c, THE LOCK BELONGS TO THE OPEN
- * FILE DESCRIPTION). From the call on, another process can open the cell, and nothing here
- * writes into it (posix_retained_set_handoff(), posix_retained_clear_handoff() and
+ * The lock belongs to the open file description (flock(2)): without this call it lasts as long
+ * as any reference to the description, also one that outlives the process image for a moment
+ * (posix_retained.c, THE LOCK BELONGS TO THE OPEN FILE DESCRIPTION). From the call on,
+ * another process can open the cell, and nothing here writes into it
+ * (posix_retained_set_handoff(), posix_retained_clear_handoff() and
  * posix_retained_note_reset() do nothing) until posix_retained_relock() has taken the lock
  * again. Does nothing without a cell or if the lock is released already. For every end of a
  * run that does not get to posix_retained_close(): the bootloader, after the hand-off is
