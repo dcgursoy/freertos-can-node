@@ -160,6 +160,22 @@ arrives before the confirmation of the FF or the last CF of a block, or a CF bef
 CTS, is processed as if the confirmation had come with it (`proven`). At most 4 frames
 (`ISOTP_PIPELINE_DEPTH`) are handed out and unconfirmed at a time.
 
+*A limit of this rule:* an FC carries nothing that tells a copy of it from a new one. A CAN
+double reception (the receivers take a frame whose sender then repeats it after an error in the
+last bit of its end of frame) can deliver a copy of the FC while the last CF of a block is
+handed out and unconfirmed; the sender takes the copy for the answer to that CF and starts the
+next block one CF early, before the receiver's CTS for it (one CF more than BS in the block on
+the wire, STmin counted from the copy), and stays one CF ahead for the rest of the message. A
+receiver that has handed out its CTS takes that CF (lib/isotp does); one that is not ready
+ignores it and ends the reception with N_WRONG_SN at the next CF. A copy that follows its FC at
+once meets that state only with BS 1, where the block's first CF is its last: the unit tests
+repeat every FC with BS 0 and 2..16 and find each copy ignored
+(`test_repeated_flow_controls_are_ignored_with_bs_0_or_2_and_more` in
+[test_isotp_pair.c](../tests/unit/test_isotp_pair.c)). The project does not meet it: the
+tester's FC has BS 0 unless a test asks for another (fcn_tools.diag's `blocksize`), and the
+UDP bus and vcan deliver every frame once. The module text in
+[lib/isotp/isotp.h](../lib/isotp/isotp.h) (CONFIRMATIONS) has the same.
+
 **Statistics** (`isotp_stats_t`, 32-bit counters that wrap): requests and confirmations by
 N_Result, indications by N_Result, frames out and in by kind, frames ignored by reason,
 overflows, confirmations matched, unmatched, given up and proven, refused re-entrant calls, the
@@ -771,7 +787,9 @@ The services the node does not have are answered with serviceNotSupported (0x11)
   (41: each timer at its deadline and 1 µs before, BS, STmin, WAIT at both sides, OVFLW,
   confirmations and the pipeline), [test_isotp_pair.c](../tests/unit/test_isotp_pair.c) (two
   executables: two instances over a simulated bus with an independent wire checker, every length
-  from 0 to 4095 with five BS/STmin pairs, 600 random rounds with lost and repeated frames);
+  from 0 to 4095 with five BS/STmin pairs, 100 random rounds with every FC received twice; and
+  600 random rounds with lost and repeated frames of every kind, without the checker, whose
+  rules follow a conversation without faults);
 - [test_uds.c](../tests/unit/test_uds.c) (55: every service and sub-function, every NRC and the
   order of the checks, one test per step of the general response behaviour, SPRMIB, the
   responsePending cadence, S3server) and [test_uds_download.c](../tests/unit/test_uds_download.c)

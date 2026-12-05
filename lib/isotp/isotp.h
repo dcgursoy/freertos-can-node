@@ -167,6 +167,19 @@
  * the confirmation, when it comes, then changes nothing. At most ISOTP_PIPELINE_DEPTH frames are
  * handed out and not confirmed at a time; a frame that is due while that many are waits for the
  * next confirmation, or for the frames to be given up.
+ * A LIMIT of this rule: an FC carries nothing that tells a copy of it from a new one. A copy
+ * of the FC before (a CAN double reception: the receivers take a frame whose sender then
+ * repeats it after an error in the last bit of its end of frame) that arrives while the last CF
+ * of a block is handed out and not confirmed is taken for the answer to that CF. The sender
+ * then starts the next block one CF early, before the receiver's FC CTS for it (one CF more
+ * than BS in the block on the wire, STmin counted from the copy), and stays one CF ahead for
+ * the rest of the message: each later FC is taken for the answer to the block that follows it.
+ * A receiver that has handed out its CTS takes such a CF (this module does, see above); one
+ * that is not ready for it ignores it, and the next CF then has the wrong SN. A copy that
+ * follows its FC at once, as a double reception does, meets that state only with BS 1: the
+ * block's first CF is then its last (tests/unit/test_isotp_pair.c repeats every FC with BS 0
+ * and 2..16 and finds each copy ignored). The project never meets it: the tester's FC has BS 0
+ * unless a test sets another, and the project's buses deliver every frame once.
  *
  * WHAT THE CALLER CALLS, AND WHEN.
  *   isotp_init()          once, before anything else.

@@ -17,15 +17,21 @@ N_Bs and N_Cr 1000 ms, up to 4 flow control WAITs accepted in a row, every frame
 padded with 0xCC.
 
 Functional tests: they decide from the frames and the counters. A pause that looks for a frame
-that must not come (diag_bench.QUIET_S) finds none from a correct node, and most such checks
-need none: the node answers in the order it receives, so an answer that must not come would come
-before the next one the test waits for. The tests that let a timer of the node run out wait
-BEYOND_TIMEOUT_S, twice the timer, before they count on it. Only the separation time between the
-node's consecutive frames is a timing tolerance (marked `timing`). What the tests need from the
-host is what the protocol asks of any tester: its next frame within the node's timer while the
-node waits for it (N_Bs, N_Cr: 1000 ms). A pause while the node waits for the tester's flow
-control (test_the_node_keeps_to_the_tester_s_flow_control: after a block, after the WAITs and in
-full duplex) leaves the host the timer less the pause, 0.7 s.
+that must not come finds none from a correct node, and most such checks need none: the node
+answers in the order it receives, so an answer that must not come would come before the next one
+the test waits for. The tests that let a timer of the node run out wait BEYOND_TIMEOUT_S, twice
+the timer, before they count on it. Only the separation time between the node's consecutive
+frames is a timing tolerance (marked `timing`).
+
+What the tests need from the host is what the protocol asks of any tester, and the protocol's
+own timers are accepted as that bound, not counted as timing tolerances: the tester's next frame
+within the node's timer while the node waits for it (N_Bs for a flow control, N_Cr for a
+consecutive frame: 1000 ms), and a request within S3server (5000 ms) in a session other than
+the default one (every request here is made in the default session, where S3server does not
+run). A pause inside N_Bs or N_Cr (after the 15th consecutive frame of a block of 16; in
+test_the_node_keeps_to_the_tester_s_flow_control after a block, after the WAITs and in full
+duplex) is QUIET_IN_TIMER_S, 0.1 s, which leaves the host 0.9 s of the timer for its next
+frame; a pause while no timer of the node waits for the tester is diag_bench.QUIET_S, 0.3 s.
 """
 from __future__ import annotations
 
@@ -37,6 +43,11 @@ from diag_bench import (BEYOND_TIMEOUT_S, PADDING, RawLink, flow_control, is_pad
                         segments, show, single_frame, start_ready, used_bytes)
 from fcn_tools.node import EXIT_OK
 from fcn_tools.timing import check_timing
+
+#: How long a test looks for a frame that must not come while the node waits for the tester's
+#: next frame (N_Bs, N_Cr: 1 s): long against the node's reaction (a few milliseconds), and
+#: short enough to leave a loaded host most of the timer for that frame.
+QUIET_IN_TIMER_S = 0.1
 
 #: The DTCs of the fault table (app/fault.h): reportSupportedDTC answers 3 + 4 bytes each.
 DTC_COUNT = 17
@@ -132,7 +143,8 @@ def test_a_long_request_gets_the_node_s_flow_control_every_16_frames(can_spec, s
         assert link.next() == NODE_CTS
         for cf in cfs[:15]:
             link.send(cf)
-        assert link.quiet() == [], "a flow control before the 16th consecutive frame"
+        assert link.quiet(QUIET_IN_TIMER_S) == [], \
+            "a flow control before the 16th consecutive frame"
         link.send(cfs[15])
         assert link.next() == NODE_CTS
         for cf in cfs[16:]:
@@ -196,10 +208,10 @@ def test_the_node_keeps_to_the_tester_s_flow_control(can_spec, start_node):
         link.send(flow_control(block_size=3))
         cfs = [link.next() for _ in range(3)]
         assert [cf[0] for cf in cfs] == [0x21, 0x22, 0x23]
-        assert link.quiet() == [], "more than BS consecutive frames"
+        assert link.quiet(QUIET_IN_TIMER_S) == [], "more than BS consecutive frames"
         for _ in range(4):
             link.send(flow_control(status=1))
-        assert link.quiet() == [], "a consecutive frame after a WAIT"
+        assert link.quiet(QUIET_IN_TIMER_S) == [], "a consecutive frame after a WAIT"
         link.send(flow_control())
         cfs += [link.next() for _ in range(7)]
         assert [cf[0] for cf in cfs] == [0x20 | sn for sn in range(1, 11)]
@@ -227,7 +239,7 @@ def test_the_node_keeps_to_the_tester_s_flow_control(can_spec, start_node):
         link.send(single_frame(bytes.fromhex("19 0A")))
         assert link.next()[:2] == bytes([0x10, length])
         link.send(single_frame(TESTER_PRESENT))
-        assert link.quiet() == [], "the second answer must wait for the first"
+        assert link.quiet(QUIET_IN_TIMER_S) == [], "the second answer must wait for the first"
         link.send(flow_control())
         rest = [link.next() for _ in range(10)]
         assert [cf[0] >> 4 for cf in rest] == [2] * 10

@@ -1,18 +1,27 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * lib/isotp, two instances over one simulated bus (isotp_test_bus.h): the tester (a, sends
- * 0x7E0) and the node (b, sends 0x7E8). Every frame on the bus is judged by the wire checker,
- * which applies the rules of ISO 15765-2 as docs/diagnostics.md states them (PCI layout,
- * padding, SN order, BS, STmin between any two CFs) and compares every message it puts together
- * with the one that was sent.
+ * 0x7E0) and the node (b, sends 0x7E8). The wire checker applies the rules of ISO 15765-2 as
+ * docs/diagnostics.md states them (PCI layout, padding, SN order, BS, STmin between any two CFs)
+ * to every frame on the bus and compares every message it puts together with the one that was
+ * sent, in every test but the random runs with lost and repeated frames: its rules follow a
+ * conversation without faults, and a transmission that a lost frame ends would leave it waiting
+ * for the rest of that message.
  *
  *   - Every message length from 0 to 4095, sent by one instance and received by the other, for
  *     several pairs of BS and STmin of the receiver, in both directions. Length 0 is refused by
  *     the sender and puts nothing on the bus (SF_DL 0 is reserved: no encoding).
  *   - Both directions at once (full duplex).
  *   - Confirmations that come after the peer's answer (the order the node's tasks can give).
- *   - Random runs with lost and repeated frames, kept buffers and random parameters, after
- *     which the accounting identities hold and no message was delivered damaged.
+ *   - Random runs in which every FC is received twice (a CAN double reception), with the wire
+ *     checker: with BS 0 or 2..16 each copy is ignored. With BS 1 a copy can be taken for the
+ *     answer to the block's CF (lib/isotp/isotp.h, CONFIRMATIONS: a known limit, not tested).
+ *   - Random runs with lost and repeated frames of every kind, kept buffers and random
+ *     parameters, without the wire checker. After every step they check that the bus settles
+ *     with nothing in progress and no frame unconfirmed, that every request had exactly one
+ *     confirmation, that the message delivered last carries the bytes that were sent, and the
+ *     accounting identities of isotp.h; over all runs, that each result they are meant to
+ *     reach was reached.
  *
  * Two executables share this file so that each stays well inside CTest's timeout in the
  * coverage build: ISOTP_PAIR_PART 0 (test_isotp_pair_lengths) is three of the every-length
@@ -418,6 +427,75 @@ static void test_random_runs_with_lost_and_repeated_frames(void)
     TEST_ASSERT_TRUE(results[ISOTP_RESULT_BUFFER_OVFLW] > 0U);
 }
 
+/* ------------------------------------------------------------------------------------------
+ * Every FC received twice
+ * ---------------------------------------------------------------------------------------- */
+
+static uint32_t s_fc_copies;
+
+/* A CAN double reception of every FC: the copy reaches the sender right after the FC. */
+static tb_fate_t repeat_fc(void *context, const tb_end_t *from, const can_frame_t *frame)
+{
+    tb_fate_t fate = TB_DELIVER;
+
+    (void)context;
+    (void)from;
+    if ((frame->data[0] >> 4U) == 0x3U) {
+        s_fc_copies++;
+        fate = TB_DUPLICATE;
+    }
+    return fate;
+}
+
+/* 0 or 2..16: with BS 1 a copy can be taken for the answer to the block's only CF, the limit
+ * that lib/isotp/isotp.h states (CONFIRMATIONS). */
+static uint8_t random_bs_not_1(void)
+{
+    return (random_below(4U) == 0U) ? 0U : (uint8_t)(2U + random_below(15U));
+}
+
+/*
+ * Only one CF of a block is handed out and unconfirmed at a time (STmin counts from the
+ * confirmation of the CF before), and with BS 0 or 2..16 that CF is not the block's last while
+ * the copy arrives; so every copy meets a sender that waits for no FC, and is ignored. On the
+ * wire nothing changes: the checker judges every frame, and every message goes through.
+ */
+static void test_repeated_flow_controls_are_ignored_with_bs_0_or_2_and_more(void)
+{
+    uint32_t transfers = 0U;
+
+    s_fc_copies = 0U;
+    for (uint32_t round = 0U; round < 100U; round++) {
+        const uint8_t a_bs = random_bs_not_1();
+        const uint8_t a_stmin = random_stmin();
+        const uint8_t b_bs = random_bs_not_1();
+        const uint8_t b_stmin = random_stmin();
+        const uint32_t copies = s_fc_copies;
+
+        pair_start(a_bs, a_stmin, b_bs, b_stmin);
+        s_link.confirm_lag_us = random_below(4U) * FRAME_US;
+        s_link.answer_first = random_below(2U) == 0U;
+        s_link.fate = repeat_fc;
+        for (uint32_t message = 0U; message < 4U; message++) {
+            const uint32_t from = random_below(2U);
+            const uint16_t length = random_length();
+
+            transfer(from, length);
+            if (length > 7U) {
+                transfers++;
+            }
+        }
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(s_fc_copies - copies,
+                                         s_a.tp.stats.ignored[ISOTP_IGNORED_UNEXPECTED_FC] +
+                                             s_b.tp.stats.ignored[ISOTP_IGNORED_UNEXPECTED_FC],
+                                         at_value("round", round));
+        TEST_ASSERT_EQUAL_UINT32(0U, s_checker.violations);
+    }
+    /* The runs reached what they are meant to exercise: many segmented messages, more FCs. */
+    TEST_ASSERT_TRUE(transfers > 200U);
+    TEST_ASSERT_TRUE(s_fc_copies > transfers);
+}
+
 #endif /* ISOTP_PAIR_PART */
 
 int main(void)
@@ -433,6 +511,7 @@ int main(void)
     RUN_TEST(test_block_boundaries_with_the_longest_stmin);
     RUN_TEST(test_both_directions_at_once);
     RUN_TEST(test_confirmations_after_the_answer);
+    RUN_TEST(test_repeated_flow_controls_are_ignored_with_bs_0_or_2_and_more);
     RUN_TEST(test_random_runs_with_lost_and_repeated_frames);
 #endif
     return UNITY_END();
