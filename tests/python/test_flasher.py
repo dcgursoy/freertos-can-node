@@ -1148,9 +1148,11 @@ def test_an_interrupt_goes_through_and_its_step_still_has_a_complete_record(fake
 
 @pytest.mark.parametrize("arguments", [
     [], ["--address", "zz"], ["--address", "0x100000000"], ["--address", "-1"], ["--bogus"],
-    ["--trial-wait-s", "soon"],
+    ["--trial-wait-s", "soon"], ["--trial-wait-s", "-1"], ["--trial-wait-s", "0"],
+    ["--trial-wait-s", "nan"], ["--trial-wait-s", "inf"], ["--trial-wait-s", "1e400"],
 ], ids=["no-arguments", "address-not-a-number", "address-too-big", "address-negative",
-        "unknown-option", "wait-not-a-number"])
+        "unknown-option", "wait-not-a-number", "wait-negative", "wait-zero", "wait-nan",
+        "wait-infinite", "wait-overflows-to-infinite"])
 def test_an_argument_the_flasher_refuses_is_status_1_before_any_request(fake, image_file,
                                                                         capsys, arguments):
     argv = ["--can", "udp:1", *arguments, str(image_file)] if arguments else []
@@ -1159,6 +1161,22 @@ def test_an_argument_the_flasher_refuses_is_status_1_before_any_request(fake, im
     assert stopped.value.code == 1
     assert fake.calls == []
     assert "python -m fcn_tools.flasher: error: " in capsys.readouterr().err
+
+
+def test_a_trial_wait_must_outlast_the_first_requests_delay(monkeypatch, image_file, capsys):
+    # Without the fake's TRIAL_POLL_S of 0: the first request for the trial goes TRIAL_POLL_S
+    # after the reset's answer, so a wait of that or less sends none and is refused; a wait
+    # just longer reaches flash() as given.
+    waits = []
+    monkeypatch.setattr(flasher, "flash", lambda spec, image, **kwargs: waits.append(
+        kwargs["trial_wait_s"]) or flasher.Report(can=spec, image=None, result="confirmed"))
+    argv = ["--can", "udp:1", str(image_file), "--trial-wait-s"]
+    with pytest.raises(SystemExit) as stopped:
+        flasher.main([*argv, f"{flasher.TRIAL_POLL_S}"])
+    assert stopped.value.code == 1 and waits == []
+    assert "not a finite wait longer than 0.05 s" in capsys.readouterr().err
+    assert flasher.main([*argv, f"{flasher.TRIAL_POLL_S + 0.001}"]) == 0
+    assert waits == [pytest.approx(flasher.TRIAL_POLL_S + 0.001)]
 
 
 def test_a_report_file_that_cannot_be_written_is_status_1_before_any_request(fake, image_file,

@@ -666,7 +666,10 @@ not started yet. So the first `22 FD 00` goes 50 ms after it, when the restart t
 a few ms on the host (bench/updates.py measures it from the node's own log, `reset_to_trial`),
 is normally over. Each request waits 50 ms, the node's P2server, within which a node that runs
 answers it; one without an answer by then reached no node, or a node the host held up. The next
-goes 50 ms after one that did not find the trial, up to `--trial-wait-s` (30 s). The step is
+goes 50 ms after one that did not find the trial, up to `--trial-wait-s` (30 s; a finite number
+of seconds longer than 50 ms, as a shorter wait sends no request, and NaN or an infinite wait
+would never end for a node that does not come back: the flasher refuses anything else with
+status 1, before it opens the bus). The step is
 therefore the restart rounded up to the poll and one request (normally the first 50 ms and one
 request), a time of the tester's and not the node's, and an update's total, the sum of the
 steps, includes it. An answer that comes after its request's 50 ms is still sent, as the node

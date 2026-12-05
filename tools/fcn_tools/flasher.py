@@ -48,7 +48,9 @@ IMAGE is an image file (python -m fcn_tools.image pack). The programming sequenc
 --no-reset stops after the check (the trial is committed, the node keeps running the old image);
 --no-confirm after read_version. The timeouts are fcn_tools.diag's, but for wait_for_trial's
 requests: each request waits as long as the node answers responsePending, up to a bound from
-the flash part's maximum times.
+the flash part's maximum times. --trial-wait-s is wait_for_trial's wait (TRIAL_WAIT_S, 30 s, by
+default), a finite number of seconds longer than TRIAL_POLL_S: a shorter one sends no request,
+and NaN or an infinite one never ends for a node that does not come back (_trial_wait()).
 
 An image for mps2-an385 (the Cortex-M3 node on QEMU) runs in place, so it is linked for one slot,
 and the node itself accepts one linked for the other: only its bootloader refuses it, after the
@@ -112,6 +114,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import sys
 import time
 from dataclasses import dataclass, field
@@ -594,6 +597,23 @@ def _address(text: str) -> int:
     return value
 
 
+def _trial_wait(text: str) -> float:
+    """--trial-wait-s: a finite number of seconds longer than TRIAL_POLL_S. wait_for_trial sends
+    its first request TRIAL_POLL_S after the ECUReset's answer, and none past the wait, so a
+    wait no longer than that (zero and a negative one among them) sends none and fails the step
+    every time. NaN would never end the wait, as no time is at or past a deadline of NaN, and an
+    infinite one would not either for a node that never comes back: the flasher would never
+    write its report."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not math.isfinite(value) or value <= TRIAL_POLL_S:
+        raise argparse.ArgumentTypeError(f"{text} is not a finite wait longer than "
+                                         f"{TRIAL_POLL_S:g} s (the first request's delay)")
+    return value
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _Parser(prog="python -m fcn_tools.flasher",
                      description="Update the node over the bus (UDS download).")
@@ -616,9 +636,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="stop after the check routine: no ECUReset")
     parser.add_argument("--no-confirm", action="store_true",
                         help="stop after reading the trial's version: no confirm routine")
-    parser.add_argument("--trial-wait-s", type=float, default=TRIAL_WAIT_S,
-                        help=f"how long to wait for the trial after the reset (default "
-                             f"{TRIAL_WAIT_S:g})")
+    parser.add_argument("--trial-wait-s", type=_trial_wait, default=TRIAL_WAIT_S,
+                        help=f"how long to wait for the trial after the reset, finite and "
+                             f"longer than {TRIAL_POLL_S:g} s (default {TRIAL_WAIT_S:g})")
     parser.add_argument("--slow-link", action="store_true",
                         help="a link slower than the bus to the node (a QEMU guest's UART): "
                              "P2client from the end of each request's send, and "
