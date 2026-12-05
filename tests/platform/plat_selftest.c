@@ -35,6 +35,8 @@
  *   reset-log <path>                   a line logged just before a reset is in the log file
  *   guard                              a scheduler that does not stop is ended by the guard
  *   run                                idle until SIGINT/SIGTERM, then stop cleanly
+ *   --version                          "plat_selftest build <id>": the build id, which
+ *                                      bench/platform_timing.py checks before it measures
  *
  * <mode> of the interrupt tests: signal (signal delivery, tick hook as safety net),
  * signal-only (the safety net switched off: the signal path has to serve everything alone) or
@@ -2586,7 +2588,7 @@ static int usage(void)
                   "       plat_selftest irq-lines <mode>\n"
                   "       plat_selftest log <path> | log-preempt <path> | reset-log <path>\n"
                   "       plat_selftest stack | assert | malloc-fail | stack-overflow | reset |\n"
-                  "                     guard | run\n"
+                  "                     guard | run | --version\n"
                   "<mode>: signal | signal-only | poll\n");
     return 2;
 }
@@ -2617,6 +2619,14 @@ int main(int argc, char **argv)
     }
 
     const char *command = argv[1];
+
+    /* A line that ends in "build <id>", as fcn_flash --version prints, so that
+     * fcn_tools.results.binary_build_id() can ask this binary for its build id before a
+     * measurement, not only read it from a report afterwards. */
+    if ((strcmp(command, "--version") == 0) && (argc == 2)) {
+        (void)printf("plat_selftest build %s\n", fcn_build_id);
+        return EXIT_SUCCESS;
+    }
 
     if ((strcmp(command, "tick") == 0) && (argc == 4)) {
         s_run_seconds = (uint32_t)strtoul(argv[3], NULL, 10);

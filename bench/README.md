@@ -85,8 +85,8 @@ there until someone has looked at it. (platform_timing.py, from
 before phase 6, has `--seconds`, `--replot`, `--out`,
 `--max-load` and `--allow-loaded` with exit status 3 for a loaded host, but no `--quick` and no
 `--no-build`: it builds unless `FCN_SELFTEST` names a self-test, checks the self-test's build id
-and its own script the same way, after it has measured, and exits 1 for those and every other
-refusal.)
+(`plat_selftest --version`) and its own script the same way, before it measures and again when
+it writes, with exit status 4, and exits 1 for every other refusal.)
 
 ## What a result holds
 

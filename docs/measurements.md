@@ -71,8 +71,10 @@ submodule, as the build compiles only files that tracked CMakeLists.txt name. Th
 made on a committed tree ([bench/run_all.py](../bench/run_all.py) refuses a dirty one), so every
 final result names a commit. The verification of phase 6 planted each case and saw the refusal,
 with nothing written: binaries built from another tree (exit 4 within a second, before
-measuring, for every bench; platform_timing exit 1), a tracked file edited after the build (exit
-4), and a tracked file edited while a bench ran (exit 4 when it came to write). The review of
+measuring, for every bench; platform_timing then exit 1, after measuring), a tracked file edited
+after the build (exit 4), and a tracked file edited while a bench ran (exit 4 when it came to
+write). Since phase 8 platform_timing refuses before it measures as well, with exit 4: it asks its
+self-test for the build id (`plat_selftest --version`) as the others ask theirs. The review of
 phase 6 added a test of the submodules (tests/python/test_results.py): in a repository made for
 the test, a tracked file edited in its submodule, or the submodule checked out at another
 commit, gives a dirty id of its own in both implementations of the rule (cmake/FcnBuildId.cmake
@@ -86,13 +88,18 @@ unless its own script is the file at the same path in that checkout, byte for by
 script of another checkout (to which the virtual environment's editable install gives this
 checkout's `fcn_tools`) or of no checkout is refused, so the script the result's `command`
 names, in the checkout whose commit the result names, is the one that computed it.
-platform_timing refuses it when it comes to write (exit 1), and bench/run_all.py before it
-starts anything. The bytes are compared, not the paths: under WSL the same tree is reached
+platform_timing refuses it as well, before it measures and again when it comes to write (exit 4;
+before phase 8 only when it came to write, exit 1), and bench/run_all.py before it starts
+anything. The bytes are compared, not the paths: under WSL the same tree is reached
 through two mounts (/home/dev/fcn and /mnt/c/...). The tests of the review of phase 6 plant a
 script of another checkout (tests/python/test_results.py, tests/python/test_run_all.py):
 `require_tree_build()` and `write_result()` refuse it, the latter writing nothing,
 platform_timing's check (`build_id_mismatch()`) names it, and a copy of bench/run_all.py in
 another checkout or in none exits with status 4 before it does anything, `--list` included.
+tests/python/test_platform_timing_cli.py runs platform_timing on a stand-in self-test that notes
+every run it is asked for: a copy of the bench in another checkout, a self-test of another tree
+and one that reports no build id each exit with status 4 without a single run, and the stand-in
+of the tree's build is run.
 
 **The host.** Timing benches assume an otherwise idle machine. The 1-minute load average is
 read when the bench starts, before its build and before it measures, and is recorded in
@@ -1336,8 +1343,10 @@ self-test (tests/platform/plat_selftest, its own process):
 3. *Interrupt storm.* The same line raised in a tight loop: every raise served, and handlers never
    stacked on a task's stack.
 
-It builds the release preset first unless `FCN_SELFTEST` names a self-test; it writes a result only
-if the self-test's build id is the tree's (exit 1 otherwise, as before phase 6). Phase 6 gave it the
+It builds the release preset first unless `FCN_SELFTEST` names a self-test; it measures only if
+the self-test's build id (`plat_selftest --version`) and its own script are the tree's, and writes
+a result only if every id the self-test reported in its runs still is (exit 4 otherwise, as for
+every bench; before phase 8 it checked only after measuring, with exit 1). Phase 6 gave it the
 load check of the other benches (exit 3, `--max-load`, `--allow-loaded`) and `--out`. Its summary
 predates phase 6 (`percentiles()`, the same percentile rule, no standard deviation), and it keeps
 its raw samples next to the build, not in the JSON. Its figures are those of this host's scheduler

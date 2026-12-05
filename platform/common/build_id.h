@@ -11,10 +11,11 @@
  *
  * Every host program reports it: the node in its statistics ("build_id"), in --version and in a
  * log line at its start; fcn_boot in --version and in a line of its log; fcn_flash in --version;
- * plat_selftest in its JSON reports. A measurement (bench/) compares it with the id of the tree
- * its result names (fcn_tools.results.tree_build_id()) and refuses a binary that carries
- * another one. The application (app/) never reads it, and in the node it is one string of
- * read-only data that main() prints before the scheduler starts and after it has stopped.
+ * plat_selftest in --version and in its JSON reports. A measurement (bench/) compares it with
+ * the id of the tree its result names (fcn_tools.results.tree_build_id()) and refuses a binary
+ * that carries another one. The application (app/) never reads it, and in the node it is one
+ * string of read-only data that main() prints before the scheduler starts and after it has
+ * stopped.
  */
 #ifndef FCN_BUILD_ID_H
 #define FCN_BUILD_ID_H

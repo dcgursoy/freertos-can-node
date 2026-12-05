@@ -16,18 +16,24 @@ scheduler still decides when a thread runs.
 
 Builds the release preset first (scripts/build.sh release), so the binary measured is the one
 the tree describes, then runs its tests/platform/plat_selftest and writes
-results/platform_timing.json and results/platform_timing.png. The self-test reports the build
+results/platform_timing.json and results/platform_timing.png. The self-test carries the build
 id it was compiled with (computed at build time: the commit and, for a tree with uncommitted
-changes, a hash of those changes); a result is only written if that id equals the id of the
-tree its provenance records, as the tree is when the result is written: the commit and the
-content of the uncommitted changes, not only whether there are any. FCN_SELFTEST names
-another binary to measure; nothing is built then, and the same check applies, so a binary
-built from a different set of uncommitted changes is refused as well.
+changes, a hash of those changes). Before it measures, as every bench does
+(fcn_tools.results.require_tree_build()), the bench asks the self-test for that id
+(plat_selftest --version) and refuses to measure unless it is the id of the tree as it is
+then, and unless this script is the file at its path in the checkout fcn_tools is imported
+from. When it writes, it checks again: every id the self-test reported in its runs must equal
+the id of the tree its provenance records, as the tree is when the result is written: the
+commit and the content of the uncommitted changes, not only whether there are any.
+FCN_SELFTEST names another binary to measure; nothing is built then, and the same checks
+apply, so a binary built from a different set of uncommitted changes is refused as well.
 
 As every bench of phase 6 does (fcn_tools.results' load check), it refuses to measure when the
 1-minute load average at its start is above --max-load (default 1.0), exit status 3, unless
 --allow-loaded makes it measure and mark the result "loaded": true; --out DIR writes the result
-and the figure into DIR instead of results/. Every other refusal exits 1, as before phase 6.
+and the figure into DIR instead of results/. A self-test or a script that is not the tree's
+exits 4 (results.EXIT_BUILD_MISMATCH), before measuring or when it comes to write, as every
+bench does; every other refusal exits 1, as before phase 6.
 
     python bench/platform_timing.py                 # 10 s per run, about a minute in total
     python bench/platform_timing.py --seconds 60    # longer runs, about 4.5 minutes
@@ -263,19 +269,28 @@ def main() -> int:
         print(f"{binary} not found", file=sys.stderr)
         return 1
 
+    # Refused before it measures, as by every other bench: a self-test or a script that is not
+    # the tree's would only be refused when it comes to write, after every run.
+    try:
+        results.require_tree_build({"plat_selftest": binary})
+    except results.BuildIdMismatch as error:
+        print(f"no result written: {error}", file=sys.stderr)
+        return results.EXIT_BUILD_MISMATCH
+
     # The binary must not change while it is measured, so its hash is taken before and after.
     binary_sha256 = sha256_of(binary)
     data, raw, build_ids = measure(binary, args.seconds)
     if sha256_of(binary) != binary_sha256:
         print(f"{binary} changed while it was measured; no result written", file=sys.stderr)
-        return 1
+        return results.EXIT_BUILD_MISMATCH
 
     # Checked against the tree as it is now, just before the provenance is recorded, and again
-    # against the provenance that was actually written.
+    # against the provenance that was actually written: the tree may have changed while the
+    # self-test ran.
     mismatch = build_id_mismatch(build_ids, results.provenance())
     if mismatch is not None:
         print(f"no result written: {mismatch}", file=sys.stderr)
-        return 1
+        return results.EXIT_BUILD_MISMATCH
     data["binary"] = {"path": str(binary), "sha256": binary_sha256,
                       "build_id": next(iter(build_ids)), "origin": origin}
 
@@ -290,7 +305,7 @@ def main() -> int:
         else:
             json_path.write_bytes(previous)
         print(f"no result written: {mismatch}", file=sys.stderr)
-        return 1
+        return results.EXIT_BUILD_MISMATCH
 
     raw_path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(raw_path, **raw)

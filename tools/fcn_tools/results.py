@@ -39,9 +39,9 @@ from, and its command names the bench script by its path in its own checkout; th
 computes the figures. script_mismatch() says why the script running is not the file at that
 path in REPO_ROOT, byte for byte: a script of another checkout (the editable install of
 scripts/setup-python.sh points the virtual environment at one checkout) or of none.
-require_tree_build() refuses such a script before the bench measures, write_result() when it
-writes, and build_id_mismatch() for platform_timing.py, so that no result names code that did
-not compute it.
+require_tree_build() refuses such a script before the bench measures (platform_timing.py's
+too), write_result() when it writes, and build_id_mismatch() when platform_timing.py writes, so
+that no result names code that did not compute it.
 
 A LOADED HOST. Timing benches assume an otherwise idle machine. check_load() compares the
 1-minute load average at the start of the bench (taken when this module is imported, before the
