@@ -163,21 +163,30 @@ static bool parse_log_level(const char *text, log_level_t *out)
     return found;
 }
 
-/* An option the bootloader passes to the image itself: the image may not be given it twice. */
-static bool option_of_the_bootloader(const char *arg)
+/* The option the bootloader passes to the image itself that the node option `arg` gives or may
+ * abbreviate, or NULL: the image may not be given it twice. The node parses with getopt_long,
+ * which takes any unambiguous prefix of a long option ("--retained X" is --retained-file X to
+ * it) and keeps the last value given. fcn_boot's own --flash-file comes last and wins, but its
+ * --retained-file only when it has a cell: without one, "--retained X" would have the image
+ * open X and take a hand-off left there as its own. So every prefix of the two from the first
+ * letter of the name on ("--r", "--flash-f") is refused, with or without "=value", whatever
+ * other options the node has. One the node finds ambiguous ("--flash") it would refuse
+ * itself, so refusing it here as well loses nothing. */
+static const char *option_of_the_bootloader(const char *arg)
 {
     static const char *const owned[] = {"--flash-file", "--retained-file"};
-    bool owned_here = false;
+    const char *owner = NULL;
+    /* The option's name ends at the '=' of a value given in the same argument. */
+    const size_t name_len = strcspn(arg, "=");
 
     for (size_t i = 0U; i < (sizeof(owned) / sizeof(owned[0])); i++) {
-        const size_t len = strlen(owned[i]);
-
-        if ((strncmp(arg, owned[i], len) == 0) && ((arg[len] == '\0') || (arg[len] == '='))) {
-            owned_here = true;
+        if ((name_len > 2U) && (name_len <= strlen(owned[i])) &&
+            (strncmp(arg, owned[i], name_len) == 0)) {
+            owner = owned[i];
         }
     }
 
-    return owned_here;
+    return owner;
 }
 
 /* Returns 0 to go on, 1 to exit successfully (--help, --version), 2 on a usage error. */
@@ -262,11 +271,13 @@ static int parse_options(int argc, char **argv, boot_options_t *options)
     }
 
     for (int i = 0; (result == 0) && (i < options->node_argc); i++) {
-        if (option_of_the_bootloader(options->node_argv[i])) {
+        const char *const owner = option_of_the_bootloader(options->node_argv[i]);
+
+        if (owner != NULL) {
             (void)fprintf(stderr,
-                          "fcn_boot: %s is the bootloader's to give to the image; give it to "
-                          "fcn_boot before --\n",
-                          options->node_argv[i]);
+                          "fcn_boot: node option %s: %s, or an abbreviation of it, is the "
+                          "bootloader's to give to the image; give it to fcn_boot before --\n",
+                          options->node_argv[i], owner);
             result = 2;
         }
     }

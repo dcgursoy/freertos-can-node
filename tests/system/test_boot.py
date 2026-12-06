@@ -15,6 +15,7 @@ tests/system/update_bench.py is the bench they share.
 from __future__ import annotations
 
 import struct
+import subprocess
 import time
 import zlib
 
@@ -71,6 +72,38 @@ def test_a_flash_with_nothing_bootable_ends_the_bootloader_with_its_own_status(s
             in node.boot_log())
     assert "fcn_boot: nothing bootable" in node.stderr()
     assert not node.log_path.exists()       # no image ran
+
+
+@pytest.mark.parametrize("node_options, refused", [
+    (("--flash-file", "other.bin"), True),
+    (("--flash-file=other.bin",), True),
+    (("--flash-f", "other.bin"), True),
+    (("--retained-file", "other.cell"), True),
+    (("--retained-file=other.cell",), True),
+    (("--duration-s", "1", "--retained", "other.cell"), True),
+    (("--r=other.cell",), True),
+    (("--flash-cut", "1:0", "--log-file=retained-file.log", "--duration-s", "1"), False)])
+def test_the_node_options_may_not_give_the_two_options_of_the_bootloader(workdir, node_options,
+                                                                          refused):
+    """fcn_boot gives the image --flash-file and, when it has a cell, --retained-file, after the
+    node options; the node's getopt_long takes any unambiguous abbreviation of an option and the
+    last value of each. So the node options may give neither, in any spelling the node could
+    take for one (docs/update.md, fcn_boot's step 4): a usage error (1), before fcn_boot opens a
+    file. Without a cell of fcn_boot's, as here, "--retained X" would otherwise have the image
+    open X and take a hand-off left there as its own. Node options that only look alike go
+    through: fcn_boot opens the flash, created erased, and finds nothing bootable (40)."""
+    flash, log = workdir / "flash.bin", workdir / "boot.log"
+    run = subprocess.run([str(paths.boot_binary()), "--flash-file", str(flash), "--log-file",
+                          str(log), "--", *node_options], cwd=workdir, capture_output=True,
+                         text=True, timeout=RUN_WAIT_S, check=False)
+    if refused:
+        assert run.returncode == 1, run.stderr
+        assert "is the bootloader's to give to the image" in run.stderr, run.stderr
+        assert not flash.exists() and not log.exists()
+    else:
+        assert run.returncode == BOOT_NOTHING_BOOTABLE, run.stderr
+        assert flash.exists() and "nothing bootable" in log.read_text()
+    assert not any((workdir / name).exists() for name in ("other.bin", "other.cell"))
 
 
 def test_without_a_retained_cell_the_image_gets_no_hand_off(start_node, workdir, ports, images):

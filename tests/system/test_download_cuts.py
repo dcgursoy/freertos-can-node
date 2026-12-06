@@ -35,13 +35,14 @@ the host runs.
 
 THE CAMPAIGN, 11 cuts (CUTS, one test each), each with its seed: drawn from BENCH_SEED, or, for
 the one-unit programs (the commit fields), the seeds of test_update_cuts.py, which leave some or
-all of the unit's transitions done; the test checks which they leave here. Ten are cuts of the
-"data" image; the last is the crash payload's download cut in COMMIT's commit field after its
-last transition, which leaves a complete trial that the bootloader then starts three times and
-rolls back. About half a minute in a functional run. lib/boot's unit tests cut every operation
-of every sequence at every position, test_update_cuts.py the staging of fcn_flash, and
-bench/power_loss.py (phase 6) runs the large campaign of 1062 cuts of the real programs, every
-operation of a staging, a download and a boot of a trial several times.
+all of the unit's transitions done; the test checks which they leave here, by the "k of n bits
+changed" of the cut's FATAL line and by slot B's state. Ten are cuts of the "data" image; the
+last is the crash payload's download cut in COMMIT's commit field after its last transition,
+which leaves a complete trial that the bootloader then starts three times and rolls back. About
+half a minute in a functional run. lib/boot's unit tests cut every operation of every sequence
+at every position, test_update_cuts.py the staging of fcn_flash, and bench/power_loss.py
+(phase 6) runs the large campaign of 1062 cuts of the real programs, every operation of a
+staging, a download and a boot of a trial several times.
 """
 from __future__ import annotations
 
@@ -53,6 +54,7 @@ import pytest
 from diag_bench import (DATA_SIZE, SLOT_B, NodeEnded, Progress, Uds, download, start_ready,
                         wait_until)
 from fcn_tools.node import EXIT_OK, RESET_IMAGE_FAULT, RESET_POWER_LOSS
+from fcn_tools.powerloss import parse_cut
 from update_bench import (BENCH_SEED, MAX_ATTEMPTS, RUN_WAIT_S, Boot, check_frames_of,
                           check_handoff, check_invariants, decoded, expected_boot, factory, info,
                           listen, slot_index, states)
@@ -60,6 +62,9 @@ from update_bench import (BENCH_SEED, MAX_ATTEMPTS, RUN_WAIT_S, Boot, check_fram
 #: The seeds of the commit fields' cuts (test_update_cuts.py): some of the unit's transitions,
 #: or all of them, done before the supply goes.
 SEED_SOME, SEED_ALL = 0, 4
+
+#: What each of those seeds leaves of a commit field's transitions, as the FATAL line counts them.
+TEAR = {SEED_SOME: "some", SEED_ALL: "all"}
 
 
 def operations(size: int) -> dict[str, int]:
@@ -186,6 +191,12 @@ def test_a_power_cut_in_a_download_leaves_the_confirmed_image_and_the_next_downl
     assert node.wait_for_reset(timeout=RUN_WAIT_S) == RESET_POWER_LOSS
     # The FATAL line numbers the operations since the flash was opened: the download's.
     assert f"FATAL flash: power cut in operation {operation} " in node.stderr(), node.stderr()
+    if operation in (2, ops["total"]):
+        # A commit field, one unit: "k of n bits changed" shows the seed left what it was chosen
+        # for, some (0 < k < n) or all (k = n) of its transitions.
+        cut = parse_cut(node.stderr())
+        assert cut is not None and (cut.kind, cut.length, cut.seed) == ("program", 8, cut_seed)
+        assert cut.tear == TEAR[cut_seed], f"seed {cut_seed}: {cut.done} of {cut.transitions}"
     assert (progress.done[-1], progress.blocks_sent) == step_of(operation, ops, len(image))
 
     torn = info(flash)

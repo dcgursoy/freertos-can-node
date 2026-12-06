@@ -25,29 +25,48 @@ tests/python/test_flash_decoder.py every operation of a staged update with three
 bench/power_loss.py runs the large campaign (phase 6: 1062 cuts of the real programs, every
 operation of each class several times). A cut of a one-unit program (a commit field, an attempt)
 can leave none, some or all of its transitions done, as the seed says; the seeds of those cuts
-are chosen so that each outcome occurs, and the tests check that it does (with lib/flash's model
-on this geometry, measured on the units these tests cut: seed 7 leaves none, seeds 0, 1, 2, 8
-and 9 some, seeds 3 to 6 all).
+are chosen so that each outcome occurs, and the tests check that it does, from the "k of n bits
+changed" of the cut's FATAL line (check_tear(); with lib/flash's model on this geometry,
+measured on the units these tests cut: seed 7 leaves none, seeds 0, 1, 2, 8 and 9 some, seeds 3
+to 6 all).
 """
 from __future__ import annotations
 
 import math
 import random
+import subprocess
 import time
 
 import pytest
 
+from fcn_tools import paths
 from fcn_tools.node import EXIT_OK, RESET_IMAGE_FAULT, RESET_POWER_LOSS
+from fcn_tools.powerloss import parse_cut
 from fcn_tools.simctl import SimError
 from fcn_tools.timing import check_timing
 
 from update_bench import (BENCH_SEED, MAX_ATTEMPTS, ROLLBACK_BIT, RUN_WAIT_S, Boot,
                           check_frames_of, check_handoff, check_invariants, decoded,
-                          expected_boot, factory, flash_tool, info, listen, slot_index, stage,
-                          states, until_confirmed)
+                          expected_boot, factory, info, listen, slot_index, stage, states,
+                          until_confirmed)
 
 #: The seeds of the cuts of one-unit programs, by what lib/flash's model leaves of the unit.
 SEED_NONE, SEED_SOME, SEED_ALL = 7, 0, 4
+
+#: What each of those seeds leaves of a unit's transitions, as the FATAL line counts them.
+TEAR = {SEED_NONE: "none", SEED_SOME: "some", SEED_ALL: "all"}
+
+
+def check_tear(stderr: str, operation: int, seed: int) -> None:
+    """That the run's FATAL line is a cut of `operation`, a program of one unit (8 bytes), with
+    `seed`, and that it left what TEAR says the seed was chosen for: "k of n bits changed", none
+    (k = 0), some (0 < k < n) or all (k = n) of the unit's transitions (posix_flash.c)."""
+    cut = parse_cut(stderr)
+    assert cut is not None, stderr
+    assert (cut.operation, cut.kind, cut.length, cut.seed) == (operation, "program", 8, seed), cut
+    assert cut.tear == TEAR[seed], (f"seed {seed} left {cut.done} of {cut.transitions} "
+                                    f"transitions of operation {operation}, not {TEAR[seed]}")
+
 
 #: How long a run of the node after a cut lasts: two seconds, so that BMS_NodeInfo (once a
 #: second) and BMS_BootInfo (in health periods 2, 12, ...) are on the bus.
@@ -120,8 +139,14 @@ def test_a_cut_anywhere_in_staging_leaves_the_confirmed_image_and_the_next_updat
         name = f"cut-{operation}-{seed}"
         flash = workdir / f"{name}.bin"
         flash.write_bytes(base.read_bytes())
-        flash_tool("stage", "--flash-file", flash, "--no-wait", "--flash-cut",
-                   f"{operation}:{seed}", image, expect=RESET_POWER_LOSS)
+        # Run here rather than by update_bench.flash_tool(), which keeps only the JSON output:
+        # the FATAL line of the cut is on stderr.
+        cut = subprocess.run([str(paths.flash_tool_binary()), "stage", "--flash-file", str(flash),
+                              "--no-wait", "--flash-cut", f"{operation}:{seed}", str(image)],
+                             capture_output=True, text=True, timeout=RUN_WAIT_S, check=False)
+        assert cut.returncode == RESET_POWER_LOSS, f"{what}: {cut.returncode}\n{cut.stderr}"
+        if operation in (2, total):                     # the commit fields
+            check_tear(cut.stderr, operation, seed)
         torn = info(flash)
         check_invariants(torn)
         state = torn["slots"][1]["state"]
@@ -198,6 +223,7 @@ def test_a_cut_in_an_attempt_counts_against_the_trial_and_never_gives_it_a_fourt
                     if node is None else restart_node(node, name=name, boot_args=boot_args))
             assert node.wait_for_reset(timeout=RUN_WAIT_S) == RESET_POWER_LOSS
             assert "FATAL flash: power cut in operation 1 (program of 8 bytes" in node.stderr()
+            check_tear(node.stderr(), 1, seed)
             assert not node.log_path.exists()          # the bootloader never jumped
         else:
             node = restart_node(node, name=name)
@@ -254,6 +280,8 @@ def test_a_cut_in_the_rollback_never_starts_the_trial_again(start_node, restart_
         # The cut came in select's record write, before select could say what it decided.
         assert "slot B trial 1.2.0, trial attempts used 3 of 3" in cut.boot_log()
         assert f"FATAL flash: power cut in operation {operation}" in cut.stderr()
+        if operation == 2:                              # the commit field
+            check_tear(cut.stderr(), operation, seed)
         assert not cut.log_path.exists()
         torn = info(flash)
         check_invariants(torn)
@@ -388,6 +416,8 @@ def test_a_cut_in_the_confirm_leaves_the_trial_or_the_confirmed_image(
                                   and cut_line in node.stderr()):
         cut_came_too_late(node, flash, operation)
     assert cut_line in node.stderr()
+    if operation == 2:                                  # the commit field
+        check_tear(node.stderr(), operation, seed)
     assert "trial in slot B ran 5 s in good health: writing its confirm" in node.log()
     assert all(frame.signals["BootMode"] == "TRIAL" for frame in decoded(frames, "BMS_BootInfo"))
     torn = info(flash)
