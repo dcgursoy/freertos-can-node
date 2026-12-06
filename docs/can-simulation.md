@@ -75,7 +75,13 @@ model and the driver are concerned: the driver gets its transmit-done event, and
 is derived from the failure (bus faults are applied through simulation control). The failure
 is counted with its errno (`transport_counters.tx_failed` and `rx_failed` in the statistics,
 `transport_tx_failed` and `transport_rx_failed` in `can.status`) and logged: the first one
-at once, then at most one line a second with the number of failures since the last line.
+at once, then at most one line a second with the number of failures since the last line. The
+rule is [posix_report_limit.h](../platform/posix/posix_report_limit.h), tested with the times
+passed in by tests/platform/test_posix_report_limit.c; in the node,
+`test_an_interface_that_goes_down_and_up_again_does_not_stop_the_node`
+(tests/system/test_node_errors.py) takes the interface down for 2.5 s and checks the lines it
+logs: the first with a count of 1, then at least one more, each with more than one failure and
+0.9 s or more after the line before (a second, less what a late time stamp can take off).
 
 - An interface that is **down** (ENETDOWN) is a failure like any other. A SocketCAN socket
   stays bound to it, and sending and receiving work again once it is up; so does the node.
@@ -194,15 +200,19 @@ answered with `? err malformed request`.
 | `sensor.clear [<channel>]` | ends the fault of one channel, or with no channel every sensor fault, off line and hang included |
 | `process.status` | whether the processing task's passes hang, the passes that had to wait and the passes that reached their end (see [faults.md](faults.md#the-planted-processing-job-processhang)) |
 | `process.hang on\|spin\|off` | makes the next pass of the processing task, and every one after it, not end until `off`: `on` blocks the task, `spin` keeps it on the CPU. Not a model of the hardware: a hook of the host's node in the application (the planted processing job of the watchdog tests) |
+| `flash.status` | the flash model's counts of reads, programs and erases and its armed supply cut, or `flash=off` in a run without `--flash-file` (see [update.md](update.md#cutting-the-supply)) |
+| `flash.cut N[:SEED]\|off` | cuts the supply during the N-th program or erase that starts after the command is served, at a position drawn from the seed, or disarms the cut (see [update.md](update.md#cutting-the-supply)) |
 
 `fcn_tools.simctl.SimControl` is the client the tests use. The node carries out every request
 datagram it receives and does not remember tokens, so a request repeated after a timeout can
 be carried out twice. The client therefore repeats a request only when that cannot change the
-outcome. After a timeout it resends `ping`, `can.status`, `can.fault`, `can.trace` and every
-`sensor.*` and `process.*` command (each with a new token): they read a state or set one to a
-value, so a second delivery changes nothing. It resends any command when the kernel reports that
-nothing was listening yet, which happens while the node is still starting. `can.inject` adds to
-the errors still to come, so it is sent once and waited for.
+outcome. After a timeout it resends `ping`, `can.status`, `can.fault`, `can.trace`,
+`flash.status` and every `sensor.*` and `process.*` command (each with a new token): they read a
+state or set one to a value, so a second delivery changes nothing. It resends any command when
+the kernel reports that nothing was listening yet, which happens while the node is still
+starting. `can.inject` adds to the errors still to come, and `flash.cut` counts its operations
+from the moment it is served, so that a second delivery after an operation would move the cut:
+both are sent once and waited for.
 
 ## The driver's side
 

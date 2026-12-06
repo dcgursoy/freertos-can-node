@@ -1324,7 +1324,8 @@ static void test_real_a_power_cut_in_a_write_ends_the_download(void)
 }
 
 /* S3server in the middle of a transfer: the slot stays WRITING, the bootloader starts the
- * confirmed image, and the next download commits. */
+ * confirmed image, and the next download commits; S3server after that one's check leaves the
+ * slot TRIAL. */
 static void test_real_s3_leaves_the_slot_writing(void)
 {
     const uint32_t size = IMAGE_HEADER_SIZE + 5000U;
@@ -1353,6 +1354,18 @@ static void test_real_s3_leaves_the_slot_writing(void)
     expect_rsp(k_check_ok, LEN(k_check_ok));
     TEST_ASSERT_EQUAL(BOOT_OK, boot_describe(&s_boot, &d));
     TEST_ASSERT_EQUAL(BOOT_SLOT_TRIAL, d.slot[1].state);
+
+    /* S3server after the check: the download ends, uncounted, and the COMMIT stands, so the
+     * bootloader starts the trial (docs/diagnostics.md, The download). */
+    (void)poll_at(g_now + (5000U * MS));
+    TEST_ASSERT_EQUAL_UINT8(UDS_SESSION_DEFAULT, uds_session(&g_srv));
+    TEST_ASSERT_EQUAL(UDS_DL_IDLE, stats().download.state);
+    TEST_ASSERT_EQUAL_UINT32(1U, stats().download.aborted);
+    TEST_ASSERT_EQUAL(BOOT_OK, boot_describe(&s_boot, &d));
+    TEST_ASSERT_EQUAL(BOOT_SLOT_TRIAL, d.slot[1].state);
+    TEST_ASSERT_EQUAL(BOOT_OK, boot_select(&s_boot, &sel));
+    TEST_ASSERT_TRUE(sel.trial);
+    TEST_ASSERT_EQUAL_UINT8(1U, sel.slot);
 }
 
 /* The confirm without a running trial, and of a trial that has never run, is refused by

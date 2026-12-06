@@ -34,9 +34,11 @@ every problem is reported here, in the project's words, and all of them at once:
     E2E Profile 11, variant 11A, or -1 for an unprotected one. A protected message is cyclic
     (GenMsgCycleTime > 0: E2E detects loss only in periodic data) and starts with the E2E
     header: E2E_Crc at bit 0, 8 bits, and E2E_Counter at bit 8, 4 bits, both unsigned and
-    unscaled. An unprotected message has neither. The Profile 11 CRC of the two Data ID bytes
-    differs between any two protected messages (PRS_E2E_UC_00072: otherwise a frame of one
-    message, delivered under the identifier of the other, could pass its check);
+    unscaled, and no other signal uses bits 12 to 15, so that the payload starts at bit 16; its
+    Data ID is 0x100 plus its identifier. An unprotected message has neither header signal. The
+    Profile 11 CRC of the two Data ID bytes differs between any two protected messages
+    (PRS_E2E_UC_00072: otherwise a frame of one message, delivered under the identifier of the
+    other, could pass its check);
   - every generated name is a C identifier, unique, and distinct from every other within the
     significant characters that MISRA C:2012 rules 5.1 and 5.4 count (31 for functions, 63 for
     macros), and every generated line fits the 100 columns of .clang-format.
@@ -69,6 +71,12 @@ E2E_CRC_SIGNAL = "E2E_Crc"
 E2E_COUNTER_SIGNAL = "E2E_Counter"
 # (start bit, length) of the two header signals of variant 11A (PRS_E2E_00540).
 E2E_HEADER = {E2E_CRC_SIGNAL: (0, 8), E2E_COUNTER_SIGNAL: (8, 4)}
+# The bits of byte 1 above the counter: the project leaves them unused, so the payload of a
+# protected message starts at bit 16 (docs/can-protocol.md, E2E protection).
+E2E_UNUSED_BITS = set(range(12, 16))
+# The project's Data IDs: 0x100 plus the identifier, so that code which fed the identifier into
+# the CRC in place of the Data ID fails every check (docs/can-protocol.md, E2E protection).
+E2E_DATA_ID_BASE = 0x100
 
 CLASSICAL_CAN_MAX_DLC = 8
 MAX_SIGNAL_BITS = 32
@@ -441,6 +449,14 @@ def check_e2e_header(message: Message, problems: list[str]) -> None:
               signal.offset) != (start, length, False, 1, 0):
             problems.append(f"{where}: {name} must be unsigned and unscaled at bit {start}, "
                             f"{length} bits (E2E Profile 11A)")
+    for signal in message.signals:
+        if (signal.supported and signal.name not in E2E_HEADER
+                and bits_of(signal) & E2E_UNUSED_BITS):
+            problems.append(f"{where}, signal {signal.name}: uses bits 12..15, which a protected "
+                            f"message leaves unused; its payload starts at bit 16")
+    if message.data_id != E2E_DATA_ID_BASE + message.frame_id:
+        problems.append(f"{where}: Data ID 0x{message.data_id:04X} is not "
+                        f"0x{E2E_DATA_ID_BASE:03X} plus the identifier 0x{message.frame_id:03X}")
 
 
 def check_names(db: Database, problems: list[str]) -> None:

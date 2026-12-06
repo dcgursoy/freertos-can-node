@@ -414,8 +414,8 @@ def test_a_host_stall_shows_in_the_wake_up_and_receive_lag(start_node, ports):
 # Runs inside a user and network namespace of its own (unshare -rn), where it may create a
 # vcan interface, take it down or delete it without touching the machine's vcan0. The mode
 # "delete" deletes the interface and waits for the node to end; "down-up" takes it down for
-# 1 s, brings it up again, waits for 20 more frames on the transport and stops the node.
-# Prints one JSON line.
+# 2.5 s (long enough for the failures to be reported more than once), brings it up again,
+# waits for 20 more frames on the transport and stops the node. Prints one JSON line.
 _TRANSPORT_LOST = r"""
 import json, os, signal, subprocess, sys, time
 from fcn_tools.simctl import SimControl
@@ -457,7 +457,7 @@ try:
             changed = ip("link", "del", interface)
         else:
             changed = ip("link", "set", interface, "down")
-            time.sleep(1.0)
+            time.sleep(2.5)
             up = ip("link", "set", interface, "up")
             changed = changed if changed.returncode != 0 else up
             after = wait_for_transport_tx(sim.can_status()["transport_tx"] + 20)
@@ -554,9 +554,11 @@ def test_a_transport_that_goes_away_stops_the_node_with_its_own_exit_status(node
 def test_an_interface_that_goes_down_and_up_again_does_not_stop_the_node(node_binary, workdir,
                                                                           ports):
     """A SocketCAN socket stays bound while its interface is down and works again once it is
-    up: an interface taken down for a second is a transport failure the node logs and counts,
-    and rides out. It keeps running, frames go out again, and it stops on SIGTERM with exit
-    status 0 and no transport error."""
+    up: an interface taken down for 2.5 s is a transport failure the node logs and counts, and
+    rides out. It keeps running, frames go out again, and it stops on SIGTERM with exit status 0
+    and no transport error. The failures are logged as docs/can-simulation.md says: the first at
+    once, then at most one line a second with the number since the last line (the rule itself:
+    tests/platform/test_posix_report_limit.c; here, that the node's transport goes through it)."""
     result = _run_in_private_namespace(node_binary, workdir, ports, "down-up")
 
     assert result["status"] == EXIT_OK
@@ -566,6 +568,20 @@ def test_an_interface_that_goes_down_and_up_again_does_not_stop_the_node(node_bi
     log = (workdir / "node.log").read_text()
     assert re.search(r"transport socketcan:fcnlost0: (send|receive) failed: Network is down "
                      r"\(failures since the last report: 1\)", log), log
+    # Every report line, whatever its error: the limit is one for all of them.
+    reports = [(float(stamp), int(count)) for stamp, count in re.findall(
+        r"^\[\s*(\d+\.\d+)\] W [^:]+: transport socketcan:fcnlost0: (?:send|receive) failed: "
+        r"[^(\n]+ \(failures since the last report: (\d+)\)$", log, re.MULTILINE)]
+    # The node keeps sending while the interface is down, so a failure comes within a few
+    # milliseconds of each second after a report: there is a line a second later, with the
+    # failures held back in between.
+    assert len(reports) >= 2, log
+    assert reports[0][1] == 1, reports
+    assert all(count > 1 for _, count in reports[1:]), reports
+    # A line's stamp is taken after the time the limit judged (both CLOCK_MONOTONIC), so a
+    # stamp written late can make one gap short by that delay: 0.1 s is allowed for it.
+    gaps = [later[0] - earlier[0] for earlier, later in zip(reports, reports[1:])]
+    assert all(gap >= 0.9 for gap in gaps), (gaps, reports)
     assert "is gone" not in log
     assert (workdir / "node.stderr.txt").read_text() == ""
 
@@ -575,5 +591,6 @@ def test_an_interface_that_goes_down_and_up_again_does_not_stop_the_node(node_bi
     stats = everything["can"]
     assert stats["transport_error"] is None
     counters = stats["transport_counters"]
-    assert counters["tx_failed"] + counters["rx_failed"] >= 1
+    # Every failure a line reports was counted; those after the last line were not reported.
+    assert counters["tx_failed"] + counters["rx_failed"] >= sum(count for _, count in reports)
     assert stats["state"] == "active" and stats["tec"] == 0 and stats["rec"] == 0

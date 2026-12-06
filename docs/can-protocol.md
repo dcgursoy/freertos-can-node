@@ -604,7 +604,8 @@ What the DBC fixes about it, and the generator checks:
 | TESTER_Command | 0x0200 | 0x3A |
 
   Computed with `tools/gen_can_db.py`'s `data_id_crc()` (polynomial 0x1D, start value 0x00,
-  no final XOR, over the low and then the high byte of the Data ID).
+  no final XOR, over the low and then the high byte of the Data ID), and compared with it by
+  `test_the_data_id_crc_table_of_the_document_is_the_dbc`.
 
 ## The generated codec
 

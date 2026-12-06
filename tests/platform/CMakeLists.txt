@@ -92,9 +92,11 @@ endfunction()
 #                      tick thread and the kernel: lost, late and given-back ticks, stalls,
 #                      random orders of events (fixed seeds), independent of the host's timing
 #                      (docs/bug-log.md, entry 011)
+#   test_posix_report_limit the rate limit of the CAN transport's failure reports
+#                      (posix_report_limit.h), with the times passed in
 find_package(Threads REQUIRED)
 foreach(_test IN ITEMS can_backend posix_sim posix_sensor posix_job posix_retained
-                       posix_can_trace posix_tick_plan)
+                       posix_can_trace posix_tick_plan posix_report_limit)
     add_executable(test_${_test} test_${_test}.c)
     target_compile_definitions(test_${_test} PRIVATE _POSIX_C_SOURCE=200809L)
     target_link_libraries(test_${_test} PRIVATE fcn_host_io unity Threads::Threads)

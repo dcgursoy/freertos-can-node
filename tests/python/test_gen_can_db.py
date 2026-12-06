@@ -378,7 +378,7 @@ VAL_ 32 Value 4095 "SNA" ;
 """
 
 PLAIN_COUNTER = ' SG_ Counter : 0|32@1+ (1,0) [0|4294967295] "" TESTER'
-SECOND_PROTECTED = """BO_ 64 Prot2: 8 BMS
+SECOND_PROTECTED = """BO_ 440 Prot2: 8 BMS
  SG_ E2E_Crc : 0|8@1+ (1,0) [0|255] "" TESTER
  SG_ E2E_Counter : 8|4@1+ (1,0) [0|14] "" TESTER
 
@@ -445,13 +445,24 @@ BROKEN = {
     "a scaled E2E_Crc": Broken(
         (("E2E_Crc : 0|8@1+ (1,0)", "E2E_Crc : 0|8@1+ (2,0)"),),
         ("message Prot: E2E_Crc must be unsigned and unscaled at bit 0, 8 bits",)),
+    # 0x2B8, the Data ID of identifier 0x1B8, is the first above 0x120 with the same CRC.
     "two Data IDs whose CRCs collide": Broken(
         (('BA_ "FcnE2eDataId" BO_ 32 288;',
-          'BA_ "FcnE2eDataId" BO_ 32 291;\nBA_ "FcnE2eDataId" BO_ 64 160;\n'
-          'BA_ "GenMsgCycleTime" BO_ 64 10;'),
+          'BA_ "FcnE2eDataId" BO_ 32 288;\nBA_ "FcnE2eDataId" BO_ 440 696;\n'
+          'BA_ "GenMsgCycleTime" BO_ 440 10;'),
          ("CM_ BO_ 48", SECOND_PROTECTED)),
-        ("messages Prot (Data ID 0x0123) and Prot2 (Data ID 0x00A0): the CRC of the Data ID "
-         "bytes is 0xBC for both",)),
+        ("messages Prot (Data ID 0x0120) and Prot2 (Data ID 0x02B8): the CRC of the Data ID "
+         "bytes is 0x68 for both",)),
+    "a Data ID that is not 0x100 plus the identifier": Broken(
+        (("BO_ 32 288;", "BO_ 32 32;"),),
+        ("message Prot: Data ID 0x0020 is not 0x100 plus the identifier 0x020",)),
+    # The two ends of the unused bits: bit 12 alone, and bit 15 from a signal above it.
+    "a signal in bit 12 of a protected message": Broken(
+        (("SG_ Other : 28|4@1- (1,0) [-8|7]", "SG_ Other : 12|1@1+ (1,0) [0|1]"),),
+        ("message Prot, signal Other: uses bits 12..15, which a protected message leaves unused",)),
+    "a signal that reaches into bit 15 of a protected message": Broken(
+        (("SG_ Value : 16|12@1+ (0.001,1) [1|5.094]", "SG_ Value : 15|12@1+ (0.001,1) [1|5.094]"),),
+        ("message Prot, signal Value: uses bits 12..15, which a protected message leaves unused",)),
     "a protected message that is not cyclic": Broken(
         (('BA_ "GenMsgCycleTime" BO_ 32 10;\n', ""),),
         ("message Prot: protected end to end but not cyclic",)),
@@ -474,7 +485,9 @@ BROKEN = {
          # ... which makes Plain a protected message that breaks every rule for one:
          "message Plain: protected end to end but not cyclic",
          "message Plain: protected end to end but has no signal E2E_Crc",
-         "message Plain: protected end to end but has no signal E2E_Counter")),
+         "message Plain: protected end to end but has no signal E2E_Counter",
+         "message Plain, signal Counter: uses bits 12..15",
+         "message Plain: Data ID 0x0005 is not 0x100 plus the identifier 0x030")),
     "a factor that is no fraction of int32 numbers": Broken(
         (("(0.001,1)", "(1e-12,1)"),),
         ("signal Value: factor 0.000000000001 is not a fraction of two int32 numbers",)),
@@ -994,6 +1007,18 @@ def test_the_message_table_of_the_document_is_the_dbc():
                  f"0x{data_id:04X}" if data_id is not None else "none"]
                 for frame_id, name, sender, dlc, cycle, data_id in MESSAGE_SET]
     assert [row[:6] for row in rows] == expected
+
+
+def test_the_data_id_crc_table_of_the_document_is_the_dbc():
+    text = DOC.read_text()
+    header = "| Message | Data ID | CRC of the Data ID bytes |"
+    assert header in text
+    table = text.split(header, 1)[1].split("\n\n", 1)[0]
+    model = gen.load(DBC)
+    expected = [[message.name, f"0x{message.data_id:04X}",
+                 f"0x{gen.data_id_crc(message.data_id):02X}"] for message in model.protected]
+    assert len(expected) == 6
+    assert table_rows(table) == expected
 
 
 def test_every_signal_of_the_dbc_is_in_the_document_as_it_is_in_the_dbc():

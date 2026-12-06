@@ -562,9 +562,22 @@ address and size, and RequestDownload checks that and starts the transfer.
 | an accepted DiagnosticSessionControl; S3server | any | IDLE | `aborted`, from TRANSFER or EXITED |
 | a wrong counter, a malformed block, an exit before the last byte, a check before the exit | any | unchanged | |
 
-In every one of these cases lib/boot leaves the slot WRITING, which the bootloader never starts.
-The next eraseMemory writes no BEGIN record for it again and erases every sector the new image
-needs.
+What a download that ends leaves in the slot depends on the state it ends in:
+- **ERASED, TRANSFER or EXITED:** the slot stays WRITING (lib/boot's BEGIN record), which the
+  bootloader never starts. The next eraseMemory writes no BEGIN record for it again and erases
+  every sector the new image needs.
+- **CHECKED:** the check routine's COMMIT record has made the slot TRIAL, and nothing in this
+  table undoes it. A session change or S3server only returns the download to IDLE (not counted
+  as `aborted`), an eraseMemory of either slot is refused with 0x22 while the trial is pending
+  (lib/boot's begin refuses it), and the bootloader starts the trial at the next reset.
+
+An eraseMemory refused by its own checks or by lib/boot's begin writes no record and leaves the
+slots as they were. The tests: `test_the_download_services_check_their_requests_in_order`
+(tests/system/test_diag_services.py) refuses both erases in CHECKED, changes the session and
+finds slot B TRIAL; in tests/unit/test_uds_download.c, `test_real_s3_leaves_the_slot_writing`
+has S3server end a download in TRANSFER (WRITING) and, after a complete one, in CHECKED (TRIAL),
+`test_real_a_confirm_without_a_running_trial_is_refused` changes the session in CHECKED, and
+`test_real_download_commits_a_trial_that_the_bootloader_boots` starts the trial.
 
 **The block counter** starts at 0x01 and wraps from 0xFF to 0x00; the data go to
 `boot_writer_write()` at the offset the blocks so far add up to. A block whose counter is that of

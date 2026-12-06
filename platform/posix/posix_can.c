@@ -91,6 +91,7 @@
 #include "can_backend.h"
 #include "plat_can.h"
 #include "posix_can_trace.h"
+#include "posix_report_limit.h"
 #include "posix_sim.h"
 #include "posix_trace.h"
 #include "ring/spsc_ring.h"
@@ -159,10 +160,9 @@ static can_bus_fault_t s_start_fault = CAN_BUS_FAULT_NONE;
 static tx_request_t s_next_request;
 static bool s_next_request_held;
 
-/* Hardware thread only: transport failures since the last log line, and when the next line
- * may be written. */
-static uint64_t s_failures_unreported;
-static uint64_t s_next_report_ns;
+/* Hardware thread only: the transport failures since the last log line, and when the next line
+ * may be written (TRANSPORT_REPORT_INTERVAL_NS). */
+static posix_report_limit_t s_failure_reports;
 
 /* Hardware thread only: the frames read from the transport at the start of the current pass,
  * before its time was read, and whether the last read failed. The model gets them later in the
@@ -275,14 +275,11 @@ static bool transport_is_gone(int error)
 static void transport_failed(const char *operation, uint64_t now_ns)
 {
     const int error = s_backend.last_error;
+    const uint64_t failures = posix_report_limit_count(&s_failure_reports, now_ns);
 
-    s_failures_unreported++;
-
-    if (now_ns >= s_next_report_ns) {
+    if (failures != 0U) {
         LOG_WRN(TAG, "transport %s: %s failed: %s (failures since the last report: %llu)", s_spec,
-                operation, strerror(error), (unsigned long long)s_failures_unreported);
-        s_failures_unreported = 0U;
-        s_next_report_ns = now_ns + TRANSPORT_REPORT_INTERVAL_NS;
+                operation, strerror(error), (unsigned long long)failures);
     }
 
     if (transport_is_gone(error) && (atomic_load(&s_transport_error) == 0)) {
@@ -1046,8 +1043,7 @@ bool posix_can_start(const char *backend_spec, uint32_t bitrate, char *error, si
     s_told_state = (uint8_t)can_ctrl_state(&s_ctrl);
     s_stopped_ns = 0U;
     s_next_request_held = false;
-    s_failures_unreported = 0U;
-    s_next_report_ns = 0U;
+    posix_report_limit_init(&s_failure_reports, TRANSPORT_REPORT_INTERVAL_NS);
     atomic_store(&s_tx_outstanding, 0U);
     atomic_store(&s_tx_serial, 0U);
     atomic_store(&s_abort_mark, 0U);

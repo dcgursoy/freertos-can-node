@@ -563,8 +563,8 @@ exit status 74 within 10 s, the line on stderr, the two log lines, the counters 
 namespace or the `vcan` module is not available, the test is skipped; `test.sh` counts that as
 a failure, since a skipped test cannot show the bug. Next to it,
 `test_an_interface_that_goes_down_and_up_again_does_not_stop_the_node` takes the interface down
-for a second and expects the node to log the failure, send again once the interface is up, and
-stop on SIGTERM with status 0 and no transport error.
+for 2.5 s and expects the node to log the failures at most one line a second, send again once
+the interface is up, and stop on SIGTERM with status 0 and no transport error.
 `tests/platform/test_can_backend.c::test_a_send_and_a_receive_the_socket_refuses_are_counted_with_their_error`
 checks the counting in the UDP backend.
 
