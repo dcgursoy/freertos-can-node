@@ -68,6 +68,17 @@ target_link_options(fcn_boot_held PRIVATE -Wl,--wrap=fexecve)
 set_target_properties(fcn_boot_held PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 fcn_target_defaults(fcn_boot_held NO_COVERAGE)
 
+# fcn_boot_taken: the bootloader (the same boot_main.c as fcn_boot) whose exec first has another
+# process take the retained cell, as a program started on the cell at that moment can
+# (boot_taken.c, by -Wl,--wrap=fexecve), for the failed exec of tests/system/test_boot.py whose
+# hand-off cannot be taken back.
+add_executable(fcn_boot_taken "${CMAKE_SOURCE_DIR}/platform/posix/boot_main.c" boot_taken.c)
+target_compile_definitions(fcn_boot_taken PRIVATE _GNU_SOURCE FCN_VERSION="${PROJECT_VERSION}")
+target_link_libraries(fcn_boot_taken PRIVATE fcn_boot_host fcn_build_id)
+target_link_options(fcn_boot_taken PRIVATE -Wl,--wrap=fexecve)
+set_target_properties(fcn_boot_taken PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+fcn_target_defaults(fcn_boot_taken NO_COVERAGE)
+
 # The flash tool, the node and the crash payload with held ends, for
 # tests/system/test_held_ends.py (docs/bug-log.md, 012): the sources, definitions and libraries
 # of fcn_flash, fcn_node and fcn_payload_crash, and the held end.

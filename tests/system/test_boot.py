@@ -6,14 +6,17 @@ it was handed (docs/update.md, the bootloader and the hand-off).
 These tests are about the start: a factory flash, a flash with nothing to start, a start
 without a retained cell, the reset cause, which the bootloader leaves in the cell for the
 image, an image the bootloader cannot start, or that ends at its own start-up checks, which
-leaves no hand-off behind, and the image's lock of the flash and the cell while the
-bootloader's old memory map and its descriptors of both files outlive the exec. An update's life
-(a trial, its confirm, its rollback, a damaged slot) is in test_update.py, power cuts in
-test_update_cuts.py; tests/system/update_bench.py is the bench they share.
+leaves no hand-off behind (unless another process has taken the cell before the failed exec),
+and the image's lock of the flash and the cell while the bootloader's old memory map and its
+descriptors of both files outlive the exec. An update's life (a trial, its confirm, its
+rollback, a damaged slot) is in test_update.py, power cuts in test_update_cuts.py;
+tests/system/update_bench.py is the bench they share.
 """
 from __future__ import annotations
 
+import struct
 import time
+import zlib
 
 import pytest
 
@@ -125,6 +128,17 @@ def test_the_reset_cause_reaches_the_image_through_the_bootloader(start_node, re
     assert again.wait(timeout=1) == EXIT_OK
 
 
+def stage_a_trial_that_is_no_program(flash, workdir, images) -> None:
+    """A factory flash with a trial 1.5.0 in slot B whose 22-byte payload is no program: the
+    exec of it fails (ENOEXEC) after fcn_boot has written the trial's hand-off."""
+    factory(flash, images["node-1.0.0"])
+    not_a_program = workdir / "not-a-program.img"
+    not_a_program.write_bytes(image_format.pack(b"this is not a program\n",
+                                                image_format.parse_version("1.5.0"),
+                                                image_format.TARGETS["host"]))
+    stage(flash, not_a_program)
+
+
 def test_an_image_that_cannot_be_started_leaves_no_hand_off_behind(start_node, workdir, images):
     """The bootloader writes the hand-off only directly before it starts the image, and takes
     it back when the exec fails. A trial whose payload is no program: fcn_boot counts its first
@@ -134,12 +148,7 @@ def test_an_image_that_cannot_be_started_leaves_no_hand_off_behind(start_node, w
     still holds the trial with one attempt used, and the next start through fcn_boot gives the
     trial its second attempt (docs/update.md, the bootloader and the hand-off)."""
     flash, cell = workdir / "flash.bin", workdir / "cell.bin"
-    factory(flash, images["node-1.0.0"])
-    not_a_program = workdir / "not-a-program.img"
-    not_a_program.write_bytes(image_format.pack(b"this is not a program\n",
-                                                image_format.parse_version("1.5.0"),
-                                                image_format.TARGETS["host"]))
-    stage(flash, not_a_program)
+    stage_a_trial_that_is_no_program(flash, workdir, images)
 
     boot = start_node(flash_file=flash, retained_file=cell)
     assert boot.wait(timeout=RUN_WAIT_S) == BOOT_JUMP_FAILED
@@ -171,6 +180,47 @@ def test_an_image_that_cannot_be_started_leaves_no_hand_off_behind(start_node, w
     assert again.wait(timeout=RUN_WAIT_S) == BOOT_JUMP_FAILED
     assert "select: slot B as a trial, attempt 2 of 3, image 1.5.0" in again.boot_log()
     assert info(flash)["metadata"]["attempts_used"] == 2
+
+
+#: The retained cell (platform/include/plat_retained.h): magic, version, size, reset reason,
+#: resets since power-on and the four reserved words of the hand-off; the CRC follows.
+CELL_LAYOUT = struct.Struct("<4sHHII4I")
+
+
+def test_a_failed_exec_leaves_the_hand_off_in_a_cell_another_process_has_taken(start_node,
+                                                                               workdir, images):
+    """If the exec fails after another program has taken the cell (plat_retained.h, THE
+    REMAINING WINDOW), the cell is that program's: fcn_boot cannot take its lock back, writes
+    nothing into it, says that the hand-off could not be taken back and ends with
+    FCN_BOOT_EXIT_JUMP (42). fcn_boot_taken (tests/tools/boot_taken.c) is fcn_boot whose exec
+    first has another process open and lock the cell, here every time; the trial's payload is
+    no program, so the exec fails. The hand-off fcn_boot wrote stays in the cell as written:
+    the trial of slot B, attempt 1, image 1.5.0, no event, in a valid cell."""
+    flash, cell = workdir / "flash.bin", workdir / "cell.bin"
+    stage_a_trial_that_is_no_program(flash, workdir, images)
+    # The fcn_boot_taken of the build whose fcn_boot runs (the asan one in the asan run).
+    taken = paths.boot_binary().with_name("fcn_boot_taken")
+
+    boot = start_node(flash_file=flash, retained_file=cell, boot_binary=taken)
+    assert boot.wait(timeout=RUN_WAIT_S) == BOOT_JUMP_FAILED, boot.stderr()
+    assert "select: slot B as a trial, attempt 1 of 3, image 1.5.0" in boot.boot_log()
+    assert "jump: slot B at 0x102000, payload 22 bytes" in boot.boot_log()
+    message = (f"the hand-off could not be taken back: --retained-file {cell} is in use by "
+               "another process")
+    assert f"fcn_boot: {message}\n" in boot.stderr()
+    # The log has the line up to lib/log's LOG_LINE_MAX: the test's long path is cut off.
+    assert "E boot: the hand-off could not be taken back: --retained-file " in boot.boot_log()
+    assert "fcn_boot: fexecve of slot B: " in boot.stderr()
+    assert "fcn_boot_taken" not in boot.stderr()     # the cell was taken before the exec
+    assert not boot.log_path.exists()       # no image ran
+
+    data = cell.read_bytes()
+    assert len(data) == CELL_LAYOUT.size + 4
+    assert struct.unpack("<I", data[CELL_LAYOUT.size:]) == (zlib.crc32(data[:CELL_LAYOUT.size]),)
+    magic, version, size, reason, resets, *words = CELL_LAYOUT.unpack(data[:CELL_LAYOUT.size])
+    assert (magic, version, size, reason, resets) == (b"FCNR", 1, CELL_LAYOUT.size + 4, 0, 0)
+    # "FCNH"; slot 1 (B), mode 2 (TRIAL), attempt 1, event NONE; 1.5.0; no event slot (0xFF).
+    assert words == [0x484E4346, 0x00010201, 0x01050000, 0x000000FF]
 
 
 def test_the_image_locks_both_files_while_the_bootloaders_old_memory_map_lives_on(start_node,
