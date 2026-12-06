@@ -237,8 +237,12 @@ def test_the_image_locks_both_files_while_the_bootloaders_old_memory_map_lives_o
     file "in use")."""
     flash, cell = workdir / "flash.bin", workdir / "cell.bin"
     factory(flash, images["node-1.0.0"])
-    # The fcn_boot_held of the build whose fcn_boot runs (the asan one in the asan run).
+    # The fcn_boot_held of the build whose fcn_boot runs (the asan one in the asan run). A
+    # ThreadSanitizer build has none (tests/tools/CMakeLists.txt says why).
     held = paths.boot_binary().with_name("fcn_boot_held")
+    if not held.exists():
+        pytest.fail(f"{held} not found: build it with scripts/build.sh release or asan "
+                    "(a ThreadSanitizer build has no held programs)", pytrace=False)
 
     node = start_node("--duration-s", "1", flash_file=flash, retained_file=cell,
                       boot_binary=held)

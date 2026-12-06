@@ -25,7 +25,10 @@
 # port, and under ThreadSanitizer programs on that port report races inside the port's own
 # scheduler code (port.c and tasks.c: vTaskSwitchContext against xTaskGetCurrentTaskHandle,
 # vPortEndScheduler), outside this project's code. Only the selected targets are built; the
-# rest of the preset's build tree is unused.
+# rest of the preset's build tree is unused. The held programs of tests/tools (fcn_boot_held and
+# the others) are not even defined in this preset: the runtime cannot run their holder, a
+# process started with clone(CLONE_VM) (tests/tools/CMakeLists.txt says why), so the system
+# tests run them from the release and asan builds only.
 #
 # Address-space randomisation: the ThreadSanitizer runtime that gcc 13 uses on Ubuntu 24.04
 # expects the program's memory in fixed ranges. On a kernel that randomises mmap with more than

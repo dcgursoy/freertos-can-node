@@ -13,11 +13,14 @@
 #  1. everything not marked "timing", against the release build of the node;
 #  2. the same again against the asan build (AddressSanitizer and UndefinedBehaviorSanitizer),
 #     so that the application and node_main.c run under the sanitizers too, and the bootloader
-#     and the flash tool; a sanitizer report ends the node with a non-zero status or writes to
-#     stderr, and either fails the test;
+#     and the flash tool, and their held variants (fcn_boot_held, fcn_flash_held; the images
+#     are packed from the release build); a sanitizer report ends the node with a non-zero
+#     status or writes to stderr, and either fails the test;
 #  3. the tests marked "timing", which assert on the host's wall clock. If they fail, they are
 #     repeated once, but only when every failure was a missed timing tolerance
 #     (fcn_tools.timing); any other failure, a crash or a wrong value, fails at once.
+# No run uses the tsan build: scripts/test-tsan.sh runs its threaded unit and platform tests, and
+# it has no held programs (tests/tools/CMakeLists.txt says why).
 #
 # Exit status: 0 when everything passed; 75 when the only failures were timing tolerances
 # missed twice (the host did not keep time, or the timing regressed: repeat on an otherwise

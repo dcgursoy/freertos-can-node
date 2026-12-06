@@ -26,8 +26,8 @@ typedef struct {
 void held_files_choose(held_files_t *files, int also);
 
 /* The holder: closes every descriptor of its table that is not marked. Raw system calls only,
- * and not instrumented by the sanitizers: the holder runs with another thread's per-thread
- * state. */
+ * and not instrumented by AddressSanitizer or UndefinedBehaviorSanitizer: the holder runs with
+ * another thread's per-thread state. (A ThreadSanitizer build has no holders at all.) */
 void held_files_close_others(const held_files_t *files);
 
 #endif /* FCN_TEST_HELD_FILES_H */

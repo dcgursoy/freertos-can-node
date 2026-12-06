@@ -22,7 +22,9 @@
  * The holder runs on a stack of its own in the shared map but with the bootloader's thread
  * pointer, so the C library's and the sanitizers' per-thread state it would see is the
  * bootloader's, which goes on running until its exec: the holder makes raw system calls only,
- * and the sanitizers do not instrument it.
+ * and the sanitizers do not instrument it. That holds for AddressSanitizer and
+ * UndefinedBehaviorSanitizer only: ThreadSanitizer intercepts clone() itself and cannot run the
+ * holder, so a ThreadSanitizer build has no fcn_boot_held (tests/tools/CMakeLists.txt).
  *
  * If the holder cannot be started, there is no exec: fexecve() fails with the error, and the
  * bootloader ends with 42. A test that expects the image to run then fails, as it should,

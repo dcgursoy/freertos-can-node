@@ -40,7 +40,9 @@
  * long the test takes over the files decides nothing. It runs on a stack of its own in the shared
  * map but with the thread pointer of the thread that ended the program, whose per-thread state of
  * the C library and of the sanitizers it would otherwise share: it makes raw system calls only, and
- * the sanitizers do not instrument it.
+ * the sanitizers do not instrument it. That holds for AddressSanitizer and
+ * UndefinedBehaviorSanitizer only: ThreadSanitizer intercepts clone() itself and cannot run the
+ * holder, so a ThreadSanitizer build has no held programs (tests/tools/CMakeLists.txt).
  */
 #include <fcntl.h>
 #include <poll.h>

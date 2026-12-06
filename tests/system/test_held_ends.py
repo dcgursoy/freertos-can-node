@@ -127,10 +127,12 @@ def held(workdir, monkeypatch) -> Held:
 
 def held_program(name: str) -> Path:
     """The held variant `name` of the build whose bootloader and flash tool run (the asan build
-    in the asan run of scripts/test-system.sh)."""
+    in the asan run of scripts/test-system.sh). The release and asan builds have the held
+    programs; a ThreadSanitizer build has none (tests/tools/CMakeLists.txt says why)."""
     program = paths.flash_tool_binary().with_name(name)
     if not program.exists():
-        pytest.fail(f"{program} not found: build it with scripts/build.sh", pytrace=False)
+        pytest.fail(f"{program} not found: build it with scripts/build.sh release or asan "
+                    "(a ThreadSanitizer build has no held programs)", pytrace=False)
     return program
 
 

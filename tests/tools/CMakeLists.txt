@@ -46,6 +46,32 @@ endforeach()
 target_compile_definitions(fcn_payload_crash PRIVATE PAYLOAD_KIND=1 _POSIX_C_SOURCE=200809L)
 target_compile_definitions(fcn_payload_watchdog PRIVATE PAYLOAD_KIND=2 _POSIX_C_SOURCE=200809L)
 
+# fcn_boot_taken: the bootloader (the same boot_main.c as fcn_boot) whose exec first has another
+# process take the retained cell, as a program started on the cell at that moment can
+# (boot_taken.c, by -Wl,--wrap=fexecve), for the failed exec of tests/system/test_boot.py whose
+# hand-off cannot be taken back.
+add_executable(fcn_boot_taken "${CMAKE_SOURCE_DIR}/platform/posix/boot_main.c" boot_taken.c)
+target_compile_definitions(fcn_boot_taken PRIVATE _GNU_SOURCE FCN_VERSION="${PROJECT_VERSION}")
+target_link_libraries(fcn_boot_taken PRIVATE fcn_boot_host fcn_build_id)
+target_link_options(fcn_boot_taken PRIVATE -Wl,--wrap=fexecve)
+set_target_properties(fcn_boot_taken PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+fcn_target_defaults(fcn_boot_taken NO_COVERAGE)
+
+# Everything below is a held program (fcn_boot_held, fcn_flash_held, fcn_node_held,
+# fcn_payload_crash_held). The system tests run them from the release and asan builds only
+# (scripts/test-system.sh, its first two runs: tests/system/test_boot.py and test_held_ends.py);
+# the debug and coverage builds compile them, and nothing runs them there. A ThreadSanitizer
+# build leaves them out, because it cannot run them: the holder of each is a process started
+# with clone(CLONE_VM), and the runtime of gcc 13 intercepts clone() and sets the child up as
+# the child of a fork (ForkChildAfter in its report's stack). That child shares the memory of
+# the program, the runtime's state of the program's thread among it, and the runtime stops it
+# ("ThreadSanitizer: CHECK failed: tsan_rtl.cpp:253"), so every test of a held program fails.
+# The flags decide, not the preset's name, so that any build with -fsanitize=thread does this.
+if(CMAKE_C_FLAGS MATCHES "(^| )-fsanitize=([^ ]*,)?thread(,| |$)")
+    message(STATUS "tests/tools: a ThreadSanitizer build, so the held programs are left out")
+    return()
+endif()
+
 # The held end (exit_held.c): linked into a program, it keeps the program's memory map and its
 # descriptors of regular files alive after the program has ended, until the test lets it go,
 # when the environment names the test's FIFO (FCN_HELD_EXIT); without that the program ends as
@@ -67,17 +93,6 @@ target_link_libraries(fcn_boot_held PRIVATE fcn_boot_host fcn_build_id fcn_exit_
 target_link_options(fcn_boot_held PRIVATE -Wl,--wrap=fexecve)
 set_target_properties(fcn_boot_held PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 fcn_target_defaults(fcn_boot_held NO_COVERAGE)
-
-# fcn_boot_taken: the bootloader (the same boot_main.c as fcn_boot) whose exec first has another
-# process take the retained cell, as a program started on the cell at that moment can
-# (boot_taken.c, by -Wl,--wrap=fexecve), for the failed exec of tests/system/test_boot.py whose
-# hand-off cannot be taken back.
-add_executable(fcn_boot_taken "${CMAKE_SOURCE_DIR}/platform/posix/boot_main.c" boot_taken.c)
-target_compile_definitions(fcn_boot_taken PRIVATE _GNU_SOURCE FCN_VERSION="${PROJECT_VERSION}")
-target_link_libraries(fcn_boot_taken PRIVATE fcn_boot_host fcn_build_id)
-target_link_options(fcn_boot_taken PRIVATE -Wl,--wrap=fexecve)
-set_target_properties(fcn_boot_taken PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-fcn_target_defaults(fcn_boot_taken NO_COVERAGE)
 
 # The flash tool, the node and the crash payload with held ends, for
 # tests/system/test_held_ends.py (docs/bug-log.md, 012): the sources, definitions and libraries
