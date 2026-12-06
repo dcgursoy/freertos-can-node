@@ -206,10 +206,25 @@ LEAST_STALL_MS = ((LOSS_LIMIT * LEAST_FRAMES_PER_MS * WINDOW_S * 1000 - WIRE_QUE
 # the window.
 # All of this is about a hold-up in one piece. A host that holds the task up in many short
 # pieces, running it late at every wake-up, after the next tick but before the one after it,
-# is not covered: the kernel takes the tick that came meanwhile as soon as the task runs, and
+# gives up no tick: the kernel takes the tick that came meanwhile as soon as the task runs, and
 # the task, which was not waiting for that tick, takes its batch and waits for the next one.
-# It gets a batch every other tick while the kernel misses no tick and nothing is given up,
-# and the test calls the losses a failure (docs/bug-log.md, 007, has a host made to do that).
+# It gets a batch every other tick, and nothing is given up. The node counts those ticks
+# instead (can.driver.rx_ticks_missed, app/can_io.c): after a cut batch the task waits for the
+# next tick, and every tick by which it woke up later than that is one without a batch. Only
+# the wake-up counts: a batch or a cycle handler that runs past a tick is the node's own
+# slowness, and a host that holds the task up inside a batch rather than at its wake-up is not
+# counted either. On time, the task takes a batch of 32 a tick, 10.7 frames more than a full
+# bus brings, so only the ticks without a batch build a backlog: each of them, missed or given
+# up, leaves at most FULL_BUS_FRAMES_PER_MS frames more in the FIFO, and the WIRE_QUEUE frames
+# may come at once on top. Losses up to that many are a timing miss as well; losses beyond it,
+# and so any above LOSS_LIMIT in a run that missed no tick, are a failure: the receive path did
+# not keep up (a batch too small for the bus, as in 007, or work per frame too slow for it).
+# The count is the whole run's (the statistics: can.status is the controller model's), so it
+# adds the ticks missed at start-up, before the window and around the test's own stop. Those
+# can only make the test call a loss a timing miss, never a failure, and they narrow the margin
+# against a 16-per-tick path: one that falls behind for part of the window only has lost as
+# little as 4.7 % of it (docs/bug-log.md, 007), about 1900 frames, which some 90 ticks missed
+# anywhere in the run cover. On a host that runs the task on time the count stays near 0.
 MAX_CATCH_UP_TICKS = 6
 STALL_DROPPED_TICKS = MAX_CATCH_UP_TICKS
 # The stop the test makes before its window. When the node runs again, the model delivers at
@@ -246,9 +261,14 @@ def test_the_receive_path_keeps_up_with_a_full_bus_of_the_shortest_frames_at_1_m
     statistics), and ends the run (SIGTERM) right after the window. That span takes in a
     hold-up that overlaps the window's start or its end, and leaves out the start-up and the
     test's own stop, both before the window. Losses above LOSS_LIMIT are a timing miss in a run
-    that dropped STALL_DROPPED_TICKS or more in that span, and a plain failure in one that
-    dropped fewer: then the receive path did not keep up, or the host ran it late at every
-    wake-up, which costs frames without a dropped tick (the constants above say how)."""
+    that dropped STALL_DROPPED_TICKS or more in that span.
+
+    A host that runs the task late at every wake-up costs frames without a dropped tick, but
+    the node counts the ticks by which its receive task woke up late after a cut batch
+    (rx_ticks_missed). Losses that those and the ticks dropped account for,
+    FULL_BUS_FRAMES_PER_MS frames each and WIRE_QUEUE on top, are a timing miss too (the
+    constants above say why). Any other loss above LOSS_LIMIT is a plain failure: the receive
+    path did not keep up."""
     # The 4 s only bound a run that the test does not get to end itself.
     node = start_node("--bitrate", "1000000", "--duration-s", "4")
     with node.sim() as sim:
@@ -287,12 +307,17 @@ def test_the_receive_path_keeps_up_with_a_full_bus_of_the_shortest_frames_at_1_m
     # The statistics are written at the end of the run: from the window's start to then.
     whole_run = node_stats["tick"]["dropped"]
     dropped = whole_run - first["ticks_dropped"]
+    missed = stats["driver"]["rx_ticks_missed"]
+    # What a receive path that keeps up can lose in the ticks without a batch (the constants
+    # above say why).
+    host_late = WIRE_QUEUE + FULL_BUS_FRAMES_PER_MS * (missed + dropped)
     lost = (f"{overruns} of {delivered} frames delivered in the window lost to receive FIFO "
             f"overruns ({load}; ticks dropped from the window's start to the end of the run "
-            f"{dropped}, in the whole run {whole_run}; rx_batches_cut in the whole run "
-            f"{stats['driver']['rx_batches_cut']})")
+            f"{dropped}, in the whole run {whole_run}; ticks the receive task missed in the "
+            f"whole run {missed}, which with those dropped account for up to {host_late:.0f} "
+            f"frames lost; rx_batches_cut in the whole run {stats['driver']['rx_batches_cut']})")
     print(lost)  # shown for passing runs too with pytest -rP (the bug-log entry's test.sh)
-    if dropped >= STALL_DROPPED_TICKS:
+    if dropped >= STALL_DROPPED_TICKS or overruns <= host_late:
         check_timing(overruns <= LOSS_LIMIT * delivered, lost)
     else:
         assert overruns <= LOSS_LIMIT * delivered, lost

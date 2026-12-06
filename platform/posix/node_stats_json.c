@@ -41,7 +41,8 @@ static const char *can_state_name(uint8_t state)
  * The "can" member. The layers that report here are sampled at two moments:
  *
  *  - by the health task, just before it ended the scheduler: "queue", and in "driver" the
- *    counters of the CAN tasks (rx_frames, rx_unhandled, rx_batches_cut, tx_load_failed);
+ *    counters of the CAN tasks (rx_frames, rx_unhandled, rx_batches_cut, rx_ticks_missed,
+ *    tx_load_failed);
  *  - after the hardware thread has stopped: "controller", "transport_counters", "pacing",
  *    and in "driver" the counters of the controller's FIFOs (rx_fifo_overruns,
  *    rx_fifo_pending, event_fifo_overruns, state_events_merged).
@@ -109,6 +110,7 @@ static void write_can_stats(FILE *file, const node_stats_json_input_t *in)
     put_u64(file, "rx_frames", stats->can_io.rx_frames, ", ");
     put_u64(file, "rx_unhandled", stats->can_io.rx_unhandled, ", ");
     put_u64(file, "rx_batches_cut", stats->can_io.rx_batches_cut, ", ");
+    put_u64(file, "rx_ticks_missed", stats->can_io.rx_ticks_missed, ", ");
     put_u64(file, "tx_load_failed", stats->can_io.tx_load_failed, ", ");
     put_u64(file, "rx_cycles", stats->can_io.rx_cycles, ", ");
     put_u64(file, "rx_cycles_skipped", stats->can_io.rx_cycles_skipped, ", ");

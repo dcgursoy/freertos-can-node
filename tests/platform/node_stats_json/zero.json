@@ -41,7 +41,7 @@
     "controller": {"tx_frames": 0, "tx_attempts_failed": 0, "tx_aborted": 0, "rx_frames": 0, "rx_errors": 0, "rx_lost_fault": 0, "wire_overruns": 0, "bus_off_events": 0, "late_resyncs": 0, "busy_ns": 0},
     "transport_counters": {"tx_frames": 0, "tx_failed": 0, "rx_frames": 0, "rx_malformed": 0, "rx_overflow": 0, "rx_failed": 0},
     "pacing": {"frames": 0, "lag_max_ns": 0, "lag_mean_ns": 0, "wakeups": 0, "wakeup_lag_max_ns": 0, "wakeup_lag_mean_ns": 0, "rx_frames": 0, "rx_lag_max_ns": 0, "rx_lag_mean_ns": 0},
-    "driver": {"rx_frames": 0, "rx_unhandled": 0, "rx_batches_cut": 0, "tx_load_failed": 0, "rx_cycles": 0, "rx_cycles_skipped": 0, "error_passive_entries": 0, "tx_done_reports": 0, "tx_quiet_enqueues": 0, "rx_fifo_overruns": 0, "event_fifo_overruns": 0, "state_events_merged": 0, "rx_fifo_pending": 0},
+    "driver": {"rx_frames": 0, "rx_unhandled": 0, "rx_batches_cut": 0, "rx_ticks_missed": 0, "tx_load_failed": 0, "rx_cycles": 0, "rx_cycles_skipped": 0, "error_passive_entries": 0, "tx_done_reports": 0, "tx_quiet_enqueues": 0, "rx_fifo_overruns": 0, "event_fifo_overruns": 0, "state_events_merged": 0, "rx_fifo_pending": 0},
     "queue": {"produced": 0, "sent": 0, "superseded": 0, "dropped": 0, "expired": 0, "pending": 0, "bus_off_count": 0, "restart_requests": 0, "recall_requests": 0, "holdoff_ms": 0}
   },
   "run_time_total_us": 0,

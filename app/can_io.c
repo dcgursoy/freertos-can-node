@@ -33,6 +33,9 @@ _Static_assert(((uint64_t)CAN_IO_RX_BATCH * SHORTEST_FRAME_BITS * (uint64_t)conf
 #define RX_IDLE_WAIT_MS 50U
 #define TX_IDLE_WAIT_MS 50U
 
+/* Ticks the receive task waits after a cut batch: it runs again at the next tick. */
+#define RX_CUT_WAIT_TICKS 1U
+
 #define TASK_STACK_WORDS 512U
 
 /* Recovery policy of the transmit queue after bus off. */
@@ -159,6 +162,25 @@ static TickType_t run_rx_cycle(TickType_t cycle_start)
     return start;
 }
 
+/* The wait after a cut batch: RX_CUT_WAIT_TICKS, then the next batch, frames still waiting.
+ * Counts the ticks the task woke up later than that. A host that runs the task late at its
+ * wake-up costs it those ticks without dropping one (the kernel takes the tick that came
+ * meanwhile as soon as the task runs), and the frames that arrived in them. Only the wake-up is
+ * measured, from right before the delay to right after it: a batch or a cycle handler that runs
+ * past a tick is the node's own slowness and counts nothing. (A tick that falls between the
+ * first reading and the delay counts one; the gap is a few instructions.) */
+static void wait_after_cut(void)
+{
+    const TickType_t before = xTaskGetTickCount();
+    TickType_t elapsed;
+
+    vTaskDelay(RX_CUT_WAIT_TICKS);
+    elapsed = xTaskGetTickCount() - before;
+    if (elapsed > RX_CUT_WAIT_TICKS) {
+        s_stats.rx_ticks_missed += (uint32_t)(elapsed - RX_CUT_WAIT_TICKS);
+    }
+}
+
 static void rx_task(void *arg)
 {
     TickType_t cycle_start;
@@ -191,7 +213,7 @@ static void rx_task(void *arg)
             /* More may be waiting: come back for it after lower-priority work had a chance
              * to run for one tick. */
             s_stats.rx_batches_cut++;
-            vTaskDelay(1U);
+            wait_after_cut();
             (void)xTaskNotify(s_rx_task, NOTIFY_RX_PENDING, eSetBits);
         }
 

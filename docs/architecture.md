@@ -358,6 +358,13 @@ node, rather than the tester, stood still.
   CLOCK_MONOTONIC. It is host-only, records nothing without the option, and changes nothing the
   application does: the hooks read the kernel's state and write a buffer allocated and written
   once before the scheduler starts.
+- in `can.driver` (phase 8), `rx_ticks_missed`: the ticks by which the receive task woke up
+  late from its wait after a cut batch, with frames still waiting. A host that runs the task
+  late at its wake-up costs these. Only the wake-up counts, not a batch or a cycle handler that
+  runs past a tick, so a receive path too slow for the bus loses frames without them; the
+  full-bus test of
+  [bug-log.md, 007](bug-log.md#007-the-receive-task-took-fewer-frames-per-tick-than-a-full-1-mbits-bus-delivers)
+  tells the two apart by them.
 
 [platform/posix/node_stats_json.c](../platform/posix/node_stats_json.c) writes the file from
 what node_main.c gathers after the orderly stop. Its unit test,

@@ -103,6 +103,11 @@ typedef struct {
     /** event frames can_io_send_event_stamped() queued behind another event frame, without
      *  waking the transmit task (see there) */
     uint32_t tx_quiet_enqueues;
+    /** ticks by which the receive task woke up late from its wait after a cut batch, frames
+     *  still waiting: a host that runs the task late at its wake-up costs these. Only the
+     *  wake-up counts, not a batch or a cycle handler that runs past a tick, so a receive
+     *  path too slow for the bus loses frames without them (docs/bug-log.md, 007) */
+    uint32_t rx_ticks_missed;
 } can_io_stats_t;
 
 /** Create the two tasks and connect the interrupt. Call once, before the scheduler starts. */

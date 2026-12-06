@@ -423,21 +423,57 @@ The node reports the ticks given up so far in `can.status` (`ticks_dropped`), an
 counts those from the window's start (its first `can.status`) to the end of the run (the
 statistics), which it ends right after the window: a hold-up that overlaps the window's start
 or end is in that span, the start-up and the test's own stop are not. The 1 % limit is a timing
-tolerance in a run that dropped 6 ticks or more in that span, and a plain assertion in one that
-dropped fewer.
+tolerance in a run that dropped 6 ticks or more in that span, and was a plain assertion in one
+that dropped fewer until phase 8 (see below).
 
-A host that holds the task up in many short pieces is not covered. One that runs it late at
-every wake-up, after the next tick but before the one after it, costs it every other tick: the
-kernel takes the tick that came meanwhile as soon as the task runs, the task was not waiting for
-that tick, and after its batch it waits for the next one. No tick is missed and none is given
-up, and the test calls the losses a failure. On the development laptop on 2026-11-21, a copy of
-the test made a host like that for the whole window (the receive task's thread made
+A host that holds the task up in many short pieces was not covered then. One that runs it late
+at every wake-up, after the next tick but before the one after it, costs it every other tick:
+the kernel takes the tick that came meanwhile as soon as the task runs, the task was not waiting
+for that tick, and after its batch it waits for the next one. No tick is missed and none is
+given up, and the test called the losses a failure. On the development laptop on 2026-11-21, a
+copy of the test made a host like that for the whole window (the receive task's thread made
 `SCHED_IDLE` and put on one processor, the node's other threads kept off it, with a busy loop
 there that pauses for 0.2 ms every 2 ms): the fixed node lost 7.7 to 10.3 % of the window in
 six runs, with no tick dropped. Busy loops of the thread's own priority on its processor, one
 or three, cost it nothing in six runs. Hold-ups in one piece made the same way, inside the
 window or across its start, were all counted: 1.2 to 2.6 % lost with 24 to 74 ticks dropped in
 the span, a timing miss in all six runs.
+
+Since phase 8 such a host is covered too. The node counts the ticks by which its receive task woke
+up late from its wait after a cut batch, `rx_ticks_missed` in `can.driver` of the statistics
+([can_io.c](../app/can_io.c)): it reads the tick right before the wait of one tick and right after
+it, and counts every tick beyond the one it waited for. Only the wake-up is measured. A batch or a
+cycle handler that runs past a tick is the node's own slowness and counts nothing, and neither does
+a host that holds the task up inside a batch rather than at its wake-up. On time, the task takes 32
+frames a tick, 10.7 more than a full bus brings, so a receive path that keeps up loses frames only
+in ticks without a batch: at most 21.3 for each one missed or given up in the span, and the 64 of
+the wire queue on top. The test calls losses within that bound a timing miss as well. Any other loss
+above 1 % stays a plain failure, whether the batch is too small for the bus (a 16-per-tick path
+loses up to 5.3 frames in each tick it does take) or the work per frame too slow for it. The count
+covers the whole run, start-up, the time before the window and the test's own stop included. That
+can only make a loss a timing miss, never a failure, but it narrows the margin against a 16-per-tick
+path that falls behind for part of the window only: the 4.7 % run above, about 1900 frames, is
+covered by some 90 ticks missed anywhere in the run, where a host that runs the task on time misses
+next to none.
+
+What was shown, on the development laptop on 2026-12-06 under a load average of 4 to 29 from other
+work. `scripts/buglog-verify.sh` still caught the entry: without the patch both runs passed (115 and
+0 frames lost, 38 and 5 ticks missed); with it, the repetition of `test.sh` had a plain failure,
+8682 of 40575 frames lost with no tick dropped in the span and 7 missed, a bound of 213. A copy of
+the fixed node whose receive task, after the wait of each cut batch, spun until the kernel had
+counted one more tick (a late wake-up as the task sees it, made in the node; one run of the
+`SCHED_IDLE` host above, under this load, starved the thread for 500 ms, and the node's watchdog
+stopped it) counted 1031 to 1218 missed ticks against 971 to 1211 cut batches and lost 6686 to 8948
+frames of the window; the test's own runner exited with 75 all five times. In those runs the host
+had also dropped 6 to 323 ticks in the span, so the dropped ticks alone made them timing misses; the
+test's verdict for the same figures with none dropped, replayed against a fake node, is a timing
+miss too, where the test before phase 8 failed. A copy whose handling took 40 us a frame (a batch of
+32 then outlasts a tick) counted 78 missed ticks against 343 cut batches, where the review had
+counted about 2 per cut batch with an earlier version of the count, from batch start to batch start;
+replayed with its 11575 frames lost and no tick dropped, the verdict is a plain failure. Across
+these runs, and copies of the test that only printed their load check where the load was too light
+for the test to judge the window, the node with the batch put back at 16 counted 7 to 92 missed
+ticks against 767 to 2495 cut batches, and the fixed node 5 to 91 against 38 to 685.
 
 `test.sh` repeats a run that missed only timing tolerances once, as `scripts/test-system.sh`
 does, and exits with 75 if the repetition misses only timing tolerances too;
