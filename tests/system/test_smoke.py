@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -27,6 +28,15 @@ def _min_signal_stack_bytes() -> int:
     libc.getauxval.restype = ctypes.c_ulong
     libc.getauxval.argtypes = [ctypes.c_ulong]
     return int(libc.getauxval(_AT_MINSIGSTKSZ)) or 2048
+
+
+def _stack_words(header: str, name: str) -> int:
+    """A stack size in words as the sources #define it, read from `header` (relative to the
+    repository)."""
+    text = (paths.REPO_ROOT / header).read_text(encoding="utf-8")
+    match = re.search(rf"^#define {name}\s+(\d+)U?\b", text, re.MULTILINE)
+    assert match, (header, name)
+    return int(match.group(1))
 
 
 def test_version_names_the_node_and_the_kernel(node_binary):
@@ -124,7 +134,22 @@ def test_runs_for_the_requested_time_and_reports_statistics(start_node):
         # and the stack the task was created with, the size meant for the target, not the
         # 512 KiB pthread stack it runs on here.
         assert 0 < task["stack_start_bytes"] < task["stack_peak_bytes"], task
-        assert 0 < task["stack_size_bytes"] < 256 * 1024, task
+    # The size each task was created with is the one in the sources, not just a plausible
+    # figure: APP_TASK_STACK_WORDS for the application's tasks, the kernel's minimum for the
+    # idle task, in StackType_t words, which are unsigned long on the POSIX port.
+    word = ctypes.sizeof(ctypes.c_ulong)
+    app_words = _stack_words("app/app_tasks.h", "APP_TASK_STACK_WORDS")
+    idle_words = _stack_words("config/common/FreeRTOSConfig_app.h", "configMINIMAL_STACK_SIZE")
+    for name, task in tasks.items():
+        words = idle_words if name == "IDLE" else app_words
+        assert task["stack_size_bytes"] == words * word, task
+    # The port starts every application task's thread the same way and each task registers from
+    # its task function, so what was in use before its code ran is the same for all of them;
+    # the idle task registers from its hook, a few frames further in. The figure itself is
+    # checked against a second measurement by plat_selftest's stack test.
+    starts = {task["stack_start_bytes"] for name, task in tasks.items() if name != "IDLE"}
+    assert len(starts) == 1, tasks
+    assert tasks["IDLE"]["stack_start_bytes"] > min(starts), tasks
     # What each application task's own code used, its peak less the start, has to fit the
     # stack it was created with. A tick or interrupt signal can land on a task at its deepest
     # point, in poll mode too (the tick is SIGALRM to the running task), so one signal frame

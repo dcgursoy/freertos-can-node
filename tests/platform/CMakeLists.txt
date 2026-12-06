@@ -7,7 +7,8 @@
 # (fcn_build_id, platform/common/build_id.h), as the node and the bootloader do.
 add_executable(plat_selftest plat_selftest.c)
 target_include_directories(plat_selftest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_definitions(plat_selftest PRIVATE _POSIX_C_SOURCE=200809L)
+# _GNU_SOURCE for pthread_getattr_np(): the stack test finds the top of a task's stack itself.
+target_compile_definitions(plat_selftest PRIVATE _GNU_SOURCE)
 target_link_libraries(plat_selftest PRIVATE fcn_platform_posix fcn_build_id)
 fcn_target_defaults(plat_selftest NO_COVERAGE)
 

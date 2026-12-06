@@ -832,7 +832,8 @@ static void write_task_stats(FILE *file, const node_stats_json_input_t *in)
         /* See plat_stack_info_t: stack_peak_bytes is the depth used of the host stack,
          * stack_start_bytes the part of it in use before the task's code ran, and
          * stack_size_bytes the stack the task was created with, the size meant for the
-         * target. */
+         * target: configured_bytes, not the struct's size_bytes, which on the host is the
+         * 512 KiB pthread stack the code really runs on and is not reported. */
         (void)fprintf(file,
                       "%s\n    {\"name\": \"%s\", \"priority\": %u, \"run_time_us\": %llu, "
                       "\"stack_peak_bytes\": %lld, \"stack_start_bytes\": %lld, "

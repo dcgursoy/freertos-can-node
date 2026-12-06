@@ -104,7 +104,8 @@ typedef struct {
      *  found out. */
     uint32_t start_bytes;
     /** Size of the stack the task really runs on: on the host its pthread stack, which is
-     *  not the stack it was created with. */
+     *  not the stack it was created with. The node's statistics do not carry it: their
+     *  stack_size_bytes is configured_bytes, the figure that equals this one on the target. */
     uint32_t size_bytes;
     /** Size of the stack the task was created with (its uxStackDepth words), the size meant
      *  for the target. On the host the task's code never runs on it. */

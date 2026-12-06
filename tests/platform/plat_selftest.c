@@ -26,7 +26,8 @@
  *                                      task runs at once, not at the next tick
  *   irq-lines <mode>                   several lines and contexts, raised singly and together;
  *                                      lines without an ISR or out of range do nothing
- *   stack                              stack painting measures real depth
+ *   stack                              stack painting measures real depth: each task's start
+ *                                      and peak agree with what the task measures itself
  *   log <path>                         lines from tasks and an external thread arrive whole
  *                                      and in order, none dropped
  *   log-preempt <path>                 the same while tasks are preempted inside the log sink
@@ -53,6 +54,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/prctl.h>
 #include <time.h>
 
@@ -1899,6 +1901,114 @@ static int cmd_irq_lines(irq_test_mode_t mode)
 
 /* -------------------------------------------------------------------------------- stack */
 
+/*
+ * A second measurement, made by the tasks themselves without posix_stack.c, for the checks of
+ * plat_stack_report(). Before it registers, a task notes the top of its thread's stack, as the
+ * C library gives it, and the canonical frame address (CFA) of its task function, the stack
+ * pointer just before the function was called, as the compiler gives it
+ * (__builtin_dwarf_cfa()). The report finds that frame at run time by walking the unwind
+ * tables; the depth of the CFA below the top is the start_bytes it has to report. A task also
+ * notes the lowest address of the largest object it puts on its stack: the peak it is
+ * reported at has to reach that address.
+ */
+typedef struct {
+    uintptr_t top;    /* one past the highest address of the thread's stack, 0 if not known */
+    uintptr_t entry;  /* CFA of the task function */
+    uintptr_t lowest; /* lowest address of the task's largest object; its CFA if it has none */
+} stack_probe_t;
+
+static stack_probe_t s_deep_probe;
+static stack_probe_t s_shallow_probe;
+static stack_probe_t s_body_probe;
+
+/* Bytes that may lie below a task's lowest known object at its deepest point: the scan's
+ * floor, which is the frame of plat_task_enter() and the bytes posix_stack.c leaves unpainted
+ * below it (512, 4096 with AddressSanitizer), the kernel calls of the task's loop, and the
+ * handler of a tick signal that lands there, which can switch tasks inside it (handlers do not
+ * nest); the kernel's signal frame itself is added at run time (signal_frame_bytes()).
+ * Measured on the development laptop (glibc 2.39, a signal frame of 1,776 bytes), the most
+ * seen in 30 runs of each build beyond the signal frame: 248 bytes in the release build, 472
+ * in the debug build, 504 in the coverage build, 4,648 in the asan build. The allowance is
+ * at least 2.5 KiB above that. */
+#if defined(__SANITIZE_ADDRESS__)
+#define BELOW_LOWEST_BYTES (7U * 1024U)
+#else
+#define BELOW_LOWEST_BYTES (3U * 1024U)
+#endif
+
+/* The signal frame the kernel puts on a task's stack: its size on this CPU as the kernel
+ * reports it (it depends on the CPU's register state, larger with AVX-512), or MINSIGSTKSZ,
+ * 2048, the traditional value, from a kernel that does not report it. AT_MINSIGSTKSZ comes
+ * from <elf.h>, which <sys/auxv.h> includes. */
+static uint32_t signal_frame_bytes(void)
+{
+    const unsigned long reported = getauxval(AT_MINSIGSTKSZ);
+
+    return (reported != 0UL) ? (uint32_t)reported : 2048U;
+}
+
+/* Note the calling task's stack in `probe`; `entry` is the CFA of its task function. Called
+ * before plat_task_enter(), so that the frames of this call lie where the scan paints and do
+ * not raise the task's peak. pthread_getattr_np() allocates: it is called where no task switch
+ * can happen, as in plat_task_enter(), so that no task is switched out holding the C library's
+ * lock. */
+static void probe_stack(stack_probe_t *probe, const void *entry)
+{
+    pthread_attr_t attr;
+    void *base = NULL;
+    size_t size = 0U;
+
+    taskENTER_CRITICAL();
+
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        (void)pthread_attr_getstack(&attr, &base, &size);
+        (void)pthread_attr_destroy(&attr);
+    }
+
+    taskEXIT_CRITICAL();
+
+    probe->top = (base != NULL) ? ((uintptr_t)base + size) : 0U;
+    probe->entry = (uintptr_t)entry;
+    probe->lowest = (uintptr_t)entry;
+}
+
+/* Depth of `address` below the top of the probed stack; 0 if the top is not known or the
+ * address is not below it. */
+static uint32_t probe_depth(const stack_probe_t *probe, uintptr_t address)
+{
+    return ((probe->top != 0U) && (address <= probe->top)) ? (uint32_t)(probe->top - address) : 0U;
+}
+
+/* EXIT_FAILURE unless the report of the probed task agrees with the task's own measurement:
+ * start_bytes is the depth of the task function's CFA, and the peak reaches the task's lowest
+ * known object and lies at most BELOW_LOWEST_BYTES and one signal frame below it. */
+static int check_probe(const plat_stack_info_t *info, const stack_probe_t *probe)
+{
+    const uint32_t start = probe_depth(probe, probe->entry);
+    const uint32_t lowest = probe_depth(probe, probe->lowest);
+    const uint32_t below = BELOW_LOWEST_BYTES + signal_frame_bytes();
+    int status = EXIT_SUCCESS;
+
+    if ((start == 0U) || (info->start_bytes != start)) {
+        (void)fprintf(stderr,
+                      "task %s: start of the task function reported at %u bytes, its own frame "
+                      "address lies %u bytes below the top of its stack\n",
+                      info->name, (unsigned int)info->start_bytes, (unsigned int)start);
+        status = EXIT_FAILURE;
+    }
+
+    if ((lowest < start) || (info->peak_bytes < lowest) || (info->peak_bytes > (lowest + below))) {
+        (void)fprintf(stderr,
+                      "task %s: peak reported at %u bytes, its lowest known object lies %u "
+                      "bytes below the top of its stack (at most %u more allowed)\n",
+                      info->name, (unsigned int)info->peak_bytes, (unsigned int)lowest,
+                      (unsigned int)below);
+        status = EXIT_FAILURE;
+    }
+
+    return status;
+}
+
 #define BURN_LEVELS      24U
 #define BURN_BLOCK_BYTES 1024U
 
@@ -1918,6 +2028,8 @@ __attribute__((noinline, no_sanitize("address"))) static uint32_t burn_stack(uin
 
     if (levels > 1U) {
         sum = burn_stack(levels - 1U);
+    } else {
+        s_deep_probe.lowest = (uintptr_t)&block[0]; /* the deepest level's block */
     }
 
     return sum + block[levels % BURN_BLOCK_BYTES];
@@ -1926,6 +2038,7 @@ __attribute__((noinline, no_sanitize("address"))) static uint32_t burn_stack(uin
 static void deep_task(void *arg)
 {
     (void)arg;
+    probe_stack(&s_deep_probe, __builtin_dwarf_cfa());
     plat_task_enter("deep");
     s_burn_result = burn_stack(BURN_LEVELS);
 
@@ -1937,6 +2050,7 @@ static void deep_task(void *arg)
 static void shallow_task(void *arg)
 {
     (void)arg;
+    probe_stack(&s_shallow_probe, __builtin_dwarf_cfa());
     plat_task_enter("shallow");
 
     for (;;) {
@@ -1963,6 +2077,8 @@ __attribute__((no_sanitize("address"))) static void body_buffer_task(void *arg)
     volatile uint8_t buffer[BODY_BUFFER_BYTES];
 
     (void)arg;
+    probe_stack(&s_body_probe, __builtin_dwarf_cfa());
+    s_body_probe.lowest = (uintptr_t)&buffer[0];
     plat_task_enter("body");
 
     for (uint32_t i = 0U; i < BODY_BUFFER_BYTES; i++) {
@@ -2028,14 +2144,17 @@ static int cmd_stack(void)
             deep = info[i].peak_bytes;
             starts[0] = info[i].start_bytes;
             status = worse(status, check_configured(&info[i], TASK_STACK_WORDS));
+            status = worse(status, check_probe(&info[i], &s_deep_probe));
         } else if (strcmp(info[i].name, "shallow") == 0) {
             shallow = info[i].peak_bytes;
             starts[1] = info[i].start_bytes;
             status = worse(status, check_configured(&info[i], TASK_STACK_WORDS));
+            status = worse(status, check_probe(&info[i], &s_shallow_probe));
         } else if (strcmp(info[i].name, "body") == 0) {
             body = info[i].peak_bytes;
             starts[2] = info[i].start_bytes;
             status = worse(status, check_configured(&info[i], BODY_TASK_STACK_WORDS));
+            status = worse(status, check_probe(&info[i], &s_body_probe));
         } else if (strcmp(info[i].name, "IDLE") == 0) {
             idle_seen = true;
             /* configKERNEL_PROVIDED_STATIC_MEMORY: the kernel's idle stack has the minimum */
@@ -2052,17 +2171,25 @@ static int cmd_stack(void)
         }
     }
 
-    (void)printf("], \"kernel_high_water_mark_is_meaningful\": false}\n");
+    (void)printf("], \"probes\": {\"deep\": [%u, %u], \"shallow\": [%u, %u], "
+                 "\"body\": [%u, %u]}, \"signal_frame_bytes\": %u, "
+                 "\"kernel_high_water_mark_is_meaningful\": false}\n",
+                 (unsigned int)probe_depth(&s_deep_probe, s_deep_probe.entry),
+                 (unsigned int)probe_depth(&s_deep_probe, s_deep_probe.lowest),
+                 (unsigned int)probe_depth(&s_shallow_probe, s_shallow_probe.entry),
+                 (unsigned int)probe_depth(&s_shallow_probe, s_shallow_probe.lowest),
+                 (unsigned int)probe_depth(&s_body_probe, s_body_probe.entry),
+                 (unsigned int)probe_depth(&s_body_probe, s_body_probe.lowest),
+                 (unsigned int)signal_frame_bytes());
 
-    /* The deep task must show at least what it deliberately used, and clearly more than the
-     * task that used nothing. The slack covers signal frames and sanitizer overhead. The
-     * shallow task must have been measured at all: an unregistered task is not in the report
-     * and leaves `shallow` at zero (a registered one reports at least the scan's floor); what
-     * its own code used must stay small. */
+    /* The deep task must show at least what it deliberately used, below what was in use
+     * before its code ran, and clearly more than the task that used nothing. The shallow task
+     * must have been measured at all: an unregistered task is not in the report and leaves
+     * `shallow` at zero (a registered one reports at least the scan's floor). How far a peak
+     * may go beyond what the task measured itself is check_probe()'s business. */
     const uint32_t burned = BURN_LEVELS * BURN_BLOCK_BYTES;
 
-    if ((deep < burned) || (deep > (burned + (48U * 1024U))) || (shallow == 0U) ||
-        (shallow > (starts[1] + (16U * 1024U))) || (deep < (shallow + (burned / 2U)))) {
+    if ((deep < (starts[0] + burned)) || (shallow == 0U) || (deep < (shallow + (burned / 2U)))) {
         (void)fprintf(stderr, "stack measurement implausible: deep %u, shallow %u, burned %u\n",
                       (unsigned int)deep, (unsigned int)shallow, (unsigned int)burned);
         status = EXIT_FAILURE;
@@ -2072,8 +2199,7 @@ static int cmd_stack(void)
      * more than the task that uses nothing (half the buffer leaves room for a signal frame
      * that lands on one task and not the other). A depth counted from plat_task_enter()
      * reports this task at the floor, like the shallow one. */
-    if ((body < BODY_BUFFER_BYTES) || (body < (shallow + (BODY_BUFFER_BYTES / 2U))) ||
-        (body > (shallow + BODY_BUFFER_BYTES + (16U * 1024U)))) {
+    if ((body < BODY_BUFFER_BYTES) || (body < (shallow + (BODY_BUFFER_BYTES / 2U)))) {
         (void)fprintf(stderr,
                       "a buffer in the task function's own frame is not measured: body task %u "
                       "bytes, shallow task %u, buffer %u\n",
