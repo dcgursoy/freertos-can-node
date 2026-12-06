@@ -44,7 +44,8 @@ node running ([the download over the bus](#the-download-over-the-bus), and
 | Second implementations | [tools/fcn_tools/image.py](../tools/fcn_tools/image.py), [tools/fcn_tools/flash.py](../tools/fcn_tools/flash.py) | the image format and the flash file, written from this text |
 
 Everything in `lib/` is portable C11 without an operating system or allocation, and without
-global state but lib/log's sink, clock and level (three file-scope variables, lib/log/log.c:7-9);
+global state but lib/log's sink, clock and level (three file-scope variables, `s_sink`,
+`s_time_ns` and `s_level` of [lib/log/log.c](../lib/log/log.c));
 what belongs to the host (the layout, the file, the waits, the jump) is behind the platform
 layer. The Cortex-M3 build of phase 7 ([target.md](target.md)) replaces only that: app/ and the
 lib/ code of the host build are unchanged, lib/bootimg gained the pure entry checks of an image
@@ -404,8 +405,8 @@ on a sector boundary, so the table is 256-byte aligned. 256 is enough for the AN
 needed: its table has 48 words (16 exceptions and QEMU's 32 interrupts), 192 bytes, which
 rounded up to a power of two is 256. QEMU masks VTOR only to 128 bytes and would not notice a
 table that is not, so the build enforces it twice: a linker ASSERT of every image
-([image.ld](../platform/cm3/ld/image.ld):70, with the 192 bytes at :71) and the first of
-lib/bootimg's entry checks at select and before the jump
+([image.ld](../platform/cm3/ld/image.ld): `ORIGIN(SLOT) % 256 == 0`, next to the one that holds
+the table to 192 bytes) and the first of lib/bootimg's entry checks at select and before the jump
 ([bootimg_entry.h](../lib/bootimg/bootimg_entry.h), check 1, tested by
 [test_bootimg_entry.c](../tests/unit/test_bootimg_entry.c); [target.md](target.md#boot-and-jump)).
 
@@ -420,7 +421,7 @@ neither on the compiler's padding nor on the byte order of the machine.
 | 0 | 4 | `magic` | the four ASCII bytes `F` `C` `N` `I` (0x494E4346 read as a little-endian word) |
 | 4 | 2 | `header_version` | the layout of the header: 1, this table |
 | 6 | 2 | `header_size` | the size of the header, which is where the payload starts: 256 |
-| 8 | 4 | `target` | the build the payload is for: 1 the host (the node on the FreeRTOS POSIX port, Linux on x86-64), 2 the Cortex-M3 of the Arm MPS2 AN385 in QEMU (phase 7, [target.md](target.md): the layout of [cm3_flash.c](../platform/cm3/cm3_flash.c) names it, and its bootloader refuses an image for 1 with `bad_target`, [test_boot_cm3.py](../tests/target/test_boot_cm3.py):253). 0 and 0xFFFFFFFF, a zeroed and an erased word, name no target |
+| 8 | 4 | `target` | the build the payload is for: 1 the host (the node on the FreeRTOS POSIX port, Linux on x86-64), 2 the Cortex-M3 of the Arm MPS2 AN385 in QEMU (phase 7, [target.md](target.md): the layout of [cm3_flash.c](../platform/cm3/cm3_flash.c) names it, and its bootloader refuses an image for 1 with `bad_target`, `test_an_image_for_the_host_target_is_not_started` in [test_boot_cm3.py](../tests/target/test_boot_cm3.py)). 0 and 0xFFFFFFFF, a zeroed and an erased word, name no target |
 | 12 | 4 | `image_version` | the version of the image, encoded as below |
 | 16 | 4 | `payload_size` | the length of the payload in bytes, 1 to slot size − 256 |
 | 20 | 4 | `flags` | reserved for later header versions: 0 |
@@ -882,11 +883,16 @@ linked for the other slot at select, because its reset handler lies outside its 
 trial gets REJECT without an attempt used, a confirmed image is passed over as any confirmed
 image that does not validate is (FALLBACK when the other slot is PREVIOUS and validates, above),
 and one in the factory state is not adopted
-([test_boot_cm3.py](../tests/target/test_boot_cm3.py):200, :231).
+(`test_an_image_linked_for_a_staged_in_b_is_rejected_at_select` and
+`test_an_image_linked_for_b_in_slot_a_is_not_adopted` in
+[test_boot_cm3.py](../tests/target/test_boot_cm3.py)).
 `fcn_flash factory` and `stage --target mps2-an385` refuse one too, with
-`bad_vector_table:reset` ([test_flash_target.py](../tests/python/test_flash_target.py):127,
-:142). Two parts stay open. The node's own slot writer still accepts such an image, since it
-validates with lib/bootimg alone (app/app.c:1388-1390), so a download of the wrong build would
+`bad_vector_table:reset` (the case "linked for slot B" of
+`test_factory_refuses_an_image_the_bootloader_cannot_start_from_slot_a`, and
+`test_stage_refuses_an_image_linked_for_the_other_slot_before_writing`, in
+[test_flash_target.py](../tests/python/test_flash_target.py)). Two parts stay open. The node's
+own slot writer still accepts such an image, since it validates with lib/bootimg alone (the
+`bootimg_init` of `flash_task` in [app/app.c](../app/app.c)), so a download of the wrong build would
 complete and be rejected at the next start. And no tester sends an image to the Cortex-M3:
 QEMU's AN385 has no CAN controller, the node runs without a bus ([target.md](target.md#the-can-stand-in-and-its-uart1-mirror)), and
 a download over a bus to the target is left to a later, optional milestone.
@@ -1076,18 +1082,22 @@ checks before the hand-off and `fexecve()`:
   before the jump (checks 1 to 6, and d).
 - **A clean entry**: every interrupt source disabled and un-pended, SysTick, timer 0 and the
   UARTs back at their reset values, and the image entered with PRIMASK 0 and CONTROL 0, which
-  the good test payload reports ([test_boot_cm3.py](../tests/target/test_boot_cm3.py):67).
+  the good test payload reports (`test_factory_adopt_of_payload_good_a_then_an_ordinary_start`
+  in [test_boot_cm3.py](../tests/target/test_boot_cm3.py)).
 - **The watchdog armed for the image's start** (2 s), so that an image that hangs before it
-  starts the watchdog itself is reset and uses its attempt (test_boot_cm3.py:147, the hang
-  payload, three WATCHDOG resets and a rollback).
+  starts the watchdog itself is reset and uses its attempt
+  (`test_payload_hang_b_is_reset_by_the_bootloaders_watchdog_three_times` in
+  [test_boot_cm3.py](../tests/target/test_boot_cm3.py): the hang payload, three WATCHDOG resets
+  and a rollback).
 
 Each check has a test that fails without it
 ([target.md](target.md#every-check-and-the-test-that-fails-without-it)). The cell is at
 0x2001FF00 in the bootloader and in both images: one definition in
 [ld/memory.ld](../platform/cm3/ld/memory.ld), which every linker script includes, a linker
-ASSERT of its address (memory.ld:46), and the link contract
-([test_link_contract.py](../tests/target/test_link_contract.py):82), which checks in every ELF
-that it lies there in a section no segment loads.
+ASSERT of its address (`ASSERT(ADDR(.retained) == 0x2001FF00, ...)`), and the link contract
+(`test_the_cell_is_at_0x2001ff00_in_a_nobits_section_that_no_segment_loads` in
+[test_link_contract.py](../tests/target/test_link_contract.py)), which checks in every ELF that
+it lies there in a section no segment loads.
 
 ## The hand-off
 
@@ -1138,7 +1148,8 @@ bootloader, with `-kernel` ([qemu.py](../tools/fcn_tools/qemu.py)), QEMU writes 
 at every reset, and its table there is the reset vector of every start
 ([target.md](target.md#the-memory-map)). The link contract checks that its segments lie in BOOT
 only and that its table at 0x0 holds its own stack and reset handler
-([test_link_contract.py](../tests/target/test_link_contract.py):98).
+(`test_the_bootloader_is_loaded_into_boot_only` in
+[test_link_contract.py](../tests/target/test_link_contract.py)).
 
 The lock of the cell is the other part of the window. fcn_boot releases it (and the flash's)
 directly before the exec (step 6 above), and the image locks the cell again when it opens it.

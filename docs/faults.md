@@ -681,9 +681,10 @@ simulation control command `sensor.hang on|spin|off` makes every read of the fro
   same address. The Cortex-M3 build of phase 7 has it so: the cell is at 0x2001FF00 in the
   bootloader and in both images, placed once in a NOLOAD section of
   [platform/cm3/ld/memory.ld](../platform/cm3/ld/memory.ld), which every linker script includes,
-  with a linker ASSERT of its address (memory.ld:46), and the link contract checks in every ELF
-  that it lies there in a section no segment loads
-  ([tests/target/test_link_contract.py](../tests/target/test_link_contract.py):82).
+  with a linker ASSERT of its address (`ASSERT(ADDR(.retained) == 0x2001FF00, ...)`), and the
+  link contract checks in every ELF that it lies there in a section no segment loads
+  (`test_the_cell_is_at_0x2001ff00_in_a_nobits_section_that_no_segment_loads` in
+  [tests/target/test_link_contract.py](../tests/target/test_link_contract.py)).
 - **The DTCs** are read and cleared over UDS (phase 5) as they are; keeping them across a
   reset would need a function that restores a saved state, which this project does not add.
 
@@ -698,13 +699,15 @@ the cell is the only source of the reset cause:
   [cm3_retained.h](../platform/cm3/cm3_retained.h)).
 - The watchdog is the CMSDK watchdog, whose first expiry raises the NMI and whose second resets
   the system. The NMI handler writes WATCHDOG into the cell and seals it **first**, then flushes
-  the log and resets (cm3_reset.c:132-135), so the reason survives even if what follows fails.
+  the log and resets (`cm3_exception` in [cm3_reset.c](../platform/cm3/cm3_reset.c)), so the
+  reason survives even if what follows fails.
 - **The known limit:** if the NMI handler fails before it has written the reason, the second
   expiry resets the system with nothing written, and the next start reads the reason that start
   left in the cell, POWER_ON. A reset-cause register would still say watchdog there. Writing
   first keeps that window as short as it can be. It is tested with a test payload whose own NMI
   handler hangs at once: its trial is rolled back with every start reading POWER_ON
-  ([tests/target/test_boot_cm3.py](../tests/target/test_boot_cm3.py):153).
+  (`test_payload_nmihang_b_is_rolled_back_with_cause_power_on` in
+  [tests/target/test_boot_cm3.py](../tests/target/test_boot_cm3.py)).
 - The fault and NMI paths flush the log but print no stack report, a deviation from the phase 7
   plan: walking the kernel's task list after a fault could fault again inside the handler
   (cm3_reset.h).
