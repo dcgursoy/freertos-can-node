@@ -242,7 +242,10 @@ any task at priority 4 or above that keeps the CPU does: the heartbeat then stop
 other frame of the node, which a receiver cannot tell from a time base that stopped. The
 watchdogs of phase 3 find both: the watchdog manager a task that stops reporting that it is
 alive, the hardware watchdog a health task that no longer kicks it (SUPERVISION in
-[app/app.c](../app/app.c)).
+[app/app.c](../app/app.c)). [tests/system/test_faults.py](../tests/system/test_faults.py) plants
+both kinds of job through a hook of the host's node (`process.hang on` and `spin`,
+[faults.md](faults.md#the-planted-processing-job-processhang)) and checks what this paragraph
+says of the node: the frames on the bus, the watchdog manager's expiry and the reset.
 
 **The way back: TESTER_Command.** `can_rx` owns the command receiver
 ([app/command.c](../app/command.c)): it checks every TESTER_Command frame on arrival (AUTOSAR E2E

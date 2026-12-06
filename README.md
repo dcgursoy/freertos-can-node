@@ -218,7 +218,8 @@ target (nor is any in phase 7: QEMU is not cycle-accurate).
   bootloader to the image.
 - **A hang from outside.** `sensor.hang on|spin` makes the simulated sensor front end hang, as
   a transfer that never completes would, so that the watchdog tests need no hook in the
-  application.
+  application (phase 8 adds one, for the planted processing job: `process.hang`,
+  [faults.md](docs/faults.md#the-planted-processing-job-processhang)).
 - **Tests.** Unit tests of the new modules, each challenged with planted defects; system tests
   that apply every fault from outside and check its DTC in BMS_Fault, in BMS_PackStatus and in
   the statistics, status byte included, while the fault lasts and after it, with two

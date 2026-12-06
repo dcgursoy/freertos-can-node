@@ -163,7 +163,10 @@ run a missed timing tolerance. CAN FD is not supported.
 On a real bench, faults are applied to the hardware around the device under test, not through
 its firmware. The same holds here: the simulated hardware has a control channel of its own, a
 UDP port on the loopback interface (`--sim-port`, off by default), and the application has no
-hook for these faults and never sees these commands.
+hook for these faults and never sees these commands, but for one that no bench can apply: the
+planted processing job of the watchdog tests (`process.*`), which reaches the application
+through a hook only the host's node sets
+([faults.md](faults.md#the-planted-processing-job-processhang)).
 
 One request per datagram, one reply to the sender, ASCII:
 
@@ -189,15 +192,17 @@ answered with `? err malformed request`.
 | `sensor.offline on\|off` | takes the whole front end off line (it answers no read) or back |
 | `sensor.hang on\|spin\|off` | makes every read of the front end wait until `off`: `on` blocks the sensor task, `spin` keeps it on the CPU so that the tasks below it starve (the fault behind the watchdog tests) |
 | `sensor.clear [<channel>]` | ends the fault of one channel, or with no channel every sensor fault, off line and hang included |
+| `process.status` | whether the processing task's passes hang, the passes that had to wait and the passes that reached their end (see [faults.md](faults.md#the-planted-processing-job-processhang)) |
+| `process.hang on\|spin\|off` | makes the next pass of the processing task, and every one after it, not end until `off`: `on` blocks the task, `spin` keeps it on the CPU. Not a model of the hardware: a hook of the host's node in the application (the planted processing job of the watchdog tests) |
 
 `fcn_tools.simctl.SimControl` is the client the tests use. The node carries out every request
 datagram it receives and does not remember tokens, so a request repeated after a timeout can
 be carried out twice. The client therefore repeats a request only when that cannot change the
 outcome. After a timeout it resends `ping`, `can.status`, `can.fault`, `can.trace` and every
-`sensor.*` command (each with a new token): they read a state or set one to a value, so a
-second delivery changes nothing. It resends any command when the kernel reports that nothing was listening
-yet, which happens while the node is still starting. `can.inject` adds to the errors still to
-come, so it is sent once and waited for.
+`sensor.*` and `process.*` command (each with a new token): they read a state or set one to a
+value, so a second delivery changes nothing. It resends any command when the kernel reports that
+nothing was listening yet, which happens while the node is still starting. `can.inject` adds to
+the errors still to come, so it is sent once and waited for.
 
 ## The driver's side
 

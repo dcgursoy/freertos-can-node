@@ -172,7 +172,7 @@ def test_a_late_answer_to_a_command_that_must_not_run_twice_is_still_taken(fake_
 def test_repeatable_commands_are_the_ones_that_read_or_set_a_state():
     assert REPEATABLE == {"ping", "can.status", "can.fault", "can.trace", "sensor.status",
                           "sensor.set", "sensor.open", "sensor.offline", "sensor.hang",
-                          "sensor.clear", "flash.status"}
+                          "sensor.clear", "flash.status", "process.status", "process.hang"}
     assert "flash.cut" not in REPEATABLE      # it counts from the moment it is served
 
 
@@ -283,6 +283,35 @@ def test_a_sensor_command_is_asked_again_when_the_first_attempt_goes_unanswered(
     with SimControl(node.port, timeout=0.1) as sim:
         call(sim)
     assert node.requests == [command, command]
+
+
+# ---------------------------------------------------------------- the planted processing job
+
+
+def test_process_status_converts_numbers_and_keeps_the_mode(fake_node):
+    node = fake_node({"process.status": "ok hang=spin hung=1 passes=4711"})
+    with SimControl(node.port) as sim:
+        assert sim.process_status() == {"hang": "spin", "hung": 1, "passes": 4711}
+    assert node.requests == ["process.status"]
+
+
+def test_process_hang_sends_its_mode(fake_node):
+    node = fake_node({"process.hang": lambda token, command:
+                      f"ok hang={command.split(' ')[1]} t_ns=9"})
+    with SimControl(node.port) as sim:
+        assert sim.process_hang() == {"hang": "on", "t_ns": "9"}
+        assert sim.process_hang("spin") == {"hang": "spin", "t_ns": "9"}
+        assert sim.process_hang("off") == {"hang": "off", "t_ns": "9"}
+    assert node.requests == ["process.hang on", "process.hang spin", "process.hang off"]
+
+
+@pytest.mark.parametrize("mode", ["busy", "ON", "", None, True, 1])
+def test_process_hang_takes_only_its_modes_and_sends_nothing_otherwise(fake_node, mode):
+    node = fake_node({"process.hang": "ok hang=on t_ns=1"})
+    with SimControl(node.port) as sim:
+        with pytest.raises(ValueError, match="a hang mode is one of on, spin, off"):
+            sim.process_hang(mode)
+    assert node.requests == []
 
 
 # ----------------------------------------------------------------------- the simulated flash

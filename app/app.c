@@ -852,6 +852,12 @@ static void process_task(void *arg)
             timed_out = true;
         }
 
+        /* Before the alive indication, so that a pass the hook keeps from ending is a job
+         * that does not end for the watchdogs as well (app_config_t). */
+        if (s_config.end_of_processing_pass != NULL) {
+            s_config.end_of_processing_pass();
+        }
+
         alive(SUPERVISED_PROCESS);
     }
 }

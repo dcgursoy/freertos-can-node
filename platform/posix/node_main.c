@@ -28,6 +28,7 @@
 #include "node_stats_json.h"
 #include "plat_can.h"
 #include "posix_flash.h"
+#include "posix_job.h"
 #include "posix_platform.h"
 #include "posix_retained.h"
 #include "posix_sensor.h"
@@ -519,6 +520,14 @@ static void sensor_wait_one_tick(void)
     vTaskDelay(1U);
 }
 
+/* "process.hang on" (posix_job.h): the processing task blocks at the end of its pass, one tick
+ * at a time, as a task that waits for something that never comes, so that the tasks below it
+ * run. */
+static void job_wait_one_tick(void)
+{
+    vTaskDelay(1U);
+}
+
 /* A flash operation (posix_flash.h) waits as a driver of a serial NOR waits for the busy flag
  * of its part: it looks once per tick and blocks its task in between, so that the tasks below
  * it run. Called again until the operation's modelled time has passed. Before the scheduler
@@ -660,13 +669,16 @@ int main(int argc, char **argv)
 
     /* The simulated hardware comes up before the application, as a board is powered before
      * its firmware runs. Without a bus there is no node: failing here is a start-up error. The
-     * sensor model starts before the CAN hardware thread, which serves its simulation control
-     * commands and may only start once every model has registered them. */
+     * sensor model and the planted processing job (posix_job.h) start before the CAN hardware
+     * thread, which serves their simulation control commands and may only start once both have
+     * registered them. */
     bool hardware_up = posix_sim_open(options.sim_port, error, sizeof(error));
 
     if (hardware_up) {
         posix_sensor_start(options.sensor_seed);
         posix_sensor_set_wait(sensor_wait_one_tick);
+        posix_job_start();
+        posix_job_set_wait(job_wait_one_tick);
         hardware_up = posix_can_start(options.can_spec, options.bitrate, error, sizeof(error));
     }
 
@@ -693,6 +705,10 @@ int main(int argc, char **argv)
                 "a trial confirms itself after %lu healthy health periods (--confirm-periods)",
                 (unsigned long)options.app.confirm_periods);
     }
+
+    /* The hook of the planted processing job: a pass waits only while simulation control has
+     * made it hang, so without a "process.hang" command it returns at once. */
+    options.app.end_of_processing_pass = posix_job_end;
     app_start(&options.app);
 
     const uint64_t start_ns = plat_time_ns();

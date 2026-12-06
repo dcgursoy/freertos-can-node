@@ -4,8 +4,9 @@ find_package(Threads REQUIRED)
 # The parts of the host layer that know nothing about FreeRTOS: the CAN transports (SocketCAN,
 # UDP), the simulation control socket, the model of the sensor front end (plat_sensor.h), the
 # retained-RAM cell (plat_retained.h), the flash (plat_flash.h), the ring of the CAN
-# controller's bus-off trace (posix_can_trace.h) and the decisions of the locked tick
-# (posix_tick_plan.h: pure functions, which posix_tick.c carries out); the cell, the sensor and
+# controller's bus-off trace (posix_can_trace.h), the decisions of the locked tick
+# (posix_tick_plan.h: pure functions, which posix_tick.c carries out) and the planted processing
+# job of the watchdog tests (posix_job.h, "process.*"); the cell, the sensor and
 # the flash take their rules and numbers from platform/common. A library of their own,
 # so that their tests, the bootloader and the tools link without a kernel. The host-only trace
 # (posix_trace.h) is here as well: it records for the models and for the kernel's hooks alike,
@@ -18,6 +19,7 @@ add_library(fcn_host_io STATIC
     posix_can_trace.c
     posix_file.c
     posix_flash.c
+    posix_job.c
     posix_retained.c
     posix_sensor.c
     posix_sim.c

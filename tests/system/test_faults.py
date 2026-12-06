@@ -5,12 +5,15 @@ tasks and the hardware watchdog, and the reset cause the next start reports from
 retained-RAM cell (docs/faults.md).
 
 Faults are applied as on a bench (simulation control: sensor.*, can.*; the retained cell
-through --retained-file); the node has no hook for them. Every frame is decoded with cantools from
-the DBC and every protected one checked end to end with fcn_tools.e2e, an implementation of
-Profile 11 independent of the node's lib/e2e (fcn_tools.decode). The tests that concern the
-bus run on both transports: the bus fault, the watchdog reset and the frames after it, the
-reset causes, and one fault of the pack with its clear. A sensor fault is the same fault
-whichever transport carries BMS_Fault, so the table of sensor faults runs on the UDP bus only.
+through --retained-file); the node has no hook for them. The one exception is the planted
+processing job (process.hang), a hook of the host's node at the end of the processing task's
+pass (platform/posix/posix_job.h), since no bench can make firmware loop. Every frame is
+decoded with cantools from the DBC and every protected one checked end to end with
+fcn_tools.e2e, an implementation of Profile 11 independent of the node's lib/e2e
+(fcn_tools.decode). The tests that concern the bus run on both transports: the bus fault, the
+watchdog reset and the frames after it, the reset causes, the planted processing job, and one
+fault of the pack with its clear. A sensor fault is the same fault whichever transport carries
+BMS_Fault, so the table of sensor faults runs on the UDP bus only.
 
 What a status byte must be is written here from ISO 14229-1 Annex D and the table of
 app/fault.c (SPEC below): a DTC whose test failed in this operation cycle (a run of the node)
@@ -1318,6 +1321,160 @@ def test_a_spinning_sensor_task_starves_the_kicks_and_the_watchdog_resets_the_no
     check_timing(within((t_reset - t_hang) / 1e9, SPIN_TO_RESET_S),
                  f"the reset came {ms(t_reset - t_hang)} after the spin, not within "
                  f"{SPIN_TO_RESET_S} s")
+
+
+# ------------------------------------------------------------- the planted processing job
+#
+# docs/architecture.md (the heartbeat) and app/app.c (WHO SENDS WHAT) say what a processing job
+# that does not end does to the bus: can_tx runs below the processing task, so a processing
+# task that blocks stops its own protected messages while the heartbeat goes on, and one that
+# keeps the CPU stops the heartbeat with every other frame of the node, although the sensor
+# task above it runs on. The watchdogs find both: the watchdog manager the processing task
+# that no longer reports that it is alive, the hardware watchdog the health task that no
+# longer kicks it. process.hang plants such a job at the end of a pass of the processing task.
+
+#: The messages of the processing task, protected end to end (app/app.c, WHO SENDS WHAT).
+PROCESSING_MESSAGES = ("BMS_PackStatus", "BMS_CellVoltages1", "BMS_CellVoltages2",
+                       "BMS_Temperatures")
+
+
+def wait_until_job_hangs(sim: SimControl) -> dict:
+    """Wait until a pass of the processing task is held by process.hang; its status then. (5 s
+    bounds the wait; it is not a timing tolerance.)"""
+    deadline = time.monotonic() + 5.0
+    while (status := sim.process_status())["hung"] != 1:
+        assert time.monotonic() < deadline, "the processing task did not get stuck"
+        time.sleep(0.01)
+    return status
+
+
+def test_a_blocked_processing_job_keeps_the_heartbeat_and_the_supervision_resets_the_node(
+        start_node, workdir, can_spec):
+    """process.hang on: a pass of the processing task blocks for ever. The sensor task and
+    can_tx run on, so the heartbeat goes on while the protected messages of the processing task
+    stop; the watchdog manager finds the processing task gone (SUPERVISION_EXPIRED in BMS_Fault,
+    the expiry's log line), the health task stops kicking and the hardware watchdog resets the
+    node: exit status 11, one FATAL line, WATCHDOG in the retained cell."""
+    cell = workdir / "cell.bin"
+    cell.unlink(missing_ok=True)
+    bus = open_bus(can_spec)
+    recorder = Recorder(bus)
+    try:
+        node = start_node(can=can_spec, retained_file=cell)
+        recorder.until(FAULT)
+        watch = EndWatch(node)
+        with node.sim() as sim:
+            t_hang = int(sim.process_hang("on")["t_ns"])
+            stuck = wait_until_job_hangs(sim)
+            reads = sim.sensor_status()["current_reads"]
+            mark = recorder.mark()
+            # The node's state again ten heartbeats on, while the processing task is stuck and
+            # well before the expiry (about 300 ms after the hang) and the reset that follows
+            # it: nothing is sent to the node once the reset is due.
+            tenth = recorder.next(HEARTBEAT, recorder.until(HEARTBEAT, after=mark), 9)[-1]
+            reads_later = sim.sensor_status()["current_reads"]
+            assert sim.process_status() == stuck        # not one pass more
+        expired = recorder.until(FAULT, lambda f: f.raw["FaultActive"]
+                                 & bit("SUPERVISION_EXPIRED"), after=mark)
+        assert node.wait_for_reset(timeout=RESET_WAIT_S) == RESET_WATCHDOG
+        t_reset = watch.ended_ns()
+        end = recorder.quiet()
+    finally:
+        recorder.stop()
+        bus.shutdown()
+
+    # The heartbeat went on while the processing task was stuck: the sensor task read on and
+    # can_tx sent its frames, up to the expiry, which came after the second look at the node.
+    beats = recorder.frames(HEARTBEAT, mark, expired.index)
+    numbers = [h.frame.raw["PeriodCounter"] for h in beats]
+    assert tenth.index < expired.index, (tenth, expired)
+    assert reads_later > reads, (reads, reads_later)
+    assert len(beats) >= 10 and numbers == sorted(set(numbers)), numbers
+    # The protected messages flowed before the hang and stopped after it: none after the frames
+    # of the pass that got stuck, which can_tx may still have been sending when the hang was
+    # seen; the heartbeat is the bound.
+    for name in ("BMS_PackStatus", "BMS_CellVoltages1"):
+        assert recorder.frames(name, 0, mark), f"no {name} before the hang"
+    settled = beats[3].index
+    late = [h for name in PROCESSING_MESSAGES for h in recorder.frames(name, settled, end)]
+    assert late == [], late
+    # The supervision found the processing task and nothing else: SUPERVISION_EXPIRED alone,
+    # with no SAMPLE_TIMEOUT (the processing task judges the timeout of the samples itself).
+    for h in recorder.frames(FAULT, mark, end):
+        assert h.frame.raw["FaultActive"] & ~bit("SUPERVISION_EXPIRED") == 0, h.frame
+        assert h.frame.e2e.crc_ok
+    last = recorder.frames(FAULT, mark, end)[-1].frame
+    assert (last.raw["FaultActive"], last.raw["FaultConfirmed"]) == \
+        (bit("SUPERVISION_EXPIRED"), bit("SUPERVISION_EXPIRED")), last
+    assert last.signals["FaultMostRecent"] == "SUPERVISION_EXPIRED"
+    log = node.log()
+    expiries = EXPIRY_LINE.findall(log)
+    assert [entity for entity, _, _ in expiries] == ["process"], log
+    assert fault_lines(log) == [("SUPERVISION_EXPIRED", True)]
+    stderr = node.stderr().strip().splitlines()
+    assert len(stderr) == 1 and FATAL_LINE.fullmatch(stderr[0]), stderr
+    fatal = FATAL_LINE.fullmatch(stderr[0])
+    assert int(expiries[0][2]) == int(fatal.group(2)) > 0, (expiries, stderr)
+    assert read_cell(cell)[:2] == (RESET_WATCHDOG, 1)
+    print(f"{len(beats)} heartbeats from the moment the test saw the pass stuck to the frame of "
+          f"the expiry, {reads_later - reads} current readings by the tenth of them; hang to "
+          f"SUPERVISION_EXPIRED in BMS_Fault "
+          f"{ms(expired.at_ns - t_hang)}, to the end of the process {ms(t_reset - t_hang)}")
+
+
+def test_a_processing_job_that_keeps_the_cpu_stops_the_heartbeat_and_the_watchdog_resets(
+        start_node, workdir, can_spec):
+    """process.hang spin: a pass of the processing task keeps the CPU. The sensor task, above
+    it, runs on and publishes its heartbeat, but can_tx, below it, starves: the bus hears no
+    frame of the node at all, the heartbeat included. The health task starves too, so nothing
+    in the node records the fault; the hardware watchdog resets it: exit status 11, one FATAL
+    line, WATCHDOG in the retained cell."""
+    cell = workdir / "cell.bin"
+    cell.unlink(missing_ok=True)
+    bus = open_bus(can_spec)
+    recorder = Recorder(bus)
+    try:
+        node = start_node(can=can_spec, retained_file=cell)
+        recorder.until(FAULT)
+        watch = EndWatch(node)
+        with node.sim() as sim:
+            t_hang = int(sim.process_hang("spin")["t_ns"])
+            mark = recorder.mark()
+            stuck = wait_until_job_hangs(sim)
+            reads = sim.sensor_status()["current_reads"]
+            # Silence: no frame for 150 ms, where the heartbeat alone would come 15 times. The
+            # reset comes no earlier than 400 ms after the spin began (SPIN_TO_RESET_S).
+            silent = recorder.quiet(seconds=0.15, timeout=0.35)
+            # The sensor task still reads at the end of the silence, so the silence is can_tx
+            # starving and not a sensor task that stopped publishing. (0.15 s bounds the wait,
+            # 15 of its periods, and ends well before the reset.)
+            reads_at_silence = sim.sensor_status()["current_reads"]
+            deadline = time.monotonic() + 0.15
+            while (reads_after := sim.sensor_status()["current_reads"]) == reads_at_silence:
+                assert time.monotonic() < deadline, \
+                    f"the sensor task stopped reading during the silence ({reads_at_silence})"
+                time.sleep(0.005)
+            assert sim.process_status() == stuck        # still in the same pass
+        assert node.wait_for_reset(timeout=RESET_WAIT_S) == RESET_WATCHDOG
+        t_reset = watch.ended_ns()
+        end = recorder.quiet()
+    finally:
+        recorder.stop()
+        bus.shutdown()
+
+    # The sensor task ran through the silence, to its end: it read the current, and so published
+    # the heartbeat before each reading (sensor_task()); none of it reached the bus.
+    assert reads < reads_at_silence < reads_after, (reads, reads_at_silence, reads_after)
+    assert recorder.frames(HEARTBEAT, silent, end) == []
+    assert recorder.mark() == silent, recorder.heard[silent:]
+    # Nothing below the processing task ran after the spin: no BMS_Fault reported anything.
+    assert all(h.frame.raw["FaultActive"] == 0 for h in recorder.frames(FAULT, mark, end))
+    assert "supervision:" not in node.log()
+    stderr = node.stderr().strip().splitlines()
+    assert len(stderr) == 1 and FATAL_LINE.fullmatch(stderr[0]), stderr
+    assert read_cell(cell)[:2] == (RESET_WATCHDOG, 1)
+    print(f"{reads_after - reads} current readings and no frame on the bus while the processing "
+          f"task kept the CPU; spin to the end of the process {ms(t_reset - t_hang)}")
 
 
 #: A stall of the sensor task that ends, measured by the node (app/app.c, SUPERVISION): from its

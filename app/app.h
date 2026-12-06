@@ -18,6 +18,12 @@ typedef struct {
      *  (update_init()); 0 for the product's window of UPDATE_CONFIRM_AFTER_S seconds. A test
      *  hook the product does not have (the host's --confirm-periods). */
     uint32_t confirm_periods;
+    /** Called by the processing task at the end of every pass, after the pass's work (its
+     *  frames, or its timeout verdict) and before its alive indication; NULL calls nothing. A
+     *  test hook the product does not have: the host's node sets it so that simulation control
+     *  can plant a processing job that does not end ("process.hang",
+     *  platform/posix/posix_job.h). */
+    void (*end_of_processing_pass)(void);
 } app_config_t;
 
 /** Create all tasks and queues. Call once, before the scheduler starts. */

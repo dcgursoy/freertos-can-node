@@ -22,21 +22,23 @@ import time
 from dataclasses import dataclass
 
 # Commands that may reach the node more than once without changing the outcome: they only
-# read (ping, can.status, can.trace, sensor.status, flash.status) or set a state to a value
-# (can.fault and the other sensor commands: a channel held, opened or cleared twice, or the
-# front end taken off line or made to hang twice, ends as it would after once). Any other
-# command is sent once and waited for: can.inject above all (it adds to the errors still to
-# come), and flash.cut, which counts its operations from the moment it is served, so that a
-# second delivery after an operation would move the cut.
+# read (ping, can.status, can.trace, sensor.status, flash.status, process.status) or set a state
+# to a value (can.fault, the other sensor commands and process.hang: a channel held, opened or
+# cleared twice, or the front end or the processing task made to hang twice, ends as it would
+# after once). Any other command is sent once and waited for: can.inject above all (it adds to
+# the errors still to come), and flash.cut, which counts its operations from the moment it is
+# served, so that a second delivery after an operation would move the cut.
 REPEATABLE = frozenset({"ping", "can.status", "can.fault", "can.trace",
                         "sensor.status", "sensor.set", "sensor.open", "sensor.offline",
-                        "sensor.hang", "sensor.clear", "flash.status"})
+                        "sensor.hang", "sensor.clear", "flash.status", "process.status",
+                        "process.hang"})
 
 # The largest N of flash.cut, and the largest seed (platform/posix/posix_flash.h).
 FLASH_CUT_MAX = 2147483647
 FLASH_SEED_MAX = 4294967295
 
-# The modes of sensor.hang (platform/posix/posix_sensor.c, docs/sensor-model.md).
+# The modes of sensor.hang (platform/posix/posix_sensor.c, docs/sensor-model.md) and of
+# process.hang (platform/posix/posix_job.h).
 HANG_MODES = ("on", "spin", "off")
 
 # The channels of the sensor front-end model (platform/posix/posix_sensor.c).
@@ -276,6 +278,28 @@ class SimControl:
         """End the fault of `channel`, or with no channel every fault, off line and hang
         included."""
         return self.request("sensor.clear" if channel is None else f"sensor.clear {channel}")
+
+    # ------------------------------------------------------------ the planted processing job
+    #
+    # Not a model of the hardware: a hook of the host's node at the end of every pass of the
+    # processing task (platform/posix/posix_job.h).
+
+    def process_status(self) -> dict:
+        """The hang of the processing task's passes, the passes that had to wait for one to end
+        (`hung`) and the passes that reached the hook (`passes`); the counts as int."""
+        reply = self.request("process.status")
+        return {key: (int(value) if value.isdigit() else value) for key, value in reply.items()}
+
+    def process_hang(self, mode: str = "on") -> dict[str, str]:
+        """Make the next pass of the processing task, and every one after it, not end until
+        the hang ends, or end it.
+
+        "on": the pass blocks the task, which reports itself alive no more, while the tasks
+        below it run on. "spin": the pass keeps the CPU; every task below the processing task
+        starves. "off": passes end again. Anything else raises ValueError and sends nothing."""
+        if mode not in HANG_MODES:
+            raise ValueError(f"a hang mode is one of {', '.join(HANG_MODES)}, not {mode!r}")
+        return self.request(f"process.hang {mode}")
 
     # ------------------------------------------------------------------- the simulated flash
     #

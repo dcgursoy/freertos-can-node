@@ -24,7 +24,9 @@ of it; the CAN fault confinement, bus-off recovery and transmit buffering of pha
 The faults are applied from outside, as on a bench: sensor values and channel faults through
 the `sensor.*` commands of simulation control, bus faults through `can.*`, a front end whose
 read never returns through `sensor.hang`, a reset cause through the retained cell. The
-application has no hook for them.
+application has no hook for them, but for one that no bench can apply: a processing job that
+does not end (`process.hang`, [below](#the-planted-processing-job-processhang)), through a hook
+that only the host's node sets.
 
 | Part | Code |
 |---|---|
@@ -698,10 +700,10 @@ since power-on)`) and in its statistics (`reset`: `cause`, `cause_code`, `retain
 
 ## The hang of the sensor front end (sensor.hang)
 
-The watchdog tests need a task that hangs without a test hook in the application: the
-simulation control command `sensor.hang on|spin|off` makes every read of the front end wait until
-`off` (or `sensor.clear`), the hardware fault of a transfer that never completes
-([sensor-model.md](sensor-model.md)).
+The watchdog tests of the sensor task need a task that hangs without a test hook in the
+application: the simulation control command `sensor.hang on|spin|off` makes every read of the
+front end wait until `off` (or `sensor.clear`), the hardware fault of a transfer that never
+completes ([sensor-model.md](sensor-model.md)).
 
 - `on`: the read waits as a driver waits for its transfer-complete interrupt. The sensor task is
   blocked (one tick of `vTaskDelay` at a time), the tasks below it run on, the supervising task
@@ -713,6 +715,48 @@ simulation control command `sensor.hang on|spin|off` makes every read of the fro
   can see it.
 
 `sensor.status` reports `hang=off|on|spin` and `hung=<n>`, the reads that had to wait.
+
+## The planted processing job (process.hang)
+
+[architecture.md](architecture.md#from-a-sample-to-a-frame) says what a processing job
+that does not end does to the bus, since `can_tx` runs below the processing task: a processing
+task that blocks stops its own protected messages while the heartbeat goes on, one that keeps
+the CPU stops the heartbeat with every other frame of the node, and the watchdogs find both. A
+bench cannot make firmware loop, so this one fault has a hook in the application: the
+processing task calls `app_config_t.end_of_processing_pass` at the end of every pass, before its
+alive indication. Only the host's node sets it, to `posix_job_end()`
+([posix_job.h](../platform/posix/posix_job.h)); the target leaves it NULL. The simulation
+control command `process.hang on|spin|off` makes the next pass, and every one after it, not end
+until `off`:
+
+- `on`: the pass blocks the task (one tick of `vTaskDelay` at a time). The sensor task and
+  `can_tx` run on, so BMS_Heartbeat goes on while BMS_PackStatus, BMS_CellVoltages1/2 and
+  BMS_Temperatures stop; the watchdog manager finds the processing task (SUPERVISION_EXPIRED,
+  `supervision: process expired`), and the hardware watchdog resets the node. No SAMPLE_TIMEOUT:
+  the processing task judges that timeout itself.
+- `spin`: the pass keeps the CPU. The sensor task, above it, reads and publishes on, but
+  `can_tx`, below it, starves with the health task: the bus hears no frame of the node, the
+  heartbeat included, nothing in the node records the fault, and the hardware watchdog resets
+  the node.
+
+`process.status` reports `hang=off|on|spin`, `hung=<n>` (the passes that had to wait) and
+`passes=<n>` (the passes that reached the hook).
+[tests/system/test_faults.py](../tests/system/test_faults.py) plants both and checks the frames, the
+DTC, the log lines, the FATAL line, the exit status 11 and the retained cell. In one run of the
+release build on the UDP bus, on a shared host with a load of about 6 on 8 CPUs, `on` gave 29
+heartbeats from the moment the test saw the pass stuck to the frame of the expiry,
+SUPERVISION_EXPIRED in BMS_Fault 321.8 ms and the end of the process 709.4 ms after the command;
+`spin` ended the process 500.5 ms after it. Both are inside what [the watchdogs in the
+node](#the-watchdogs-in-the-node) give for a task that stops (300 to 400 ms and 700 to 800 ms after
+its last alive indication, which here comes up to one sample period before the command) and for one
+that keeps the CPU (400 to 510 ms). Under heavier load the delays grow: one run of `on` on SocketCAN
+took 1302.0 ms from the command to SUPERVISION_EXPIRED in BMS_Fault, which is why the tests assert
+no time. Each of five defects planted alone fails at least one of the two tests: the health task
+counting an alive indication for the processing task, and the watchdog manager taking a count one
+below its lowest correct count for correct (no SUPERVISION_EXPIRED); the health task kicking
+whatever the watchdog manager says (no reset after `on`); the sensor task kicking the hardware
+watchdog (no reset after either); and the processing task below `can_tx` (the heartbeat goes on
+during `spin`).
 
 ## What a target would use
 
@@ -859,7 +903,7 @@ The size of the DTC state, with `sizeof` on the host and `arm-none-eabi-gcc -mcp
 | [tests/platform/test_posix_retained.c](../tests/platform/test_posix_retained.c), [wdg_selftest.c](../tests/platform/wdg_selftest.c) | every verdict of the cell at start, what a reset writes; the watchdog model in FreeRTOS programs run as children: expiry never before the timeout, a kicked watchdog that never resets, the start rules, the cell across real resets (the watchdog's reset from a thread outside the scheduler, which must enter no FreeRTOS critical section: every one the program enters is checked), `hang on` and `hang spin` |
 | [tests/system/test_retained.py](../tests/system/test_retained.py) | the node with `--retained-file`: every verdict, every reason reported by name and value, a killed node, two nodes on one cell, an unusable path, and a watchdog reset of `wdg_selftest expire` that the node then reports |
 | [tests/system/test_boot.py](../tests/system/test_boot.py), [test_update.py](../tests/system/test_update.py), [test_update_cuts.py](../tests/system/test_update_cuts.py) (phase 4) | the reset cause through the bootloader: a watchdog reset of the node started through fcn_boot is reported by the next start (BMS_NodeInfo, RESET_WATCHDOG) next to the hand-off; UPDATE_ROLLBACK active and confirmed in the first BMS_Fault after a ROLLBACK (a trial that crashes, one that hangs), a REJECT (a trial with a flipped bit) and a FALLBACK (a confirmed image with a flipped bit), and not in the start after that; after a cut in the rollback record, reported by the start that writes it again, and lost when the cut completed it ([update.md](update.md)) |
-| [tests/system/test_faults.py](../tests/system/test_faults.py) | every fault of the table applied from outside: the right DTC in BMS_Fault, and only it, while it lasts, PackFaultActive and FAULT meanwhile, testFailed cleared and confirmedDTC kept after it, and the status byte, counter and fault detection counter in the statistics, both while the fault is active and after it, with two exceptions: SAMPLE_TIMEOUT, during which no sample and so no BMS_PackStatus comes, in BMS_PackStatus and in the statistics only once a stall the node survived has ended, and SUPERVISION_EXPIRED, which ends in a reset, which writes no statistics and leaves no after; a fault that comes and goes within one health period, active in its frame and logged; the clear while a fault is there and after it, a failure detected after the request surviving it and nothing from before the request in its frame; a shorted bus until bus off and the 5 s until its DTC heals; every reset cause a cell can record; `sensor.hang on` ending in a reset with status 11 and nothing else, then the start on the same cell (WATCHDOG, RESET_WATCHDOG until a clear) and after a power loss (POWER_ON); the supervision configuration of the design; one BMS_Fault per health period and every change of the DTCs in the frame of the period that made it, the frames counted exactly against the statistics and every one checked with the independent Profile 11 implementation; and, as timing tolerances, the time from a fault to its frame, from a hang to the reset, and from a change's log line to the frame that shows it, a stall of the sensor task that leaves two examinations without an alive indication survived (SAMPLE_TIMEOUT healed), and one that leaves three ending in a reset |
+| [tests/system/test_faults.py](../tests/system/test_faults.py) | every fault of the table applied from outside: the right DTC in BMS_Fault, and only it, while it lasts, PackFaultActive and FAULT meanwhile, testFailed cleared and confirmedDTC kept after it, and the status byte, counter and fault detection counter in the statistics, both while the fault is active and after it, with two exceptions: SAMPLE_TIMEOUT, during which no sample and so no BMS_PackStatus comes, in BMS_PackStatus and in the statistics only once a stall the node survived has ended, and SUPERVISION_EXPIRED, which ends in a reset, which writes no statistics and leaves no after; a fault that comes and goes within one health period, active in its frame and logged; the clear while a fault is there and after it, a failure detected after the request surviving it and nothing from before the request in its frame; a shorted bus until bus off and the 5 s until its DTC heals; every reset cause a cell can record; `sensor.hang on` ending in a reset with status 11 and nothing else, then the start on the same cell (WATCHDOG, RESET_WATCHDOG until a clear) and after a power loss (POWER_ON); a planted processing job (`process.hang`): one that blocks keeps the heartbeat going while the protected messages stop, then SUPERVISION_EXPIRED for the processing task alone and the reset, one that keeps the CPU silences the bus while the sensor task reads on, then the reset with nothing recorded; the supervision configuration of the design; one BMS_Fault per health period and every change of the DTCs in the frame of the period that made it, the frames counted exactly against the statistics and every one checked with the independent Profile 11 implementation; and, as timing tolerances, the time from a fault to its frame, from a hang to the reset, and from a change's log line to the frame that shows it, a stall of the sensor task that leaves two examinations without an alive indication survived (SAMPLE_TIMEOUT healed), and one that leaves three ending in a reset |
 | [tests/system/test_diag_services.py](../tests/system/test_diag_services.py), [test_download.py](../tests/system/test_download.py), [test_download_faults.py](../tests/system/test_download_faults.py) (phase 5) | ReadDTCInformation over UDS: the DTCs of the fault table in its order, the lists and counts by mask against reportSupportedDTC; a cell over its voltage limit, after it heals and after ClearDiagnosticInformation, each time 0x19's status bytes against BMS_Fault's FaultActive and FaultConfirmed DTC by DTC, and after the clear a BMS_Fault with FaultClearCount 1 and nothing confirmed; the snapshot of a run without a fault against the statistics; UPDATE_ROLLBACK after a rollback of a downloaded image read through 0x19, in BMS_Fault, and gone after the clear ([diagnostics.md](diagnostics.md)) |
 | every system test | the test harness fails any test whose node was reset without the test waiting for that reset with `wait_for_reset()`, and any test with a run that ended in order whose statistics show a kick missing: the hardware watchdog not started, kicks and withheld kicks that do not add up to the supervision cycles, or kicks the health task decided on that the watchdog did not count (`NodeProcess.lost_kicks()`); at the end of a test it stops the nodes that still run in order (SIGTERM), so that their kicks are checked too ([tests/conftest.py](../tests/conftest.py), for the nodes started through its fixtures; the few tests that start the node themselves assert its exit status and, after an orderly end, its kicks). So no node was reset without the test waiting for it, and in every run that ended in order every kick the health task decided on reached the hardware watchdog; neither shows that the kicks came often enough in a run shorter than the watchdog's 500 ms timeout or in the last 500 ms before an orderly stop, which switches the watchdog off |
 

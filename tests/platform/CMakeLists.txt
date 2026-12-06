@@ -82,6 +82,8 @@ endfunction()
 #   test_posix_sensor  the sensor front-end model and its "sensor." commands, also served
 #                      from a thread of their own while the test reads (run under TSan too),
 #                      and the hang of "sensor.hang" with a reader thread of its own
+#   test_posix_job     the planted processing job ("process.*"): its replies, and a pass held by
+#                      "process.hang" in a thread of its own (run under TSan too)
 #   test_posix_retained the retained-RAM cell: starts and resets played by the test, and its
 #                      lock against other processes (with a keeper, map_keeper.h)
 #   test_posix_can_trace the ring and the text of the CAN controller's bus-off trace, and the
@@ -91,8 +93,8 @@ endfunction()
 #                      random orders of events (fixed seeds), independent of the host's timing
 #                      (docs/bug-log.md, entry 011)
 find_package(Threads REQUIRED)
-foreach(_test IN ITEMS can_backend posix_sim posix_sensor posix_retained posix_can_trace
-                       posix_tick_plan)
+foreach(_test IN ITEMS can_backend posix_sim posix_sensor posix_job posix_retained
+                       posix_can_trace posix_tick_plan)
     add_executable(test_${_test} test_${_test}.c)
     target_compile_definitions(test_${_test} PRIVATE _POSIX_C_SOURCE=200809L)
     target_link_libraries(test_${_test} PRIVATE fcn_host_io unity Threads::Threads)
