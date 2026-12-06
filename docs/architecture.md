@@ -133,8 +133,12 @@ frames, whatever the diagnostic task's timing; it has 18 places (`APP_DIAG_RX_QU
 controller's receive FIFO in front of `can_rx` is drained by the highest-priority task, in batches
 that cover a full bus at 1 Mbit/s (phase 1's analysis, bug 007), also under a flood of other
 frames. A frame the queue refuses is counted (`diag.task.rx_lost`), and a lost consecutive frame
-ends its reception in lib/isotp (`rx_results.WRONG_SN`, `TIMEOUT_CR`). The node never keeps the
-receive buffer (lib/uds copies the request in the indication), so it never sends FC WAIT.
+ends its reception in lib/isotp (`rx_results.WRONG_SN`, `TIMEOUT_CR`): a tester that ignores the
+flow control makes the queue refuse 7 frames of a reception in
+[test_diag_isotp.py](../tests/system/test_diag_isotp.py), which checks the count, the reception's
+end with WRONG_SN and the request served after it ([diagnostics.md](diagnostics.md)). The node
+never keeps the receive buffer (lib/uds copies the request in the indication), so it never sends
+FC WAIT.
 
 **Rate-monotonic order, with one exception.** A task with a shorter period has the higher
 priority: `can_rx` (modelled per tick, T = 1 ms; frames can come every 47 µs) above `sensor` and

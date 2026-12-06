@@ -219,16 +219,17 @@ leaves one frame per transmit-done report.
 |---|---|
 | UDS_Request 0x7E0: bus → `can_rx` → `diag` | `can_rx` puts every 0x7E0 frame into a FreeRTOS queue of 18 frames (`APP_DIAG_RX_QUEUE_LENGTH`) and notifies the diagnostic task; it never waits: a frame the queue refuses is lost and counted (`diag.task.rx_lost`) |
 | UDS_Response 0x7E8: `diag` → `can_tx` → bus | an event frame of the transmit queue (`can_io_send_event_stamped()`, which returns the time the frame was queued with); `can_tx` is woken only when no other event frame is held, otherwise the report of the frame ahead loads it (`can.driver.tx_quiet_enqueues`) |
-| transmit-done of 0x7E8: `can_tx` → `diag` | `can_io_on_tx_done()`: every report of an event frame with 0x7E8, in report order, with the time it was queued with, into a queue of 8 (`APP_DIAG_TX_DONE_QUEUE_LENGTH`); refused reports are counted (`diag.task.tx_done_lost`) |
+| transmit-done of 0x7E8: `can_tx` → `diag` | `can_io_on_tx_done()`: every report of an event frame with 0x7E8, in report order, with the time it was queued with, into a queue of 8 (`APP_DIAG_TX_DONE_QUEUE_LENGTH`); refused reports are counted (`diag.task.tx_done_lost`); no test makes the queue refuse one: its 8 places are sized for every frame the connection can have handed out and not yet seen reported ([app/app_tasks.h](../app/app_tasks.h)) |
 | a confirmation into lib/isotp | `diag_on_tx_done()` passes it only if it is for the oldest frame handed out, and only while that frame's N_As has not run out; older records are of frames the transmit queue discarded (`confirms_forgotten`), late and unknown reports are dropped (`confirms_late`, `confirms_unknown`), so a late confirmation is never taken for the next frame |
 
 The task takes the reports first, then the frames, at most 2 of them in a tick
 (`APP_DIAG_EVENTS_PER_TICK`), then polls lib/isotp and lib/uds, and waits until the connection's
 next deadline (lib/isotp's timers, lib/uds's responsePending and S3server), at most 50 ms; every
 pass gives its alive indication. The cap of 2 events per tick is what keeps the task's demand
-bounded when a tester floods 0x7E0 (the analysis in [architecture.md](architecture.md)); its
-price is throughput: a block of 1024 bytes is 147 frames and the reports of the node's flow
-controls, at least 79 ticks.
+bounded when a tester floods 0x7E0 (the analysis in [architecture.md](architecture.md); no test
+floods 0x7E0, but one shows the cap taking the 18 frames of a full queue over several ticks,
+`diag.task.budget_waits`, below); its price is throughput: a block of 1024 bytes is 147 frames
+and the reports of the node's flow controls, at least 79 ticks.
 
 ### Why no consecutive frame is lost in the node
 
@@ -242,6 +243,23 @@ controls, at least 79 ticks.
 - **Losses are counted:** `can.driver.rx_fifo_overruns`, `can.controller.wire_overruns` (the bus
   model), `diag.task.rx_lost` and `diag.task.rx_high_water`, and lib/isotp's `rx_results` (a lost
   consecutive frame shows as WRONG_SN or TIMEOUT_CR).
+- **A tester that breaks the protocol** can fill the queue.
+  `test_a_frame_the_full_queue_refuses_is_lost_counted_and_ends_its_reception`
+  ([test_diag_isotp.py](../tests/system/test_diag_isotp.py)) does it on both transports: it
+  keeps the diagnostic task off the CPU with `process.hang spin` (the processing task, above it,
+  spins) and sends a first frame and 24 consecutive frames without waiting for the flow control.
+  The receive task puts them into the queue without waiting: the queue keeps the FF and CFs 1 to
+  17 and refuses CFs 18 to 24, counted exactly (`rx_lost` 7, `rx_high_water` 18). The reception
+  ends with WRONG_SN at the tester's next CF, without an answer, and the next request is served.
+  The counts depend on no timing of the host: the test ends the spin only after the controller
+  has counted every frame of the burst received (`can.status`), and by then each of them has
+  raised the receive interrupt, which the receive task serves before the processing task can
+  see the spin end. What the test needs from the host is the watchdog's: the spin starves the
+  health task too, so it starts right after a kick (the health task's BMS_Fault frame) and has
+  to end within 0.3 s; it took 8 to 154 ms in 46 bursts on the development laptop with a load
+  average of about 20 on its 8 CPUs.
+  `test_the_diagnostic_task_takes_a_full_queue_two_events_a_tick` (`timing`) checks with the
+  same burst that the task then waits for the next tick with events left (`budget_waits`).
 - **Tested under load:** `test_no_frame_is_lost_in_the_node_under_a_flood_of_lower_priority_frames`
   ([test_download.py](../tests/system/test_download.py)) floods the bus with 8-byte frames of
   0x7F0 at 0.4 of the bus's capacity during a whole download, on top of the node's full telemetry;
@@ -813,7 +831,7 @@ every one was caught.
 
 | Test file | What it shows |
 |---|---|
-| [test_diag_isotp.py](../tests/system/test_diag_isotp.py) | frame by frame with python-can, on both transports: single frames padded to 8 bytes and unpadded ones understood; every kind of frame the node ignores (too short, a length the protocol does not allow, a reserved type, a stray CF or FC); the node's flow control `30 10 00` after the first frame and every 16th CF, never after the last, the SN wrapping, the longest request (1026 bytes) and OVFLW for one byte more and for the escape first frame; the tester's flow control kept (a block of BS 3, four WAITs then CTS, a fifth WAIT ending with N_WFT_OVRN, OVFLW and a reserved FS ending the transmission, no FC ending it after N_Bs), a request received while the node waits for an FC; a wrong SN, an SF and an FF in the middle of a reception, and a tester that stops (N_Cr), each followed by a request that is served. Each compares lib/isotp's counters with what the tester did, exactly. Timing: STmin 20 ms kept between the node's CFs |
+| [test_diag_isotp.py](../tests/system/test_diag_isotp.py) | frame by frame with python-can, on both transports: single frames padded to 8 bytes and unpadded ones understood; every kind of frame the node ignores (too short, a length the protocol does not allow, a reserved type, a stray CF or FC); the node's flow control `30 10 00` after the first frame and every 16th CF, never after the last, the SN wrapping, the longest request (1026 bytes) and OVFLW for one byte more and for the escape first frame; the tester's flow control kept (a block of BS 3, four WAITs then CTS, a fifth WAIT ending with N_WFT_OVRN, OVFLW and a reserved FS ending the transmission, no FC ending it after N_Bs), a request received while the node waits for an FC; a wrong SN, an SF and an FF in the middle of a reception, and a tester that stops (N_Cr), each followed by a request that is served; a burst that ignores the flow control while the diagnostic task is kept off the CPU, whose 7 frames the full queue refuses are counted (`rx_lost`) and end the reception with WRONG_SN. Each compares lib/isotp's counters with what the tester did, exactly. Timing: STmin 20 ms kept between the node's CFs; the full queue taken at most 2 events a tick (`budget_waits`) |
 | [test_diag_services.py](../tests/system/test_diag_services.py) | every request of a table of 84 in the default, extended and programming sessions without a flash, with exactly its answer: the general checks in their order (a service outside the session before any length; the sub-function and its session before the service's own length), SPRMIB suppressing positive answers and never negative ones, the session transitions, the services the node does not have, the DIDs without a hand-off, the routines' results; ReadDTCInformation's lists and counts by six masks against reportSupportedDTC; with a flash through fcn_boot, every check of the download's services and routines in its order, lib/boot's refusals behind them, an erase asked for with the SPRMIB, whose final positive answer comes all the same after its responsePending, the repeated block, transferDataSuspended ending the download, and a whole download committing the trial; ReadDTCInformation against BMS_Fault with a cell over its voltage limit, after it heals and after ClearDiagnosticInformation, whose answer comes only once the clear is made (0x19 straight after it finds the DTC confirmed no more); busyRepeatRequest for a TesterPresent and an unknown SID while an erase of 150 sectors is pending, whose 6.75 s outlast the bounds of the waits for the answers, and their own answers after it, on the node started without fcn_boot (so the asan run, which leaves out the timing tests, runs it in the asan node). Every test compares the node's UDS counters (requests by service, NRCs by code, positive, suppressed, responsePending) with what the tester saw. Timing: responsePending at 40 ms and every 2 s during an erase of 110 sectors, TesterPresent within P2server; busyRepeatRequest for a TesterPresent and an unknown SID while an erase of 32 sectors is pending (each answer is checked against the order the node answered in; that both requests came while it was pending is the host's); TesterPresent every second keeping the extended session past S3server |
 | [test_download.py](../tests/system/test_download.py) | the flasher end to end on both transports: factory image, download, ECUReset, the trial started by fcn_boot, its version read and confirmed with the routine, every frame of the connection accounted for, and a restart that keeps it; the self-confirm when no tester confirms, after which the routine is refused and writes nothing; the slot writer refusing the running slot and a pending trial; a flash job that never returns ending in a watchdog reset; the DTC services read from the health task's snapshot. Timing: the block time; no frame lost under a flood of lower-priority frames (the bus model keeps the tester's frames only while the host reads the node's bus in time: a frame it dropped makes the run a missed tolerance) |
 | [test_download_faults.py](../tests/system/test_download_faults.py) | an image damaged in transit and one for the other target, refused at the check routine (0x72), the old image started again, the next download committed; the crash payload downloaded, started on its three attempts and rolled back, the rollback in DID 0xFD00, in ReadDTCInformation (UPDATE_ROLLBACK) and in BMS_Fault, removed by ClearDiagnosticInformation; a download refused for both slots while a trial runs and accepted after the confirm routine; S3server in the middle of a download (abandoned, slot B WRITING, the next start runs slot A, the next download works); ECUReset with the SPRMIB in the middle of a download (no answer, the reset, slot A started again, the next download works); ECUReset from a tester that holds its earlier answer with WAITs and blocks of one frame (the node's frames in order, the reset, slot A started again through fcn_boot). Timing: that reset within 2 s and a margin of the request, the answer cut |
@@ -829,4 +847,9 @@ caught, 13 of them: 0x00 padding, BS 0 in the node's flow control, a fifth WAIT 
 not started again by a consecutive frame, busy checked after the SID, the SPRMIB suppressing
 negative answers, S3server keeping the download, a repeat taken before any block, the slot writer
 erasing a sector short, a status mask that needs all its bits, the DTC snapshot published only at
-the start, the SPRMIB's reset never made, and the validator built for the other target.
+the start, the SPRMIB's reset never made, and the validator built for the other target. The
+tests of the full queue came later still: the functional one on both transports and the timing
+one on the UDP bus, about a second a run each. Planted the same way, a refused frame not counted
+and a receive task that waits for room in the queue each failed both (`rx_lost` 0 where 7 is
+due), and a diagnostic task without the cap of 2 events a tick failed the timing one (no budget
+wait).

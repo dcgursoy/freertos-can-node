@@ -21,7 +21,8 @@ that must not come finds none from a correct node, and most such checks need non
 answers in the order it receives, so an answer that must not come would come before the next one
 the test waits for. The tests that let a timer of the node run out wait BEYOND_TIMEOUT_S, twice
 the timer, before they count on it. Only the separation time between the node's consecutive
-frames is a timing tolerance (marked `timing`).
+frames and the ticks the diagnostic task takes for a full queue are timing tolerances (marked
+`timing`).
 
 What the tests need from the host is what the protocol asks of any tester, and the protocol's
 own timers are accepted as that bound, not counted as timing tolerances: the tester's next frame
@@ -32,6 +33,9 @@ run). A pause inside N_Bs or N_Cr (after the 15th consecutive frame of a block o
 test_the_node_keeps_to_the_tester_s_flow_control after a block, after the WAITs and in full
 duplex) is QUIET_IN_TIMER_S, 0.1 s, which leaves the host 0.9 s of the timer for its next
 frame; a pause while no timer of the node waits for the tester is diag_bench.QUIET_S, 0.3 s.
+The node's own watchdog is accepted as a bound in the same way: the tests that fill the
+diagnostic task's queue keep the node's lower tasks off the CPU while the tester sends a
+burst, and need the host to deliver it within SPIN_BOUND_S, 0.3 s.
 """
 from __future__ import annotations
 
@@ -41,6 +45,8 @@ import pytest
 
 from diag_bench import (BEYOND_TIMEOUT_S, PADDING, RawLink, flow_control, is_padded,
                         segments, show, single_frame, start_ready, used_bytes)
+from fcn_tools.bus import open_bus, wait_for_id
+from fcn_tools.decode import load_database
 from fcn_tools.node import EXIT_OK
 from fcn_tools.timing import check_timing
 
@@ -63,6 +69,24 @@ LONG_READ = bytes.fromhex("22 F1 86") + bytes(17)
 LONG_READ_ANSWER = bytes.fromhex("03 7F 22 13 CC CC CC CC")
 TESTER_PRESENT = bytes.fromhex("3E 00")
 TESTER_PRESENT_ANSWER = bytes.fromhex("02 7E 00 CC CC CC CC CC")
+
+#: The places of the queue of UDS_Request frames between the receive task and the diagnostic
+#: task (APP_DIAG_RX_QUEUE_LENGTH, app/app_tasks.h).
+DIAG_RX_QUEUE_LENGTH = 18
+
+#: The frames of overflow_the_diag_queue()'s burst: the FF of a TransferData of 1026 bytes and
+#: its first 24 CFs, 7 more than the queue has places for.
+BURST_CFS = 24
+
+#: The longest spin of overflow_the_diag_queue() the test accepts. The spin keeps the health
+#: task, which kicks the watchdog every 100 ms, off the CPU, and the watchdog resets the node
+#: 500 ms after the last kick; a stall of the processing task under 300 ms is no fault for the
+#: supervision either (docs/faults.md). The spin starts right after a kick; it took 8 to 154 ms
+#: on a heavily loaded host (docs/diagnostics.md).
+SPIN_BOUND_S = 0.3
+
+#: The health task's frame, sent in each of its periods right after the kick (app/app.c).
+BMS_FAULT_ID = load_database().get_message_by_name("BMS_Fault").frame_id
 
 
 def check_padding(frames: list[bytes]) -> None:
@@ -305,6 +329,115 @@ def test_receptions_the_node_ends_and_what_it_does_after(can_spec, start_node):
                                            "TIMEOUT_CR": 1}
     assert counts(stats, "ignored") == {"UNEXPECTED_CF": 3}
     assert stats["diag"]["isotp"]["ff_indications"] == 6
+
+
+def poll(condition, what: str, timeout: float = 5.0) -> None:
+    """Wait for `condition`, a bound only, looking every millisecond: wait_until() looks every
+    20 ms, which would make up most of the spin of overflow_the_diag_queue()."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, f"{what}: not within {timeout} s"
+        time.sleep(0.001)
+
+
+def overflow_the_diag_queue(node, link: RawLink, spec: str) -> None:
+    """Make the diagnostic task's queue refuse BURST_CFS + 1 - DIAG_RX_QUEUE_LENGTH frames of a
+    reception, then send the reception's next CF and a TesterPresent, and check the node's
+    frames: two flow controls and the TesterPresent's answer.
+
+    A tester that keeps to ISO 15765-2 never has more than 16 frames in the queue, so this one
+    breaks the protocol on purpose: it sends a first frame and BURST_CFS consecutive frames
+    without waiting for a flow control, while `process.hang spin` keeps the processing task
+    (priority 5) on the CPU. The diagnostic task (3) then takes nothing, and the receive task
+    (7) puts every frame into the queue as it comes, without waiting. The losses do not depend
+    on the host's timing: the test ends the spin only once can.status counts every frame of the
+    burst received. The controller's thread answers can.status at the start of a pass, so each
+    frame it counted was put into the receive FIFO, and its interrupt raised (a signal to the
+    process, platform/posix/posix_irq.c), in an earlier pass. The running task's thread takes
+    that signal before it runs on, and the receive task it wakes runs before the processing
+    task, which therefore sees the spin end only after the whole burst is in the queue or
+    refused. So the queue keeps the FF and CFs 1 to 17 and refuses CFs 18 to 24. Once the spin
+    ends, the diagnostic task takes them in order and sends its flow control after the FF and
+    after CF 16; the tester then sends CF 25 (SN 9 where CF 18's SN 2 is due), which ends the
+    reception (N_WRONG_SN), and a TesterPresent, which is answered. The spin also starves the
+    health task, which kicks the watchdog: SPIN_BOUND_S says how long it may last."""
+    first, cfs = segments(bytes([0x36, 0x01]) + bytes(1024))   # an FF and 146 CFs
+    burst = [first] + cfs[:BURST_CFS]
+    reader = open_bus(spec)
+    with node.sim() as sim:
+        try:
+            # The health task sends BMS_Fault right after its kick: the spin starts just after
+            # a kick, not before the node's first one, which a loaded host can delay by
+            # hundreds of milliseconds after the start.
+            assert wait_for_id(reader, BMS_FAULT_ID, timeout=5.0) is not None, "no BMS_Fault"
+        finally:
+            reader.shutdown()
+        t_spin = int(sim.process_hang("spin")["t_ns"])
+        poll(lambda: sim.process_status()["hung"] == 1, "the processing task spins")
+        before = sim.can_status()
+        for frame in burst:
+            link.send(frame)
+        poll(lambda: sim.can_status()["rx"] >= before["rx"] + len(burst),
+             "the controller receives the burst")
+        after = sim.can_status()
+        t_off = int(sim.process_hang("off")["t_ns"])
+    spin_s = (t_off - t_spin) / 1e9
+    print(f"spin {spin_s * 1000:.1f} ms")
+    assert spin_s < SPIN_BOUND_S, \
+        f"the host held the spin up for {spin_s * 1000:.0f} ms: the node may be reset"
+    # Every frame of the burst reached the receive task: none was dropped on the modelled bus
+    # or in the receive FIFO, and nobody else sent a frame meanwhile.
+    assert after["rx"] - before["rx"] == len(burst)
+    assert (after["wire_overruns"], after["rx_fifo_overruns"]) == \
+        (before["wire_overruns"], before["rx_fifo_overruns"])
+    assert link.next() == NODE_CTS          # after the FF
+    assert link.next() == NODE_CTS          # after CF 16
+    link.send(cfs[BURST_CFS])
+    # The node answers in the order it receives: an answer to the TransferData would come first.
+    link.send(single_frame(TESTER_PRESENT))
+    assert link.next() == TESTER_PRESENT_ANSWER
+    check_padding([bytes(frame.data) for frame in link.received])
+
+
+def test_a_frame_the_full_queue_refuses_is_lost_counted_and_ends_its_reception(can_spec,
+                                                                               start_node):
+    """The receive task never waits on the diagnostic task's queue of 18 frames: a frame the
+    queue refuses is lost and counted (diag.task.rx_lost), the reception it belonged to ends
+    in lib/isotp with N_WRONG_SN at the next CF after the gap, without an answer, and the next
+    request is served (overflow_the_diag_queue() says how the queue is made to refuse frames,
+    and why the counts are exact)."""
+    node = start_ready(start_node, can_spec)
+    with RawLink(can_spec) as link:
+        overflow_the_diag_queue(node, link, can_spec)
+    stats = stop(node)
+    task = stats["diag"]["task"]
+    assert task["rx_lost"] == BURST_CFS + 1 - DIAG_RX_QUEUE_LENGTH
+    assert task["rx_high_water"] == DIAG_RX_QUEUE_LENGTH
+    assert task["tx_done_lost"] == 0
+    # The FF and CFs 1 to 17 from the queue, CF 25 and the TesterPresent after it.
+    assert counts(stats, "frames_in") == {"SF": 1, "FF": 1, "CF": DIAG_RX_QUEUE_LENGTH}
+    assert counts(stats, "rx_results") == {"OK": 1, "WRONG_SN": 1}
+    assert counts(stats, "ignored") == {}
+    assert counts(stats, "frames_out") == {"SF": 1, "FC_CTS": 2}
+    assert stats["diag"]["isotp"]["ff_indications"] == 1
+
+
+@pytest.mark.timing
+@pytest.mark.parametrize("can_spec", ["udp"], indirect=True)
+def test_the_diagnostic_task_takes_a_full_queue_two_events_a_tick(can_spec, start_node):
+    """The frames a full queue holds are taken at most 2 in a tick (APP_DIAG_EVENTS_PER_TICK):
+    with the 18 frames overflow_the_diag_queue() leaves in it, the task finds events left when
+    the tick's budget is used up, and waits for the next tick (counted in
+    diag.task.budget_waits). Without the cap it would take all 18 in one pass and never wait.
+    Timing: a host that held the node up for a tick after every second event would leave no
+    budget used up."""
+    node = start_ready(start_node, can_spec)
+    with RawLink(can_spec) as link:
+        overflow_the_diag_queue(node, link, can_spec)
+    task = stop(node)["diag"]["task"]
+    assert task["rx_lost"] == BURST_CFS + 1 - DIAG_RX_QUEUE_LENGTH
+    print("budget waits:", task["budget_waits"])
+    check_timing(task["budget_waits"] >= 1, "the diagnostic task never used its tick's budget up")
 
 
 @pytest.mark.timing
