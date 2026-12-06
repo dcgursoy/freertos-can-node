@@ -23,7 +23,9 @@
 #     UART1 as a TCP client of a listener on the host (tests/target/test_qemu_cm3.py: QEMU
 #     connects as it starts, and does not start without the listener), UART1's receive side
 #     (tests/target/test_link_cm3.py: node A counts the packets the test writes to it over that
-#     connection, and the bad blocks as bad), node A on a UDP bus through the CAN bridge
+#     connection, and the bad blocks as bad; tests/target/test_link_clear_order_cm3.py: a
+#     variant of node A built in tests/cm3 (<build>/test-node) that clears the receive flag
+#     after its reads stalls the link, node A does not), node A on a UDP bus through the CAN bridge
 #     (tests/target/test_bridged_telemetry_cm3.py: its telemetry read off the bus is UART1's
 #     stream, none lost across a pause of the bridge's reader), and the node scenarios
 #     (the node linked for slot A and for slot B, <build>/node: node A adopted for 40 s across the

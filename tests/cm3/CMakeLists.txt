@@ -69,6 +69,36 @@ foreach(fault no_select_table slot_write)
     fcn_target_defaults(${target} NO_COVERAGE)
 endforeach()
 
+# The node with a fault in UART1's receive interrupt, for tests/target/test_link_clear_order_cm3.py:
+# FCN_CM3_FAULT_RX_CLEAR_LATE (platform/cm3/cm3_can.c, UART1_RX_Handler) clears INTSTATUS.RX
+# after the loop that reads DATA instead of before it, the order the handler's rule forbids, so
+# that the test shows the stall the rule prevents. Node A otherwise: the node's own objects, linked
+# for slot A as the node is (platform/cm3/CMakeLists.txt), with cm3_can.c compiled here with the
+# fault, so the linker never takes fcn_cm3_node's copy (an archive member is linked only for a
+# symbol that nothing before it defines) and the shipped node is not changed by a byte.
+# <build>/test-node/fcn_node_cm3_fault_rx_clear_late_a.elf, and its raw payload .bin.
+set(target fcn_node_cm3_fault_rx_clear_late_a)
+add_executable(${target} $<TARGET_OBJECTS:fcn_node_cm3_objects>
+                         "${CMAKE_SOURCE_DIR}/platform/cm3/cm3_can.c")
+target_compile_definitions(${target} PRIVATE FCN_CM3_FAULT_RX_CLEAR_LATE)
+target_link_libraries(${target} PRIVATE fcn_cm3_startup
+    "-Wl,--start-group" fcn_app fcn_cm3_node fcn_cm3_board freertos_kernel "-Wl,--end-group"
+    fcn_build_id)
+target_link_options(${target} PRIVATE "-T${FCN_CM3_LD_DIR}/image_a.ld"
+                    "-Wl,-Map=${CMAKE_BINARY_DIR}/test-node/${target}.map"
+                    "-Wl,--undefined=fcn_txq_layout")
+set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
+             "${FCN_CM3_LD_DIR}/image_a.ld" "${FCN_CM3_LD_DIR}/image.ld")
+set_target_properties(${target} PROPERTIES
+    SUFFIX ".elf"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-node")
+add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND "${CMAKE_OBJCOPY}" -O binary $<TARGET_FILE:${target}>
+            "${CMAKE_BINARY_DIR}/test-node/${target}.bin"
+    COMMENT "Raw payload ${target}.bin"
+    VERBATIM)
+fcn_target_defaults(${target} NO_COVERAGE)
+
 # The FreeRTOS self-test (rtos_selftest.c) and the CAN stand-in's own test (can_selftest.c): the
 # node's platform layer under the kernel, at 0x0 in place of the bootloader (ld/boot.ld), which
 # QEMU loads with -kernel; run by tests/target/test_rtos_selftest_cm3.py and

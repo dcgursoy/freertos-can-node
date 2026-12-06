@@ -355,6 +355,13 @@ holds the interrupt line at INTSTATUS.RX and offers its next byte only once DATA
 so clearing after the reads would wipe the flag of a byte that arrived in between and stall the
 link for good (cm3_can.c says why, in the handler). QEMU paces the sender by the guest's reads:
 a byte waits in the socket until DATA has been read, so nothing overruns.
+[tests/target/test_link_clear_order_cm3.py](../tests/target/test_link_clear_order_cm3.py) keeps
+the order a regression check: a variant of node A built with `FCN_CM3_FAULT_RX_CLEAR_LATE`
+(tests/cm3/CMakeLists.txt; the shipped node is not changed by a byte) clears after its reads,
+and within three starts of ten rounds of 50 FRAME_IN packets it stalls, counting fewer than 50,
+with a byte held in DATA, INTSTATUS.RX clear and IRQ 2 neither pending nor active; the shipped
+node counts all 50 of every round of three starts. Where the race falls is the host's: on a
+laptop, 66 of 70 starts of the variant stalled in their first round and one not in ten.
 [tests/target/test_link_cm3.py](../tests/target/test_link_cm3.py) is the host's end of the link
 itself (a TCP listener, no bridge): 500 FRAME_IN packets written in one go are each counted
 once, and one bad block of each kind (CRC, cut short, unknown type, wrong length, overlong) is
@@ -541,14 +548,15 @@ and runs every test labelled for the target, in two parts:
    against each other, the high-water mark of a known 600-byte frame, every fatal path); the CAN
    stand-in's test; UART1 as a TCP client of a listener on the host (QEMU connects as it starts,
    and does not start without the listener); UART1's receive side, node A counting the packets
-   the test writes to it over that connection, and the bad blocks as bad; node A's telemetry read
-   from a UDP bus through the bridge, equal frame for frame to UART1's stream, none lost across
-   a 2 s pause of the bridge's reader; and the node scenarios: node A adopted for 40 s of guest
-   time across the tick wrap, its mirror decoded with the DBC and E2E, its stacks by both methods
-   within 64 B, its build id the ELF's, nothing received on UART1 without a bridge; node B
-   staged, confirmed after its window and started confirmed after a power-off; a faulting trial
-   rolled back behind node A. The flash files are made by the host's flash tool (the release
-   preset's, which the script builds).
+   the test writes to it over that connection, and the bad blocks as bad; a variant of node A
+   that clears the receive interrupt's flag after its reads stalling the link where node A does
+   not; node A's telemetry read from a UDP bus through the bridge, equal frame for frame to
+   UART1's stream, none lost across a 2 s pause of the bridge's reader; and the node scenarios:
+   node A adopted for 40 s of guest time across the tick wrap, its mirror decoded with the DBC
+   and E2E, its stacks by both methods within 64 B, its build id the ELF's, nothing received on
+   UART1 without a bridge; node B staged, confirmed after its window and started confirmed after
+   a power-off; a faulting trial rolled back behind node A. The flash files are made by the
+   host's flash tool (the release preset's, which the script builds).
 
 A test asserts what happened, never how long it took, and waits for an outcome with a timeout far
 above what it needs. Without the cross toolchain, newlib or QEMU the script says so and exits 0;

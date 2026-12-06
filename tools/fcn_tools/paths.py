@@ -93,5 +93,12 @@ def cm3_node(slot: str, suffix: str = ".bin") -> Path:
     return build_root() / "cm3" / "node" / f"fcn_node_cm3_{slot}{suffix}"
 
 
+def cm3_fault_node(fault: str, suffix: str = ".bin") -> Path:
+    """A fault-injection variant of node A of the cm3 build (tests/cm3/CMakeLists.txt): `fault`
+    rx_clear_late; ".bin" the raw payload to pack, ".elf" the program. For the target tests
+    only."""
+    return build_root() / "cm3" / "test-node" / f"fcn_node_cm3_fault_{fault}_a{suffix}"
+
+
 def results_dir() -> Path:
     return REPO_ROOT / "results"

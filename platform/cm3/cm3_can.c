@@ -116,15 +116,12 @@ void UART1_RX_Handler(void)
     cm3_link_packet_t packet;
 
     /* THE ORDER IS A RULE: clear INTSTATUS.RX first, then read DATA while STATE.RXFULL. QEMU's
-     * model (cm3_regs.h, The interrupts) holds the line at INTSTATUS.RX and offers its next byte
-     * only once DATA has been read. Read first and clear after, and a byte that arrives between
-     * the last read and the clear has its INTSTATUS.RX cleared with RXFULL still set: the line
-     * stays low, the model offers nothing more, and the link is dead for good. A probe of M8's
-     * design stage measured exactly that with the other order: the link stalled, 0 of 50 acked.
-     * Cleared first, a byte that arrives during or after the loop sets INTSTATUS.RX again and
-     * the interrupt comes back; at worst it finds RXFULL clear and reads nothing. */
+     * model (cm3_regs.h, The interrupts) offers its next byte only once DATA has been read.
+     * Cleared after the loop, a byte that comes between the last read of STATE and the clear sits
+     * in DATA with its flag wiped and the link dies (a design-stage probe: 0 of 50 acked). */
+#ifndef FCN_CM3_FAULT_RX_CLEAR_LATE /* a test variant's fault (tests/cm3/CMakeLists.txt) */
     UART_INTSTATUS(UART1_BASE) = UART_INTSTATUS_RX;
-
+#endif
     while ((UART_STATE(UART1_BASE) & UART_STATE_RXFULL) != 0U) {
         const uint8_t byte = (uint8_t)UART_DATA(UART1_BASE);
         const cm3_link_result_t result = cm3_link_decoder_push(&s_link_rx, byte, &packet);
@@ -138,6 +135,9 @@ void UART1_RX_Handler(void)
             /* a byte inside a block, or an empty block: nothing to count */
         }
     }
+#ifdef FCN_CM3_FAULT_RX_CLEAR_LATE /* the rule broken: tests/target/test_link_clear_order_cm3.py */
+    UART_INTSTATUS(UART1_BASE) = UART_INTSTATUS_RX;
+#endif
 }
 
 /* ------------------------------------------------------------------------------ the controller */
