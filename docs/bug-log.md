@@ -6,7 +6,10 @@ honest:
 1. An entry exists only if a test actually failed because of the bug. Design changes, tooling
    problems and review remarks that no test backs up are not listed here.
 2. An entry is written together with the fix, with the output of the failing test saved under
-   `docs/buglog/<id>/failing-output.txt`.
+   `docs/buglog/<id>/failing-output.txt`. That file is the record of a run, not a document kept
+   current, and so are the outputs quoted in the entries: a `file:line` in them is a line of the
+   sources that run used, which the entry names. The tests move as the sources grow, so find a
+   check by the name of its test, which the output gives with the line.
 3. Every entry carries `reintroduce.patch`, which puts the bug back into the current sources,
    and one or more `test*.sh`: the test that caught the bug and, where one was added with the
    fix, the regression test. `scripts/buglog-verify.sh` works on a scratch copy: it requires
@@ -73,7 +76,8 @@ system test that found the bug stays as it was.
 [patch that re-creates the bug](buglog/001-stack-report-after-shutdown/reintroduce.patch).
 The verification runs both the system test that found the bug (`test.sh`) and the regression
 self-test (`test-regression.sh`) against the patch. The bug was found and fixed before the
-repository's first commit, so no commit contains it; the patch is the way to see it fail.
+repository's first commit, so no commit contains it; the patch is the way to see it fail. The
+line number in the failing output is that of `tests/system/test_smoke.py` in `7a347ab`.
 
 ---
 
@@ -210,7 +214,7 @@ of bug 005, the second frame of that test waits for the bus instead of being pla
 advance, so the comparison this fix changed no longer decides its outcome.
 `test_a_received_frame_placed_at_the_instant_of_a_short_never_passes`, next to it, first polls
 at the frame's start of frame, so that the frame is on the timeline at the instant of the
-short. It is the test that fails with `reintroduce.patch` now:
+short. It is the test that fails with `reintroduce.patch` since the fix of 005:
 
 ```
 tests/unit/test_can_ctrl.c:1481:test_a_received_frame_placed_at_the_instant_of_a_short_never_passes:FAIL: Expected 1006000 Was 1106000:next wake-up
@@ -219,7 +223,9 @@ tests/unit/test_can_ctrl.c:1481:test_a_received_frame_placed_at_the_instant_of_a
 **Evidence.** [failing output](buglog/004-fault-at-the-start-of-a-queued-frame/failing-output.txt)
 (the original test, before the fix of 005),
 [patch that re-creates the bug](buglog/004-fault-at-the-start-of-a-queued-frame/reintroduce.patch).
-The bug never reached a commit.
+The bug never reached a commit. The patch changes only `lib/can/can_ctrl.c`, so the failing
+output and the first excerpt above cite the lines of `tests/unit/test_can_ctrl.c` in `a4039fa`,
+the commit with the fix; the second excerpt cites them in `9b0b287`, the fix of 005.
 
 ---
 
@@ -274,7 +280,9 @@ the wall clock.
 **Evidence.** [failing output](buglog/005-received-frames-ahead-of-the-mailboxes/failing-output.txt),
 [patch that re-creates the bug](buglog/005-received-frames-ahead-of-the-mailboxes/reintroduce.patch).
 The verification runs the unit test (`test.sh`) and the system test (`test-flood.sh`). The bug
-is in commit `a4039fa`.
+is in commit `a4039fa`. The failing output cites the lines of the tests in `9b0b287`, the
+commit with the fix; it was saved before that commit changed `tools/fcn_tools/bus.py`, so
+`bus.py:115` is the assertion of `status_gaps()` as it was in `a4039fa`.
 
 ---
 
@@ -342,7 +350,8 @@ the look moved ahead of the hold point and the take, as in the first version of 
 output](buglog/006-abort-took-back-frames-loaded-after-it/failing-output.txt), [patch that
 re-creates the bug](buglog/006-abort-took-back-frames-loaded-after-it/reintroduce.patch). The
 patch removes the comparison with the abort mark, so the abort empties the whole ring again.
-The bug is in commit `a4039fa`.
+The bug is in commit `a4039fa`. The failing output and the excerpt above cite the lines of
+`tests/platform/test_posix_can.c` in `9b0b287`, the commit with the fix.
 
 ---
 
@@ -470,7 +479,8 @@ all ten runs, with no tick dropped in the span in nine of them (a plain failure)
 [patch that re-creates the bug](buglog/007-receive-fifo-overran-at-1-mbit/reintroduce.patch).
 The patch sets the batch back to 16 and removes the compile-time check, which would otherwise
 refuse that value. The verification runs the system test (`test.sh`). The bug is in commit
-`a4039fa`.
+`a4039fa`. The failing output, saved again when the test changed, cites the lines of
+`tests/system/test_node_errors.py` in `6884cae`.
 
 ---
 
@@ -524,7 +534,8 @@ checks the counting in the UDP backend.
 **Evidence.** [failing output](buglog/008-lost-transport-went-unnoticed/failing-output.txt),
 [patch that re-creates the bug](buglog/008-lost-transport-went-unnoticed/reintroduce.patch).
 The patch makes the hardware thread's handler of transport failures return at once. The bug is
-in commit `a4039fa`.
+in commit `a4039fa`. The failing output cites the lines of `tests/system/test_node_errors.py` in
+`9b0b287`, the commit with the fix.
 
 ---
 
@@ -727,7 +738,8 @@ still covers a failed exec end to end: the lock is taken back and the hand-off i
 [patch that re-creates the bug](buglog/010-image-found-files-still-locked/reintroduce.patch).
 The patch takes the `flock(LOCK_UN)` out of `posix_retained_unlock()` and
 `posix_flash_unlock()`, so that the locks go only with the last reference to their
-descriptions, as in `1bd6024`. The bug is in commit `1bd6024`.
+descriptions, as in `1bd6024`. The bug is in commit `1bd6024`. The failing output cites the
+lines of the tests in `ad7937d`, the commit with the fix.
 
 ---
 
@@ -886,7 +898,9 @@ Dropped ticks on an idle machine are a separate, open matter.
 [patch that re-creates the bug](buglog/011-made-up-tick-one-too-many/reintroduce.patch). The
 patch puts HEAD's give-back into posix_tick_plan.c: the sleep after a raise goes to the boundary
 of `max(counted, expected) + 1`, and the check at the boundary is taken out. The verification
-runs both tests against it. The bug is in commits `7a347ab` to `972fb22`.
+runs both tests against it. The bug is in commits `7a347ab` to `972fb22`. The failing output
+cites the lines of `tests/platform/test_posix_tick_plan.c` in `7de1f51`, the commit with the
+fix.
 
 ---
 
@@ -1154,7 +1168,8 @@ without the closes of its orderly end, which the tests of the ends that close in
 The patch takes the releases out again: the unlocks before the three `_exit()` calls, the
 `flock(LOCK_UN)` of the two closes, and the payload's close. The verification runs the two
 Unity tests, `wdg_selftest retained`, `flash_selftest end-while-writing guard` and the eight
-system tests against it. The bug is in commits `934df0f` to `facab85`.
+system tests against it. The bug is in commits `934df0f` to `facab85`. The failing output
+cites the lines of the tests in `28d8f7a`, the commit with the fix.
 
 ---
 
@@ -1202,4 +1217,6 @@ it.
 **Evidence.** [failing output](buglog/013-small-enums-read-as-int/failing-output.txt) (the
 verification's run with the patch),
 [patch that re-creates the bug](buglog/013-small-enums-read-as-int/reintroduce.patch). The bug
-is in commits `8dae382` to `38f10c2`.
+is in commits `8dae382` to `38f10c2`. The patch changes the test itself, so the failing output
+and the excerpt above cite the lines of `tests/unit/test_e2e_sm.c` with the patch applied to
+`6473973`, the commit with the fix; line 163 is the same in `38f10c2`.
