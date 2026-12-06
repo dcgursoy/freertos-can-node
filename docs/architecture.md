@@ -26,7 +26,7 @@ The messages themselves are described in [can-protocol.md](can-protocol.md), the
   bus ──> can_io (can_rx) ──> TESTER_Command check (command.c) ──> telemetry switch ──> process
                                                               └──> clear requests ──> health
 
-  sensor, process, can_rx, can_tx ──(alive indications)──> watchdog manager (lib/wdgm), run by health
+  sensor, process, can_rx, can_tx, diag, flash ──(alive indications)──> watchdog manager (lib/wdgm), run by health
   health ──(kick, while the manager allows it)──> hardware watchdog (plat_wdg.h) ──> reset if not kicked
 
   bootloader's hand-off (plat_retained.h) ──> app_start: ActiveSlot, BMS_BootInfo, UPDATE_ROLLBACK
@@ -159,7 +159,7 @@ response-time analysis below holds for any fixed priorities and is the verdict.
 | `process` | `health` | a FreeRTOS queue of 32 verdicts on the samples (`fault_verdict_t`, 8 bytes: two masks and the count of clear requests the processing task read as it posted the verdict, [app/fault.h](../app/fault.h)), statically allocated; the processing task never waits for room, a lost verdict is counted (`process.verdicts_lost`) | the DTCs have one owner, the health task; the processing task judges each sample where the data is and hands over the verdict in its order, so that the debouncing counts samples, and the count tells the health task which verdicts came after a clear request. The owner sits below `can_tx`: the DTC work in the processing task would have added to `can_tx`'s response time, which the analysis below does not allow (see [the task table](#the-result-for-the-nodes-task-table)) |
 | `health` | `process` | the summary of the DTCs (`fault_summary_t`), written after every health period and read once per sample in critical sections | PackFaultActive and PackState FAULT follow the faults active in the summary; a few words, like the telemetry switch |
 | `can_rx` | `process`, `health` | the count of clear requests of TESTER_Command, written and read in critical sections | the processing task tags each verdict with it, and the health task carries out a clear once per new count (`command_rx_t.clear_requests`), before the first verdict that carries it |
-| `sensor`, `process`, `can_rx`, `can_tx` | `health` | alive indications to the watchdog manager ([lib/wdgm](../lib/wdgm/wdgm.h)), one lock-free atomic addition each | a task that hangs stops counting; the health task examines the counts once per period and kicks the hardware watchdog only while the manager allows it |
+| `sensor`, `process`, `can_rx`, `can_tx`, `diag`, `flash` | `health` | alive indications to the watchdog manager ([lib/wdgm](../lib/wdgm/wdgm.h)), one lock-free atomic addition each | a task that hangs stops counting; the health task runs a supervision cycle once per period, which examines each task's count at the end of its reference cycle (one period; six for the flash task, SUPERVISION in [app/app.c](../app/app.c) and [the watchdogs in the node](faults.md#the-watchdogs-in-the-node)), and kicks the hardware watchdog only while the manager allows it |
 | bootloader | every task | the hand-off (`plat_boot_handoff()`), read once by `app_start()` before the scheduler starts and constant after | written before the image runs, read-only while it runs: no lock |
 | `health` | `flash` | a task notification bit, once per run when the trial has run 5 s in good health | one request and no data: the slot to confirm is the hand-off's, which both tasks read |
 | `flash` | `health` | the result of the confirm (`boot_status_t` and a flag), and whether the tester's routine confirmed the trial, written and read in critical sections | a few words; the health task takes them in its next period and updates the confirm's state (BMS_BootInfo) |
@@ -225,7 +225,7 @@ Every kernel object of the application is allocated statically (`xTaskCreateStat
 | BMS_Heartbeat 0x030 | sensor | first thing in every period, 10 ms | no |
 | BMS_CellVoltages1/2 0x040/0x041 | process | every sample with cells, 20 ms | yes |
 | BMS_Temperatures 0x050 | process | every sample with temperatures, 100 ms | yes |
-| BMS_TaskStats 0x600 | health | every 200 ms (the odd health periods), round robin over can_rx, sensor, process, can_tx, health, flash, IDLE | no |
+| BMS_TaskStats 0x600 | health | every 200 ms (the odd health periods), round robin over can_rx, sensor, process, can_tx, health, flash, IDLE, diag (TaskIndex 0 to 7, `s_stats_tasks` in [app/app.c](../app/app.c)), so each task's frame comes every 1.6 s | no |
 | BMS_NodeInfo 0x610 | health | every second | no |
 | BMS_BootInfo 0x611 | health | every second, 200 ms after BMS_NodeInfo | no |
 | BMS_Pong 0x6F1 | can_rx | for every ping | no |
@@ -455,9 +455,10 @@ as app/task_table.c applies them:
   - `can_tx`: at most one pass per frame that ends on the bus (the transmit-done of one of the
     node's frames, or the pong that a ping makes `can_rx` queue), one for `sensor` and `process`
     together (it runs only once both have blocked), two for `health` (which is below it, so each
-    publish wakes it at once, and BMS_TaskStats and BMS_NodeInfo can fall into one period) and
-    one timeout of its wait: 26 passes of 13 µs. A load and a transmit-done for each of the
-    node's frames that ends, and a load for each of its 3 mailboxes: 47 events of 3 µs. 479 µs.
+    publish wakes it at once, and a period publishes BMS_Fault and at most one of BMS_TaskStats,
+    BMS_NodeInfo and BMS_BootInfo) and one timeout of its wait: 26 passes of 13 µs. A load and a
+    transmit-done for each of the node's frames that ends, and a load for each of its 3
+    mailboxes: 47 events of 3 µs. 479 µs.
 
   A busy period of a lower task begins with no work of theirs left over, so all they do in it
   is caused within it, at most one budget per 1000 µs: the interference the analysis charges is
@@ -615,12 +616,16 @@ Priority order (a higher number is more urgent)
   diag         3  sporadic   10000   10000  1270     0  25   5787   4213  1/1  meets
   health       2  periodic  100000  100000  5466     0   5  44913  55087  1/1  meets
   flash        1  sporadic  100000  100000  4145     0   0  69939  30061  1/1  meets
+Blocking by lower-priority tasks (priority inheritance):
+  can_tx: B = 30, once per resource: health non-preemptive 20, pack held by health 10
 
 Verdict: schedulable: every task meets its deadline
 ```
 
-(An excerpt; the report also lists the blocking of every task and the analysis with
-deadline-monotonic priorities, under which the set is schedulable too.) Both bounds are not
+(An excerpt; the report also lists the blocking of the other tasks and the analysis with
+deadline-monotonic priorities, under which the set is schedulable too.
+tests/python/test_doc_sched_report.py checks the excerpt and the blocking of `can_tx` stated
+below against the report for the table the release node writes.) Both bounds are not
 applicable, as expected for this table: the sensor task's deadline is shorter than its period,
 the processing task has release jitter, the critical sections and the pack mutex mean blocking,
 and `can_tx` breaks rate-monotonic order. The response-time analysis is the verdict: with the
@@ -628,25 +633,35 @@ design budgets, every task meets its deadline. The smallest margin relative to i
 `can_tx`'s, 2 of 1000 µs (37 in phase 2, 27 in phase 3, 22 in phase 4: the 10 µs added to the
 processing task's budget in phase 3 are 10 µs more of `can_tx`'s response, in phase 4 the flash
 task's critical sections add 5 µs to its blocking, and in phase 5 the diagnostic task's pass adds
-13 µs to its budget and the pack mutex held by `health` decides its blocking, 30 µs). That margin
-is as thin as it can be: any more work above `diag` would make `can_tx` miss its deadline in the
-analysis, which is why the diagnostic task is below it, and why its frames wake `can_tx` only when
-nothing else will. Most of `can_tx`'s 492 µs is what its passes cost whatever they carry: 351 µs,
-13 µs for each of 27. The analysis adds up
-the non-preemptive stretches of the lower-priority tasks (`can_tx`: the health task's 20 µs and
-the flash task's 5 µs, B = 25), the smaller of its two sums; on one processor a job can be
-blocked by only one of them, the one running when it arrives, so 20 µs would be the bound here
-and the 5 µs are a pessimism of the analysis. The processing task's response, 2484 µs from the
-tick, is mostly the 2000 µs of release jitter that the sensor task's deadline allows it. The
-health task's response, 44913 µs, is under half of its period (19907 µs before phase 5), and the
-flash task's, 69939 µs from its release, under three quarters of its: CPU time only, before its
-waits for the part. The diagnostic task's, 5787 µs, is the bound of P2server's budget it needs
-(10 ms). The health task's longer response moves the examinations of the watchdog manager by up to
-45 ms; the bounds of the entities (SUPERVISION in [app/app.c](../app/app.c), [faults.md](faults.md))
-were checked against it, and the processing task's upper bound went from 20 to 21. The largest blocking
-term, 20 µs, is the health task's scheduler suspension, which the analysis counts against the
-interrupts as well, a pessimistic choice for `vTaskSuspendAll()`, which does not mask
-interrupts.
+13 µs to its budget, the diagnostic task's critical sections raise its blocking from 25 to 30 µs,
+and the longer response takes one more CAN interrupt, 2 µs). That margin is as thin as it can be: any more work
+above `diag` would make `can_tx` miss its deadline in the analysis, which is why the diagnostic
+task is below it, and why its frames wake `can_tx` only when nothing else will. Most of
+`can_tx`'s 492 µs is what its passes cost whatever they carry: 351 µs, 13 µs for each of 27.
+Its blocking is the smaller of the analysis's two sums, which are equal here. Once per
+lower-priority task: the diagnostic task's critical section, 5 µs, the health task's suspension
+of the scheduler, 20 µs, and the flash task's critical section, 5 µs. Once per resource: the
+longest non-preemptive stretch, the health task's 20 µs, and the longest hold of the pack mutex
+by a lower-priority task, the health task's 10 µs, which delays `can_tx` because `process`, above
+it, takes that mutex: while `process` waits for it, `health` inherits its priority and runs above
+`can_tx` (push-through blocking). So B = 30. The rule is safe, not tight. In the model a job of
+`can_tx` waits for nothing, so after it arrives no lower-priority task runs before it completes
+unless it inherits a higher priority: a non-preemptive stretch delays the job only if it is
+running when the job arrives. And the health task never suspends the scheduler while it holds
+the pack mutex (it takes the mutex only to copy the pack state, [app/app.c](../app/app.c)). The
+worst case of the model is therefore the larger of the suspension, 20 µs, and a critical section
+of `diag` that `can_tx` arrives in while a preempted `health` holds the mutex, 5 + 10 µs: 20 µs,
+and 10 of the 30 µs are a pessimism of the analysis. The processing task's response, 2484 µs
+from the tick, is mostly the 2000 µs of release jitter that the sensor task's deadline allows
+it. The health task's response, 44913 µs, is under half of its period (19907 µs before phase
+5), and the flash task's, 69939 µs from its release, under three quarters of its: CPU time
+only, before its waits for the part. The diagnostic task's, 5787 µs, is the bound of
+P2server's budget it needs (10 ms). The health task's longer response moves the examinations
+of the watchdog manager by up to 45 ms; the bounds of the entities (SUPERVISION in
+[app/app.c](../app/app.c), [faults.md](faults.md)) were checked against it, and the processing
+task's upper bound went from 20 to 21. The largest blocking term, 20 µs, is the health task's
+scheduler suspension, which the analysis counts against the interrupts as well, a pessimistic
+choice for `vTaskSuspendAll()`, which does not mask interrupts.
 
 ### The model, and where the POSIX port leaves it
 
