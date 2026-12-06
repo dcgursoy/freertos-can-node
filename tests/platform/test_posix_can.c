@@ -16,8 +16,18 @@
  * the hardware thread's own steps matters, the test stops the thread at its hold point
  * (posix_can_test_hold_before_take(), which this program wraps at link time) rather than
  * hoping that the host runs it at the right moment.
+ *
+ * The program is linked with --wrap=posix_monotonic_ns (CMakeLists.txt), so every call of
+ * posix_monotonic_ns() from another file goes through the test (the clock of the test, below).
+ * That is every reading of the clock in posix_can.c: its start and stop times, the time of a
+ * pass of the hardware thread, the lateness figures and the end of a pass. (posix_clock.c's
+ * own calls are not redirected, nor the trace's clock; neither is read by what is checked.)
+ * It is the real clock unless a test holds it; then the test alone decides what each of those
+ * readings is, which makes the host's lateness figures exact. The test's own waits always use
+ * the real clock. The thread's sleep (--wrap=ppoll) is seen by the test as well.
  */
 #include <poll.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -47,6 +57,101 @@ static bool s_witness_open;
 static int s_sim_client = -1;
 static uint16_t s_sim_port;
 static uint8_t s_chain_state; /* the state of the last state event taken */
+static char s_spec[32];       /* the controller's transport, as setUp() started it */
+
+/* ------------------------------------------------------------------- the clock of the test */
+
+uint64_t __real_posix_monotonic_ns(void);
+uint64_t __wrap_posix_monotonic_ns(void);
+
+/* Whether a test holds the clock, and where. The time is stored before the flag is set. */
+static atomic_bool s_clock_held;
+static _Atomic uint64_t s_clock_ns;
+
+/* How long a pass of the hardware thread runs on the held clock. A pass reads the time first
+ * (s_pass_ns in posix_can.c, after its ppoll()); every later reading in the same pass is this
+ * much after it, as if the pass took that long to run. Then a figure taken at the wrong one of
+ * the two moments, the start of the pass or a later one, is off by exactly this much. */
+static _Atomic uint64_t s_pass_run_ns;
+
+/* Per thread: whether it has read the held clock since its last ppoll(). Only the hardware
+ * thread sleeps in ppoll(); the test's own thread reads the held clock only to start and to
+ * stop the controller, and tearDown() starts it afresh. */
+static _Thread_local bool s_pass_begun;
+
+uint64_t __wrap_posix_monotonic_ns(void)
+{
+    uint64_t now_ns;
+
+    if (!atomic_load(&s_clock_held)) {
+        now_ns = __real_posix_monotonic_ns();
+    } else if (!s_pass_begun) {
+        s_pass_begun = true;
+        now_ns = atomic_load(&s_clock_ns);
+    } else {
+        now_ns = atomic_load(&s_clock_ns) + atomic_load(&s_pass_run_ns);
+    }
+
+    return now_ns;
+}
+
+/* Hold the clock at `when_ns`, or move the held clock on to it. The controller requires that
+ * its times never go backwards: `when_ns` has to be no earlier than any time it was given,
+ * the run time of a pass included. */
+static void hold_clock(uint64_t when_ns)
+{
+    atomic_store(&s_clock_ns, when_ns);
+    atomic_store(&s_clock_held, true);
+}
+
+/* The real time, for the test's own waits: a held clock would make them wait for ever. */
+static uint64_t real_ns(void)
+{
+    return __real_posix_monotonic_ns();
+}
+
+/* The hardware thread's sleeps. The program is also linked with --wrap=ppoll, and the thread's
+ * wait at the end of each pass is the only ppoll() in it: the test sees how long the thread
+ * asked to sleep, which on a held clock is exact too. With _FORTIFY_SOURCE, GCC may call glibc's
+ * checking name __ppoll_chk() instead (the asan build here does), wrapped the same way. */
+int __real_ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout,
+                 const sigset_t *sigmask);
+int __wrap_ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout,
+                 const sigset_t *sigmask);
+int __real___ppoll_chk(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout,
+                       const sigset_t *sigmask, size_t fds_len);
+int __wrap___ppoll_chk(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout,
+                       const sigset_t *sigmask, size_t fds_len);
+
+static _Atomic uint64_t s_last_sleep_ns; /* the timeout of the latest ppoll() */
+static _Atomic uint64_t s_sleeps;        /* the ppoll() calls so far, counted after the above */
+
+static void note_sleep(const struct timespec *timeout)
+{
+    if (timeout != NULL) {
+        atomic_store(&s_last_sleep_ns,
+                     ((uint64_t)timeout->tv_sec * 1000000000ULL) + (uint64_t)timeout->tv_nsec);
+    }
+
+    /* The next reading of the clock by this thread starts its next pass. Set before the count,
+     * so that a test that has seen the count also finds the next pass starting afresh. */
+    s_pass_begun = false;
+    (void)atomic_fetch_add(&s_sleeps, 1U);
+}
+
+int __wrap_ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout,
+                 const sigset_t *sigmask)
+{
+    note_sleep(timeout);
+    return __real_ppoll(fds, nfds, timeout, sigmask);
+}
+
+int __wrap___ppoll_chk(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout,
+                       const sigset_t *sigmask, size_t fds_len)
+{
+    note_sleep(timeout);
+    return __real___ppoll_chk(fds, nfds, timeout, sigmask, fds_len);
+}
 
 /* The hold point's states: the test moves OFF -> ARMED and HELD -> RELEASED, the hardware
  * thread ARMED -> HELD and, if the test never releases it, HELD -> EXPIRED. */
@@ -56,13 +161,12 @@ static atomic_int s_hold;
 void setUp(void)
 {
     const uint16_t base = test_bus_fresh_base_port();
-    char spec[32];
 
     atomic_store(&s_hold, HOLD_OFF);
-    (void)snprintf(spec, sizeof(spec), "udp:%u", (unsigned int)base);
+    (void)snprintf(s_spec, sizeof(s_spec), "udp:%u", (unsigned int)base);
     s_error[0] = '\0';
     s_chain_state = PLAT_CAN_ERROR_ACTIVE;
-    TEST_ASSERT_TRUE_MESSAGE(posix_can_start(spec, BITRATE, s_error, sizeof(s_error)), s_error);
+    TEST_ASSERT_TRUE_MESSAGE(posix_can_start(s_spec, BITRATE, s_error, sizeof(s_error)), s_error);
     TEST_ASSERT_TRUE_MESSAGE(can_backend_udp_open(&s_peer, base, s_error, sizeof(s_error)),
                              s_error);
     s_peer_open = true;
@@ -72,7 +176,12 @@ void tearDown(void)
 {
     /* A test that failed while the thread was held lets it go, or the stop would wait. */
     atomic_store(&s_hold, HOLD_OFF);
+    /* The thread reads the clock until it has been stopped: only then is it let go. The next
+     * start reads the real clock again and begins a model of its own. */
     posix_can_stop();
+    atomic_store(&s_clock_held, false);
+    atomic_store(&s_pass_run_ns, 0U);
+    s_pass_begun = false;
 
     if (s_peer_open) {
         s_peer.close(&s_peer);
@@ -96,7 +205,7 @@ static void nap(void)
 
 static uint64_t deadline_ns(void)
 {
-    return posix_monotonic_ns() + ((uint64_t)WAIT_MS * 1000000ULL);
+    return real_ns() + ((uint64_t)WAIT_MS * 1000000ULL);
 }
 
 static can_frame_t make_frame(uint32_t id, uint8_t flags, uint8_t dlc, uint8_t seed)
@@ -230,7 +339,7 @@ static plat_can_event_t next_event(void)
     plat_can_event_t event;
     bool taken = take_event(&event);
 
-    while (!taken && (posix_monotonic_ns() < deadline)) {
+    while (!taken && (real_ns() < deadline)) {
         nap();
         taken = take_event(&event);
     }
@@ -267,7 +376,7 @@ static plat_can_rx_t next_rx(void)
     plat_can_rx_t received;
     bool taken = plat_can_rx(&received);
 
-    while (!taken && (posix_monotonic_ns() < deadline)) {
+    while (!taken && (real_ns() < deadline)) {
         nap();
         taken = plat_can_rx(&received);
     }
@@ -283,7 +392,7 @@ static void wait_for_state(uint8_t state)
 
     plat_can_get_status(&status);
 
-    while ((status.state != state) && (posix_monotonic_ns() < deadline)) {
+    while ((status.state != state) && (real_ns() < deadline)) {
         nap();
         plat_can_get_status(&status);
     }
@@ -298,7 +407,7 @@ static void wait_for_rec(uint16_t rec)
 
     plat_can_get_status(&status);
 
-    while ((status.rec != rec) && (posix_monotonic_ns() < deadline)) {
+    while ((status.rec != rec) && (real_ns() < deadline)) {
         nap();
         plat_can_get_status(&status);
     }
@@ -313,12 +422,24 @@ static void wait_for_model_rx(uint64_t count)
     const uint64_t deadline = deadline_ns();
     uint64_t delivered = sim_number(sim("can.status"), "rx");
 
-    while ((delivered != count) && (posix_monotonic_ns() < deadline)) {
+    while ((delivered != count) && (real_ns() < deadline)) {
         nap();
         delivered = sim_number(sim("can.status"), "rx");
     }
 
     TEST_ASSERT_EQUAL_UINT64(count, delivered);
+}
+
+/* Wait until the hardware thread has gone to sleep `count` times in all (s_sleeps). */
+static void wait_for_sleeps(uint64_t count)
+{
+    const uint64_t deadline = deadline_ns();
+
+    while ((atomic_load(&s_sleeps) < count) && (real_ns() < deadline)) {
+        nap();
+    }
+
+    TEST_ASSERT_TRUE_MESSAGE(atomic_load(&s_sleeps) >= count, "the thread did not sleep");
 }
 
 static void assert_nothing_was_lost_on_the_way_to_the_driver(void)
@@ -345,7 +466,7 @@ void __wrap_posix_can_test_hold_before_take(void)
         const uint64_t deadline = deadline_ns();
         int held = HOLD_HELD;
 
-        while ((atomic_load(&s_hold) == HOLD_HELD) && (posix_monotonic_ns() < deadline)) {
+        while ((atomic_load(&s_hold) == HOLD_HELD) && (real_ns() < deadline)) {
             nap();
         }
 
@@ -364,7 +485,7 @@ static void hold_the_thread(void)
 
     atomic_store(&s_hold, HOLD_ARMED);
 
-    while ((atomic_load(&s_hold) != HOLD_HELD) && (posix_monotonic_ns() < deadline)) {
+    while ((atomic_load(&s_hold) != HOLD_HELD) && (real_ns() < deadline)) {
         nap();
     }
 
@@ -1182,7 +1303,7 @@ static void test_a_frame_loaded_after_an_abort_in_the_middle_of_a_pass_is_not_ab
     /* The first frame is in its mailbox once an attempt of it has failed. */
     plat_can_get_status(&status);
 
-    while ((status.tec == 0U) && (posix_monotonic_ns() < deadline)) {
+    while ((status.tec == 0U) && (real_ns() < deadline)) {
         nap();
         plat_can_get_status(&status);
     }
@@ -1292,6 +1413,167 @@ static void test_the_status_reports_the_transport_and_the_host_lateness_in_full(
     TEST_ASSERT_TRUE(strlen(reply) < POSIX_SIM_MAX_DATAGRAM);
 }
 
+/* Submit `frame` and wait until every sleep the thread asks for is one of a pass that began
+ * after the frame was taken: three sleeps counted from after the request. A count read before
+ * it would also take in idle sleeps of passes that came before the frame, if the host held this
+ * thread up for long enough. The first counted sleep may end the pass that took the frame or a
+ * pass that began before the request; the pass after it began after the request, so by its end
+ * the frame has been taken (on an idle bus it starts at once). The pass that ends in the third
+ * counted sleep began with the frame's end of frame as its deadline. */
+static void submit_and_let_the_thread_sleep_on_it(const can_frame_t *frame, uint32_t handle)
+{
+    uint64_t sleeps;
+
+    TEST_ASSERT_TRUE(plat_can_tx(frame, handle));
+    sleeps = atomic_load(&s_sleeps);
+    wait_for_sleeps(sleeps + 3U);
+}
+
+/* The wake-up lag from above as well as from below. The other tests and the system test of a
+ * stalled host (test_node_errors.py) can only say that it is at least so large: on the real
+ * clock the host decides how late the thread is. With the clock held, the test decides it, and
+ * the figures have to be exact. A pass also runs for a time the test chose (s_pass_run_ns), so
+ * a figure taken at the wrong moment of the pass is off by exactly that time: the wake-up lag
+ * is the lateness of the start of the pass, the pacing lag that of the write, which comes after
+ * it, and the sleep is timed from the end of the pass, until the deadline and not past it.
+ * Three deadlines are served, each late by a different time, so that the mean and the largest
+ * lag differ, and the largest is set by a later sample and kept when a smaller one follows.
+ */
+static void test_the_wake_up_lag_is_exactly_how_late_the_test_made_the_thread(void)
+{
+    /* How late the passes that serve the three ends of frame are, and how long a pass runs:
+     * nanoseconds that are not a whole number of bit times (2000 ns), so that no time of the
+     * model can be mistaken for them, nor any of them for another. The second lag is the
+     * largest; the means of the first two (234568 ns) and of all three (226749 ns, exact:
+     * the sum is a multiple of 3) are none of the lags. */
+    const uint64_t late1_ns = 123457U;
+    const uint64_t late2_ns = 345679U;
+    const uint64_t late3_ns = 211111U;
+    const uint64_t pass_ns = 1000U;
+    const can_frame_t frame = make_frame(0x2C0U, 0U, 8U, 0x90U);
+    posix_can_stats_t stats;
+    can_bits_info_t bits;
+    plat_can_event_t done;
+    can_frame_t heard;
+    const char *reply;
+    uint64_t frame_ns;
+    uint64_t start_ns;
+    uint64_t eof_ns;
+    uint64_t eof2_ns;
+    uint64_t eof3_ns;
+
+    TEST_ASSERT_TRUE(can_bits_exact(&frame, &bits));
+    frame_ns = can_bits_to_ns(bits.frame_bits, BITRATE);
+
+    /* The controller again, on the held clock from its first reading on: every time it is
+     * given is one the test chose. */
+    posix_can_stop();
+    start_ns = real_ns();
+    hold_clock(start_ns);
+    TEST_ASSERT_TRUE_MESSAGE(posix_can_start(s_spec, BITRATE, s_error, sizeof(s_error)), s_error);
+    atomic_store(&s_pass_run_ns, pass_ns);
+    eof_ns = start_ns + frame_ns;
+
+    /* Every pass starts at start_ns, before the end of frame, whatever woke it (on the real
+     * clock its time may well be up): it is late for nothing. Every pass since the frame was
+     * taken ends at start_ns + pass_ns, and asks to sleep from there until the end of frame. */
+    submit_and_let_the_thread_sleep_on_it(&frame, 70U);
+    posix_can_get_stats(&stats);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(0U, stats.wakeup_lag_max_ns,
+                                     "a pass before its deadline was counted late");
+    TEST_ASSERT_EQUAL_UINT64(0U, stats.wakeups);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(eof_ns - (start_ns + pass_ns), atomic_load(&s_last_sleep_ns),
+                                     "the sleep did not end at the deadline");
+
+    /* The end of frame passes, and the next pass starts late1_ns after it. */
+    hold_clock(eof_ns + late1_ns);
+    done = next_outcome();
+    TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_DONE, done.kind);
+    TEST_ASSERT_EQUAL_UINT64(start_ns, done.start_ns);
+    TEST_ASSERT_EQUAL_UINT64(eof_ns, done.eof_ns);
+    TEST_ASSERT_EQUAL_INT(1, peer_hears(&heard, (int)WAIT_MS));
+    assert_frames_equal(&frame, &heard);
+
+    /* One more pass, with nothing due: the deadline served before is not served again. With a
+     * single sample, the mean and the largest lag are the same. */
+    reply = sim("can.status");
+    TEST_ASSERT_EQUAL_UINT64(late1_ns, sim_number(reply, "wakeup_lag_max_ns"));
+    TEST_ASSERT_EQUAL_UINT64(late1_ns, sim_number(reply, "wakeup_lag_mean_ns"));
+
+    /* One deadline served, late1_ns late at the start of its pass; the frame was written later
+     * in the same pass. */
+    posix_can_get_stats(&stats);
+    TEST_ASSERT_EQUAL_UINT64(1U, stats.wakeups);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(late1_ns, stats.wakeup_lag_max_ns,
+                                     "the wake-up lag was not taken at the start of the pass");
+    TEST_ASSERT_EQUAL_UINT64(late1_ns, stats.wakeup_lag_mean_ns);
+    TEST_ASSERT_EQUAL_UINT64(1U, stats.frames_paced);
+    TEST_ASSERT_EQUAL_UINT64(late1_ns + pass_ns, stats.pacing_lag_max_ns);
+
+    /* A pass that runs past the deadline it leaves: the frame taken at the start of the pass
+     * (the bus has been idle since late1_ns ago) ends before the pass does. The thread must not
+     * sleep at all, and the passes that follow, which still start before that end of frame on
+     * the held clock, are late for nothing. */
+    atomic_store(&s_pass_run_ns, frame_ns + pass_ns);
+    eof2_ns = eof_ns + late1_ns + frame_ns;
+    submit_and_let_the_thread_sleep_on_it(&frame, 71U);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(0U, atomic_load(&s_last_sleep_ns),
+                                     "a pass that ended after its deadline slept");
+    posix_can_get_stats(&stats);
+    TEST_ASSERT_EQUAL_UINT64(1U, stats.wakeups);
+
+    /* The run time goes back before the clock moves, so that the pass that serves the second
+     * end of frame runs for pass_ns, as the first one did. That pass is late2_ns late, more
+     * than the first: the largest lag has to follow it, and the mean is now neither lag. */
+    atomic_store(&s_pass_run_ns, pass_ns);
+    hold_clock(eof2_ns + late2_ns);
+    done = next_outcome();
+    TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_DONE, done.kind);
+    TEST_ASSERT_EQUAL_UINT64(eof_ns + late1_ns, done.start_ns);
+    TEST_ASSERT_EQUAL_UINT64(eof2_ns, done.eof_ns);
+    TEST_ASSERT_EQUAL_INT(1, peer_hears(&heard, (int)WAIT_MS));
+
+    reply = sim("can.status");
+    TEST_ASSERT_EQUAL_UINT64(late2_ns, sim_number(reply, "wakeup_lag_max_ns"));
+    TEST_ASSERT_EQUAL_UINT64((late1_ns + late2_ns) / 2U, sim_number(reply, "wakeup_lag_mean_ns"));
+    posix_can_get_stats(&stats);
+    TEST_ASSERT_EQUAL_UINT64(2U, stats.wakeups);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(late2_ns, stats.wakeup_lag_max_ns,
+                                     "a later, larger wake-up lag did not become the largest");
+    TEST_ASSERT_EQUAL_UINT64((late1_ns + late2_ns) / 2U, stats.wakeup_lag_mean_ns);
+    TEST_ASSERT_EQUAL_UINT64(2U, stats.frames_paced);
+    TEST_ASSERT_EQUAL_UINT64(late2_ns + pass_ns, stats.pacing_lag_max_ns);
+
+    /* A third frame, taken at the start of a pass on an idle bus as the first one was, and
+     * served late3_ns late: less than the largest lag, which has to stay as it is. */
+    eof3_ns = eof2_ns + late2_ns + frame_ns;
+    submit_and_let_the_thread_sleep_on_it(&frame, 72U);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(eof3_ns - (eof2_ns + late2_ns + pass_ns),
+                                     atomic_load(&s_last_sleep_ns),
+                                     "the sleep did not end at the deadline");
+    hold_clock(eof3_ns + late3_ns);
+    done = next_outcome();
+    TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_DONE, done.kind);
+    TEST_ASSERT_EQUAL_UINT64(eof2_ns + late2_ns, done.start_ns);
+    TEST_ASSERT_EQUAL_UINT64(eof3_ns, done.eof_ns);
+    TEST_ASSERT_EQUAL_INT(1, peer_hears(&heard, (int)WAIT_MS));
+
+    reply = sim("can.status");
+    TEST_ASSERT_EQUAL_UINT64(late2_ns, sim_number(reply, "wakeup_lag_max_ns"));
+    TEST_ASSERT_EQUAL_UINT64((late1_ns + late2_ns + late3_ns) / 3U,
+                             sim_number(reply, "wakeup_lag_mean_ns"));
+    posix_can_get_stats(&stats);
+    TEST_ASSERT_EQUAL_UINT64(3U, stats.wakeups);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(late2_ns, stats.wakeup_lag_max_ns,
+                                     "a later, smaller wake-up lag replaced the largest");
+    TEST_ASSERT_EQUAL_UINT64((late1_ns + late2_ns + late3_ns) / 3U, stats.wakeup_lag_mean_ns);
+    TEST_ASSERT_EQUAL_UINT64(3U, stats.frames_paced);
+    TEST_ASSERT_EQUAL_UINT64(late2_ns + pass_ns, stats.pacing_lag_max_ns);
+    TEST_ASSERT_EQUAL_UINT64(((late1_ns + late2_ns + late3_ns) / 3U) + pass_ns,
+                             stats.pacing_lag_mean_ns);
+    assert_nothing_was_lost_on_the_way_to_the_driver();
+}
+
 int main(void)
 {
     struct sockaddr_in any;
@@ -1337,6 +1619,7 @@ int main(void)
     RUN_TEST(test_a_frame_loaded_after_an_abort_in_the_middle_of_a_pass_is_not_aborted);
     RUN_TEST(test_an_injection_needs_a_kind_and_a_count_above_zero);
     RUN_TEST(test_the_status_reports_the_transport_and_the_host_lateness_in_full);
+    RUN_TEST(test_the_wake_up_lag_is_exactly_how_late_the_test_made_the_thread);
 
     failures = UNITY_END();
     (void)close(s_sim_client);

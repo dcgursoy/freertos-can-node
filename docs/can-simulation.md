@@ -265,7 +265,19 @@ these moves). That frame's end of frame is then on time again, and the stall bec
 the time the frame waited for the bus. The wake-up lag shows such a stall, and so does the
 receive lag of a received frame that was on the bus during it
 (`test_a_host_stall_shows_in_the_wake_up_and_receive_lag` in
-[test_node_errors.py](../tests/system/test_node_errors.py)).
+[test_node_errors.py](../tests/system/test_node_errors.py)). That test can only show that the
+figures are at least as large as the stall: on the real clock the host decides how late the
+thread is. [test_posix_can.c](../tests/platform/test_posix_can.c) is linked with
+`-Wl,--wrap=posix_monotonic_ns` and holds the controller's clock, so that the test decides it:
+a pass of the thread starts at a time the test chose and runs for a time the test chose (every
+reading of the clock after the first one of the pass is that much later). There a pass that
+starts late by a known time has to report exactly that wake-up lag, and the frame it writes
+that lag plus the pass's run time as its pacing lag. Three deadlines are served late by three
+different times, the second the latest, so that the mean and the largest lag differ, and the
+largest is set by a later sample and kept when a smaller one follows. A pass that starts
+before its deadline is late for nothing; the thread has to ask to sleep from the end of its
+pass until its deadline, and not at all when the pass ended after it (`-Wl,--wrap=ppoll`;
+`test_the_wake_up_lag_is_exactly_how_late_the_test_made_the_thread`).
 
 A stall of the node's tasks for more than 6 ticks at a stretch shows in the tick. The tick code
 ([posix_tick.c](../platform/posix/posix_tick.c)) makes up a lag of up to 6 ticks and gives up
