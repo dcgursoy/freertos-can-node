@@ -669,9 +669,9 @@ int main(int argc, char **argv)
 
     /* The simulated hardware comes up before the application, as a board is powered before
      * its firmware runs. Without a bus there is no node: failing here is a start-up error. The
-     * sensor model and the planted processing job (posix_job.h) start before the CAN hardware
-     * thread, which serves their simulation control commands and may only start once both have
-     * registered them. */
+     * sensor model and the planted jobs (posix_job.h: process.* and health.*) start before the
+     * CAN hardware thread, which serves their simulation control commands and may only start
+     * once both have registered them. */
     bool hardware_up = posix_sim_open(options.sim_port, error, sizeof(error));
 
     if (hardware_up) {
@@ -706,9 +706,11 @@ int main(int argc, char **argv)
                 (unsigned long)options.app.confirm_periods);
     }
 
-    /* The hook of the planted processing job: a pass waits only while simulation control has
-     * made it hang, so without a "process.hang" command it returns at once. */
+    /* The hooks of the planted jobs: a pass waits only while simulation control has made it
+     * hang, and the health task leaves the verdicts in their queue only while it holds them, so
+     * without a "process.hang" or "health.hold" command neither changes anything. */
     options.app.end_of_processing_pass = posix_job_end;
+    options.app.verdicts_held = posix_job_verdicts_held;
     app_start(&options.app);
 
     const uint64_t start_ns = plat_time_ns();

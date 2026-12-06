@@ -82,8 +82,9 @@ endfunction()
 #   test_posix_sensor  the sensor front-end model and its "sensor." commands, also served
 #                      from a thread of their own while the test reads (run under TSan too),
 #                      and the hang of "sensor.hang" with a reader thread of its own
-#   test_posix_job     the planted processing job ("process.*"): its replies, and a pass held by
-#                      "process.hang" in a thread of its own (run under TSan too)
+#   test_posix_job     the planted jobs ("process.*", "health.*"): their replies, a pass held by
+#                      "process.hang" in a thread of its own (run under TSan too), and the
+#                      health task's question while "health.hold" holds the verdicts
 #   test_posix_retained the retained-RAM cell: starts and resets played by the test, and its
 #                      lock against other processes (with a keeper, map_keeper.h)
 #   test_posix_can_trace the ring and the text of the CAN controller's bus-off trace, and the

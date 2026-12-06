@@ -9,9 +9,10 @@
  * in the firmware. This channel is the same thing for the simulated hardware: a UDP socket on
  * the loopback interface, owned by the host platform layer, through which a test applies
  * faults to the models (CAN bus, sensors, flash, power) and reads their state. The
- * application has no hook for these faults and never sees these commands, but for one that no
- * bench can apply: the planted processing job of the watchdog tests ("process.*",
- * posix_job.h), which reaches the application through a hook only the host's node sets.
+ * application has no hook for these faults and never sees these commands, but for two that no
+ * bench can apply: the planted processing job of the watchdog tests ("process.*") and the held
+ * verdicts of the health task ("health.*"), both in posix_job.h. Each reaches the application
+ * through a hook that only the host's node sets.
  *
  * Protocol: one request per datagram, one reply datagram to the sender, both ASCII.
  *

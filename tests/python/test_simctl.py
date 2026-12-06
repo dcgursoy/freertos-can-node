@@ -172,7 +172,8 @@ def test_a_late_answer_to_a_command_that_must_not_run_twice_is_still_taken(fake_
 def test_repeatable_commands_are_the_ones_that_read_or_set_a_state():
     assert REPEATABLE == {"ping", "can.status", "can.fault", "can.trace", "sensor.status",
                           "sensor.set", "sensor.open", "sensor.offline", "sensor.hang",
-                          "sensor.clear", "flash.status", "process.status", "process.hang"}
+                          "sensor.clear", "flash.status", "process.status", "process.hang",
+                          "health.status", "health.hold"}
     assert "flash.cut" not in REPEATABLE      # it counts from the moment it is served
 
 
@@ -312,6 +313,25 @@ def test_process_hang_takes_only_its_modes_and_sends_nothing_otherwise(fake_node
         with pytest.raises(ValueError, match="a hang mode is one of on, spin, off"):
             sim.process_hang(mode)
     assert node.requests == []
+
+
+# ----------------------------------------------------------------------- the held verdicts
+
+
+def test_health_status_converts_numbers_and_keeps_the_hold(fake_node):
+    node = fake_node({"health.status": "ok hold=on held=12 periods=40"})
+    with SimControl(node.port) as sim:
+        assert sim.health_status() == {"hold": "on", "held": 12, "periods": 40}
+    assert node.requests == ["health.status"]
+
+
+def test_health_hold_sends_on_or_off(fake_node):
+    node = fake_node({"health.hold": lambda token, command:
+                      f"ok hold={command.split(' ')[1]} t_ns=9"})
+    with SimControl(node.port) as sim:
+        assert sim.health_hold() == {"hold": "on", "t_ns": "9"}
+        assert sim.health_hold(False) == {"hold": "off", "t_ns": "9"}
+    assert node.requests == ["health.hold on", "health.hold off"]
 
 
 # ----------------------------------------------------------------------- the simulated flash

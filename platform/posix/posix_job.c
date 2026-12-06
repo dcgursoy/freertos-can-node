@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* The planted processing job of the host build ("process.*"): see posix_job.h. */
+/* The planted jobs of the host build ("process.*", "health.*"): see posix_job.h. */
 #include "posix_job.h"
 
 #include <stdatomic.h>
@@ -32,6 +32,10 @@ static _Atomic uint64_t s_hung;   /* passes that had to wait for a hang to end *
 static _Atomic uint64_t s_passes; /* passes that reached posix_job_end() */
 static posix_job_wait_fn s_wait;  /* set before the threads run; NULL: sleep */
 
+static atomic_bool s_hold;         /* "health.hold on" */
+static _Atomic uint64_t s_held;    /* health periods that left the verdicts in the queue */
+static _Atomic uint64_t s_periods; /* health periods that asked posix_job_verdicts_held() */
+
 static void nap(void)
 {
     const struct timespec pause = {0, HANG_NAP_NS};
@@ -58,6 +62,19 @@ void posix_job_end(void)
             mode = atomic_load(&s_hang);
         }
     }
+}
+
+bool posix_job_verdicts_held(void)
+{
+    const bool hold = atomic_load(&s_hold);
+
+    (void)atomic_fetch_add(&s_periods, 1U);
+
+    if (hold) {
+        (void)atomic_fetch_add(&s_held, 1U);
+    }
+
+    return hold;
 }
 
 /* CLOCK_MONOTONIC, the clock of plat_time_ns(): the time a command took effect. */
@@ -139,12 +156,52 @@ static bool sim_process_handler(const char *verb, const char *args, char *reply,
     return false;
 }
 
+/* Commands under "health.": status | hold on|off. Runs in the thread that serves simulation
+ * control. */
+static bool sim_health_handler(const char *verb, const char *args, char *reply, size_t reply_len)
+{
+    char arg[ARG_CHARS];
+    const bool fits = trimmed(args, arg);
+
+    if (strcmp(verb, "status") == 0) {
+        if (!fits || (arg[0] != '\0')) {
+            (void)snprintf(reply, reply_len, "usage: health.status");
+            return false;
+        }
+
+        (void)snprintf(
+            reply, reply_len, "hold=%s held=%llu periods=%llu", atomic_load(&s_hold) ? "on" : "off",
+            (unsigned long long)atomic_load(&s_held), (unsigned long long)atomic_load(&s_periods));
+        return true;
+    }
+
+    if (strcmp(verb, "hold") == 0) {
+        const bool on = fits && (strcmp(arg, "on") == 0);
+
+        if (!on && (!fits || (strcmp(arg, "off") != 0))) {
+            (void)snprintf(reply, reply_len, "usage: health.hold on|off");
+            return false;
+        }
+
+        atomic_store(&s_hold, on);
+        (void)snprintf(reply, reply_len, "hold=%s t_ns=%llu", on ? "on" : "off", now_ns());
+        return true;
+    }
+
+    (void)snprintf(reply, reply_len, "unknown command 'health.%s'", verb);
+    return false;
+}
+
 void posix_job_start(void)
 {
     atomic_store(&s_hang, HANG_OFF);
     atomic_store(&s_hung, 0U);
     atomic_store(&s_passes, 0U);
+    atomic_store(&s_hold, false);
+    atomic_store(&s_held, 0U);
+    atomic_store(&s_periods, 0U);
     posix_sim_register("process.", sim_process_handler);
+    posix_sim_register("health.", sim_health_handler);
 }
 
 void posix_job_set_wait(posix_job_wait_fn wait)

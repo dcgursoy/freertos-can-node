@@ -22,16 +22,17 @@ import time
 from dataclasses import dataclass
 
 # Commands that may reach the node more than once without changing the outcome: they only
-# read (ping, can.status, can.trace, sensor.status, flash.status, process.status) or set a state
-# to a value (can.fault, the other sensor commands and process.hang: a channel held, opened or
-# cleared twice, or the front end or the processing task made to hang twice, ends as it would
-# after once). Any other command is sent once and waited for: can.inject above all (it adds to
-# the errors still to come), and flash.cut, which counts its operations from the moment it is
-# served, so that a second delivery after an operation would move the cut.
+# read (ping, can.status, can.trace, sensor.status, flash.status, process.status, health.status)
+# or set a state to a value (can.fault, the other sensor commands, process.hang and health.hold:
+# a channel held, opened or cleared twice, the front end or the processing task made to hang
+# twice, or the verdicts held twice, ends as it would after once). Any other command is sent
+# once and waited for: can.inject above all (it adds to the errors still to come), and
+# flash.cut, which counts its operations from the moment it is served, so that a second
+# delivery after an operation would move the cut.
 REPEATABLE = frozenset({"ping", "can.status", "can.fault", "can.trace",
                         "sensor.status", "sensor.set", "sensor.open", "sensor.offline",
                         "sensor.hang", "sensor.clear", "flash.status", "process.status",
-                        "process.hang"})
+                        "process.hang", "health.status", "health.hold"})
 
 # The largest N of flash.cut, and the largest seed (platform/posix/posix_flash.h).
 FLASH_CUT_MAX = 2147483647
@@ -300,6 +301,22 @@ class SimControl:
         if mode not in HANG_MODES:
             raise ValueError(f"a hang mode is one of {', '.join(HANG_MODES)}, not {mode!r}")
         return self.request(f"process.hang {mode}")
+
+    # ------------------------------------------------------------- the held verdicts
+    #
+    # Not a model of the hardware either: a hook of the host's node that the health task asks
+    # before it works in the processing task's verdicts (platform/posix/posix_job.h).
+
+    def health_status(self) -> dict:
+        """Whether the health task holds the verdicts in their queue, the health periods that
+        held them (`held`) and the periods that asked the hook (`periods`); the counts as int."""
+        reply = self.request("health.status")
+        return {key: (int(value) if value.isdigit() else value) for key, value in reply.items()}
+
+    def health_hold(self, hold: bool = True) -> dict[str, str]:
+        """From the health task's next period on, leave every verdict of the processing task in
+        the queue (True) while the task does all its other work, or take them again (False)."""
+        return self.request(f"health.hold {'on' if hold else 'off'}")
 
     # ------------------------------------------------------------------- the simulated flash
     #

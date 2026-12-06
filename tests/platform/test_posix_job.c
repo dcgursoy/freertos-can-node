@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Tests of the planted processing job of the host build (platform/posix/posix_job.c): the
- * replies of the "process." commands, and a pass that does not end while "process.hang" is on
- * or spin, played by a thread of the test as the processing task would make it. The system
- * tests (tests/system/test_faults.py) plant the job in the running node.
+ * Tests of the planted jobs of the host build (platform/posix/posix_job.c): the replies of the
+ * "process." commands, and a pass that does not end while "process.hang" is on or spin, played
+ * by a thread of the test as the processing task would make it; the replies of the "health."
+ * commands and the health task's question while "health.hold" is on or off. The system tests
+ * (tests/system/test_faults.py) plant both in the running node.
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -213,6 +214,48 @@ static void test_a_wrong_command_is_refused_and_changes_nothing(void)
     expect_timed_ok("c9 process.hang off", "c9 ok hang=off");
 }
 
+/* ------------------------------------------------------------------- the held verdicts */
+
+/* The health task's question, asked by this thread as the health task would ask it once per
+ * period: false and counted without a hold, true and counted as held from "on" to "off". */
+static void test_the_verdicts_are_held_from_on_to_off_and_every_period_is_counted(void)
+{
+    TEST_ASSERT_EQUAL_STRING("d1 ok hold=off held=0 periods=0", exchange("d1 health.status"));
+    TEST_ASSERT_FALSE(posix_job_verdicts_held());
+    expect_timed_ok("d2 health.hold on", "d2 ok hold=on");
+    TEST_ASSERT_TRUE(posix_job_verdicts_held());
+    TEST_ASSERT_TRUE(posix_job_verdicts_held());
+    TEST_ASSERT_EQUAL_STRING("d3 ok hold=on held=2 periods=3", exchange("d3 health.status"));
+    expect_timed_ok("d4 health.hold off", "d4 ok hold=off");
+    TEST_ASSERT_FALSE(posix_job_verdicts_held());
+    TEST_ASSERT_EQUAL_STRING("d5 ok hold=off held=2 periods=4", exchange("d5 health.status"));
+    /* The hold is not a hang: a pass of the processing task ends at once. */
+    expect_timed_ok("d6 health.hold on", "d6 ok hold=on");
+    posix_job_end();
+    TEST_ASSERT_EQUAL_STRING("d7 ok hang=off hung=0 passes=1", exchange("d7 process.status"));
+    /* A start forgets the hold and the counts. */
+    posix_job_start();
+    TEST_ASSERT_FALSE(posix_job_verdicts_held());
+    TEST_ASSERT_EQUAL_STRING("d8 ok hold=off held=0 periods=1", exchange("d8 health.status"));
+}
+
+static void test_a_wrong_health_command_is_refused_and_changes_nothing(void)
+{
+    TEST_ASSERT_EQUAL_STRING("e1 err usage: health.hold on|off", exchange("e1 health.hold"));
+    TEST_ASSERT_EQUAL_STRING("e2 err usage: health.hold on|off", exchange("e2 health.hold ON"));
+    TEST_ASSERT_EQUAL_STRING("e3 err usage: health.hold on|off", exchange("e3 health.hold on off"));
+    TEST_ASSERT_EQUAL_STRING("e4 err usage: health.hold on|off", exchange("e4 health.hold spin"));
+    TEST_ASSERT_EQUAL_STRING("e5 err usage: health.hold on|off",
+                             exchange("e5 health.hold offfffffffffffffffffff"));
+    TEST_ASSERT_EQUAL_STRING("e6 err usage: health.status", exchange("e6 health.status now"));
+    TEST_ASSERT_EQUAL_STRING("e7 err unknown command 'health.stall'",
+                             exchange("e7 health.stall 5"));
+    TEST_ASSERT_FALSE(posix_job_verdicts_held());
+    TEST_ASSERT_EQUAL_STRING("e8 ok hold=off held=0 periods=1", exchange("e8 health.status"));
+    /* Spaces around the argument are no part of it. */
+    expect_timed_ok("e9 health.hold  on ", "e9 ok hold=on");
+}
+
 int main(void)
 {
     struct sockaddr_in any;
@@ -247,6 +290,8 @@ int main(void)
     RUN_TEST(test_a_blocking_hang_holds_the_pass_through_the_wait_function);
     RUN_TEST(test_a_spinning_hang_holds_the_pass_without_the_wait_function);
     RUN_TEST(test_a_wrong_command_is_refused_and_changes_nothing);
+    RUN_TEST(test_the_verdicts_are_held_from_on_to_off_and_every_period_is_counted);
+    RUN_TEST(test_a_wrong_health_command_is_refused_and_changes_nothing);
 
     (void)close(s_client);
     posix_sim_close();

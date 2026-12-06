@@ -5,10 +5,10 @@ find_package(Threads REQUIRED)
 # UDP), the simulation control socket, the model of the sensor front end (plat_sensor.h), the
 # retained-RAM cell (plat_retained.h), the flash (plat_flash.h), the ring of the CAN
 # controller's bus-off trace (posix_can_trace.h), the decisions of the locked tick
-# (posix_tick_plan.h: pure functions, which posix_tick.c carries out) and the planted processing
-# job of the watchdog tests (posix_job.h, "process.*") and the rate limit of the CAN
-# transport's failure reports (posix_report_limit.h: a pure function as well); the cell, the
-# sensor and the flash take their rules and numbers from platform/common. A library of their own,
+# (posix_tick_plan.h: pure functions, which posix_tick.c carries out), the planted jobs of the
+# system tests (posix_job.h, "process.*", "health.*") and the rate limit of the CAN transport's
+# failure reports (posix_report_limit.h: a pure function as well); the cell, the sensor and the
+# flash take their rules and numbers from platform/common. A library of their own,
 # so that their tests, the bootloader and the tools link without a kernel. The host-only trace
 # (posix_trace.h) is here as well: it records for the models and for the kernel's hooks alike,
 # and the objects of fcn_platform_posix, which every program with a kernel links whole, always

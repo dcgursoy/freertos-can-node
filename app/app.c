@@ -1062,7 +1062,9 @@ static void log_fault_changes(const fault_changes_t *changes)
  * takes up to as many verdicts as the queue holds, so a verdict it leaves for the next period
  * was posted after the count was read; the queue is FIFO and the count only grows, so the tags
  * never go back, and no verdict left for the next period comes from before a clear of this
- * one.
+ * one. The test hook that holds the verdicts (app_config_t.verdicts_held) suspends that: a
+ * held period carries out a request whose older verdicts it leaves in the queue, and
+ * fault_apply() later works their evidence in after the clear.
  */
 static void run_faults(update_health_t *confirm)
 {
@@ -1084,6 +1086,12 @@ static void run_faults(update_health_t *confirm)
                                           .can_state = (can_fc_state_t)controller.state,
                                           .supervision = wdgm_global_status(&s_wdgm)};
     const uint32_t clear_requests = clear_requests_counted();
+
+    /* A test hook may leave the verdicts in the queue for this period (app_config_t), so that
+     * the queue fills while this task runs on, supervises and kicks. */
+    if (s_config.verdicts_held != NULL) {
+        more = !s_config.verdicts_held();
+    }
 
     /* At most a queue full in one period, so that the job has a bound (task_table.c): what the
      * processing task posts meanwhile waits for the next period, in its order. */

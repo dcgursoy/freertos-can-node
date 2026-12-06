@@ -169,10 +169,11 @@ run a missed timing tolerance. CAN FD is not supported.
 On a real bench, faults are applied to the hardware around the device under test, not through
 its firmware. The same holds here: the simulated hardware has a control channel of its own, a
 UDP port on the loopback interface (`--sim-port`, off by default), and the application has no
-hook for these faults and never sees these commands, but for one that no bench can apply: the
-planted processing job of the watchdog tests (`process.*`), which reaches the application
-through a hook only the host's node sets
-([faults.md](faults.md#the-planted-processing-job-processhang)).
+hook for these faults and never sees these commands, but for two that no bench can apply: the
+planted processing job of the watchdog tests (`process.*`,
+[faults.md](faults.md#the-planted-processing-job-processhang)) and the held verdicts of the
+health task (`health.*`, [faults.md](faults.md#the-held-verdicts-healthhold)). Each reaches the
+application through a hook that only the host's node sets.
 
 One request per datagram, one reply to the sender, ASCII:
 
@@ -202,17 +203,19 @@ answered with `? err malformed request`.
 | `process.hang on\|spin\|off` | makes the next pass of the processing task, and every one after it, not end until `off`: `on` blocks the task, `spin` keeps it on the CPU. Not a model of the hardware: a hook of the host's node in the application (the planted processing job of the watchdog tests) |
 | `flash.status` | the flash model's counts of reads, programs and erases and its armed supply cut, or `flash=off` in a run without `--flash-file` (see [update.md](update.md#cutting-the-supply)) |
 | `flash.cut N[:SEED]\|off` | cuts the supply during the N-th program or erase that starts after the command is served, at a position drawn from the seed, or disarms the cut (see [update.md](update.md#cutting-the-supply)) |
+| `health.status` | whether the health task holds the verdicts, the periods that held them and the periods that asked (see [faults.md](faults.md#the-held-verdicts-healthhold)) |
+| `health.hold on\|off` | from the health task's next period on, and until `off`, leaves every verdict of the processing task in its queue while the task does all its other work, so that the queue fills. Not a model of the hardware: a hook of the host's node in the application |
 
 `fcn_tools.simctl.SimControl` is the client the tests use. The node carries out every request
 datagram it receives and does not remember tokens, so a request repeated after a timeout can
 be carried out twice. The client therefore repeats a request only when that cannot change the
 outcome. After a timeout it resends `ping`, `can.status`, `can.fault`, `can.trace`,
-`flash.status` and every `sensor.*` and `process.*` command (each with a new token): they read a
-state or set one to a value, so a second delivery changes nothing. It resends any command when
-the kernel reports that nothing was listening yet, which happens while the node is still
-starting. `can.inject` adds to the errors still to come, and `flash.cut` counts its operations
-from the moment it is served, so that a second delivery after an operation would move the cut:
-both are sent once and waited for.
+`flash.status` and every `sensor.*`, `process.*` and `health.*` command (each with a new token):
+they read a state or set one to a value, so a second delivery changes nothing. It resends any
+command when the kernel reports that nothing was listening yet, which happens while the node is
+still starting. `can.inject` adds to the errors still to come, and `flash.cut` counts its
+operations from the moment it is served, so that a second delivery after an operation would move
+the cut: both are sent once and waited for.
 
 ## The driver's side
 

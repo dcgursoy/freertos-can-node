@@ -5,9 +5,10 @@ tasks and the hardware watchdog, and the reset cause the next start reports from
 retained-RAM cell (docs/faults.md).
 
 Faults are applied as on a bench (simulation control: sensor.*, can.*; the retained cell
-through --retained-file); the node has no hook for them. The one exception is the planted
-processing job (process.hang), a hook of the host's node at the end of the processing task's
-pass (platform/posix/posix_job.h), since no bench can make firmware loop. Every frame is
+through --retained-file); the node has no hook for them. The two exceptions, since no bench can
+make firmware loop or stall, are hooks of the host's node (platform/posix/posix_job.h): the
+planted processing job (process.hang) at the end of the processing task's pass, and the held
+verdicts (health.hold), which the health task leaves in their queue. Every frame is
 decoded with cantools from the DBC and every protected one checked end to end with
 fcn_tools.e2e, an implementation of Profile 11 independent of the node's lib/e2e
 (fcn_tools.decode). The tests that concern the bus run on both transports: the bus fault, the
@@ -1958,3 +1959,200 @@ def test_a_run_without_faults_supervises_every_task_and_kicks_in_every_period(st
     assert 0 <= process["verdicts_posted"] - stats["faults"]["verdicts_applied"] <= 32
     assert stats["faults"]["health_cycles"] == 20
     assert fault_lines(node.log()) == []
+
+
+# ---------------------------------------------------------------------- a full verdict queue
+#
+# The processing task hands every verdict to the health task through a queue of 32 that it
+# never waits on, and counts a verdict that finds the queue full as lost (docs/faults.md, Who
+# owns the DTCs). health.hold, a hook of the host's node (platform/posix/posix_job.h), makes the
+# health task leave the verdicts in the queue while it does all its other work, so that the
+# queue fills while the node runs on, supervises and kicks.
+
+#: APP_FAULT_VERDICT_QUEUE_LENGTH (app/app_tasks.h).
+VERDICT_QUEUE = 32
+CELLS = "BMS_CellVoltages1"
+
+
+def hold_the_verdicts(sim: SimControl) -> int:
+    """Make the health task leave the verdicts in their queue and wait until one of its periods
+    has (5 s bounds the wait; it is not a timing tolerance). Returns the processing task's
+    passes then: no verdict of a later pass is taken while the hold lasts."""
+    sim.health_hold(True)
+    deadline = time.monotonic() + 5.0
+    while sim.health_status()["held"] == 0:
+        assert time.monotonic() < deadline, "no health period held the verdicts"
+        time.sleep(0.01)
+    return sim.process_status()["passes"]
+
+
+def wait_for_passes(sim: SimControl, passes: int) -> int:
+    """Wait until the processing task has ended `passes` passes, each with one verdict; its
+    count then. (10 s bounds the wait; it is not a timing tolerance: a processing task that
+    waits for room in the queue without a bound never gets there.)"""
+    deadline = time.monotonic() + 10.0
+    while (now := sim.process_status()["passes"]) < passes:
+        assert time.monotonic() < deadline, \
+            f"the processing task stopped at {now} passes, short of {passes}"
+        time.sleep(0.01)
+    return now
+
+
+def check_no_sample_waited(stats: dict) -> None:
+    """The processing task took every sample the sensor task posted, the last one included, and
+    the sample queue, which holds 4, never refused one. A processing task that waits for room in
+    a full verdict queue shows in these counts, whatever the time the run took: a long wait
+    makes it fall behind the sensor task, and a short one can leave the last sample unprocessed
+    when the node stops (docs/faults.md, The held verdicts, has the planted waits)."""
+    sample_queue = stats["sample_queue"]
+    assert stats["process"]["samples"] == stats["sensor"]["periods"] == sample_queue["posted"], \
+        (stats["process"], stats["sensor"], sample_queue)
+    assert sample_queue["full"] == 0, sample_queue
+
+
+def process_task_blocks(path: Path, stats: dict) -> int:
+    """The times the node's trace (--trace-file) saw the processing task switched out blocked.
+    Every record of the run is in it: none was dropped."""
+    assert stats["trace"]["dropped"] == 0, stats["trace"]
+    found = trace.read(path, stats["trace"])
+    switches = found.of_kind(trace.SWITCH)
+    blocked = (switches["other"] == found.number("process")) & \
+        ((switches["flags"] & trace.FLAG_BLOCKED) != 0)
+    return int(np.count_nonzero(blocked))
+
+
+@UDP_ONLY
+def test_verdicts_beyond_a_full_queue_are_counted_lost_while_the_processing_task_runs_on(
+        open_link, workdir):
+    """health.hold until the run ends: the queue fills and stays full. The processing task does
+    not wait for room: it ends two queues' worth of passes more, takes every sample the sensor
+    task posts without the sample queue ever refusing one, blocks no more often than once a
+    pass, and BMS_PackStatus and the heartbeat go on. At the end exactly a queue's worth of
+    verdicts was posted that the health task did not take, and every other verdict was either
+    taken or counted lost: lost is every verdict beyond the 32. The health task ran on all
+    along, supervised and kicked every period, and no fault of the node was set.
+
+    The blocks are counted in the node's trace, whatever the time the run took. The processing
+    task blocks once before its first sample and then at most once a pass, in its wait for the
+    next sample (not at all when one is already waiting); the pack's mutex, which the health
+    task holds for a copy once a second and at the end, rarely adds one. A send that waited
+    for room, for a tick or more, would block once more in every pass that lost its verdict:
+    more than 32 more blocks. A wait so long that the next sample is waiting when it ends
+    spares the wait for the sample its block, but then the processing task falls behind the
+    sensor task, which check_no_sample_waited() finds."""
+    path = workdir / "node.trace"
+    link = open_link("--trace-file", str(path))
+    recorder = Recorder(link.bus)
+    try:
+        with link.node.sim() as sim:
+            recorder.until(FAULT)                         # the health task's first period
+            passes = hold_the_verdicts(sim)
+            # From here no verdict is taken: after 32 more passes the queue is full.
+            full = wait_for_passes(sim, passes + VERDICT_QUEUE + 1)
+            mark = recorder.mark()
+            later = wait_for_passes(sim, full + VERDICT_QUEUE)
+            hold = sim.health_status()
+            assert hold["hold"] == "on" and hold["held"] >= 1, hold
+        assert link.node.stop() == EXIT_OK
+        end = recorder.quiet()
+    finally:
+        recorder.stop()
+    stats = link.node.stats()
+
+    process, faults = stats["process"], stats["faults"]
+    blocks = process_task_blocks(path, stats)
+    print(f"{later - passes} passes while the verdicts were held, {hold['held']} health periods "
+          f"held them; {process}, verdicts_applied {faults['verdicts_applied']}; the processing "
+          f"task blocked {blocks} times")
+    check_no_sample_waited(stats)
+    produced = process["samples"] + process["timeouts"]
+    # Every verdict was posted or lost, and the 32 posted that the health task did not take
+    # are the full queue: so verdicts_lost is exactly every verdict beyond them.
+    assert process["verdicts_posted"] + process["verdicts_lost"] == produced
+    assert process["verdicts_posted"] - faults["verdicts_applied"] == VERDICT_QUEUE
+    # Of the verdicts of the passes after the hold began, at most a queue's worth was posted.
+    assert process["verdicts_lost"] >= later - passes - VERDICT_QUEUE > VERDICT_QUEUE
+    # No wait for room: fewer extra blocks than the lost verdicts, which are more than 32.
+    assert blocks < produced + VERDICT_QUEUE, (blocks, produced)
+
+    # The processing task published on with the queue full, and the heartbeat went on.
+    statuses = recorder.frames(PACK_STATUS, mark, end)
+    beats = [h.frame.raw["PeriodCounter"] for h in recorder.frames(HEARTBEAT, mark, end)]
+    assert len(statuses) >= 2, statuses
+    assert len(beats) >= 2 and beats == sorted(set(beats)), beats
+    # The health task did all its other work: one supervision cycle and one kick per period,
+    # and nothing the supervision or the faults found.
+    manager = stats["watchdog_manager"]
+    assert manager["global_status"] == "OK" and manager["kicks_withheld"] == 0
+    assert manager["kicks"] == manager["cycles"] == faults["health_cycles"] >= hold["held"]
+    check_dtcs(stats, {})
+    assert fault_lines(link.node.log()) == []
+
+
+@UDP_ONLY
+def test_a_fault_whose_verdicts_are_all_lost_sets_no_dtc_and_the_same_fault_taken_does(
+        open_link):
+    """An over-voltage of cell3 while the health task holds a full queue: the processing task
+    measures it (BMS_CellVoltages1 carries 4300 mV in twice the readings the debouncing needs)
+    and loses every verdict on it, so its samples do not count towards the debouncing: no DTC,
+    BMS_Fault and BMS_PackStatus without it while it lasts and after the hold ends, when the
+    health task works in the 32 verdicts from before it. The same fault once the verdicts are
+    taken again is the DTC, the run's only failure."""
+    fault, mask = "CELL_OVERVOLTAGE", bit("CELL_OVERVOLTAGE")
+    link = open_link()
+    recorder = Recorder(link.bus)
+    try:
+        with link.node.sim() as sim:
+            recorder.until(FAULT)
+            passes = hold_the_verdicts(sim)
+            wait_for_passes(sim, passes + VERDICT_QUEUE + 1)     # the queue is full
+            start = recorder.mark()
+            sim.sensor_set("cell3", 4300)
+            first = recorder.until(CELLS, lambda f: f.raw["Cell3Voltage"] + 1000 == 4300,
+                                   after=start)
+            readings = [first, *recorder.next(CELLS, first, 2 * evidence_to_fail(fault) - 1)]
+            sim.sensor_clear("cell3")
+            # A reading without the fault: every sample with it was processed before.
+            back = recorder.until(CELLS, lambda f: f.raw["Cell3Voltage"] + 1000 != 4300,
+                                  after=readings[-1].index)
+            released = recorder.mark()
+            sim.health_hold(False)
+            taken = recorder.next(FAULT, recorder.until(FAULT, after=released), 3)[-1]
+            assert sim.health_status()["hold"] == "off"
+            control = recorder.mark()
+            sim.sensor_set("cell3", 4300)
+            active = recorder.until(FAULT, lambda f: f.raw["FaultActive"] & mask, after=control)
+            sim.sensor_clear("cell3")
+            gone = recorder.until(FAULT, lambda f: f.raw["FaultActive"] == 0, after=active.index)
+            recorder.next(FAULT, gone)
+        assert link.node.stop() == EXIT_OK
+        recorder.quiet()
+    finally:
+        recorder.stop()
+    stats = link.node.stats()
+
+    faulty = [h for h in recorder.frames(CELLS, start, back.index)
+              if h.frame.raw["Cell3Voltage"] + 1000 == 4300]
+    assert len(faulty) >= 2 * evidence_to_fail(fault), len(faulty)
+    # Nothing of the fault while the verdicts were held, nor after the health task took the
+    # queue's 32 from before it: BMS_Fault went out every period without it.
+    during = recorder.frames(FAULT, start, released)
+    assert len(during) >= 2, during
+    for h in recorder.frames(FAULT, 0, control):
+        assert (h.frame.raw["FaultActive"], h.frame.raw["FaultConfirmed"]) == (0, 0), h.frame
+    assert taken.index < control
+    for frame in pack_statuses(recorder, first, back):
+        assert (frame.raw["PackFaultActive"], frame.signals["PackState"]) == (0, "NORMAL"), frame
+    assert active.frame.raw["FaultConfirmed"] == mask
+    print(f"{len(faulty)} readings of cell3 at 4300 mV, {len(during)} BMS_Fault frames without "
+          f"the fault meanwhile; {stats['process']}")
+
+    process = stats["process"]
+    check_no_sample_waited(stats)
+    assert process["verdicts_lost"] >= len(faulty)
+    assert process["verdicts_posted"] + process["verdicts_lost"] == \
+        process["samples"] + process["timeouts"]
+    assert 0 <= process["verdicts_posted"] - stats["faults"]["verdicts_applied"] <= VERDICT_QUEUE
+    dtcs = check_dtcs(stats, {fault: healed(fault)})        # one failed cycle: the control's
+    assert dtcs[fault]["counter"] == SPEC[fault].passed
+    assert fault_lines(link.node.log()) == [(fault, True), (fault, False)]
