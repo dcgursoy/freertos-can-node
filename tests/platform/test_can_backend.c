@@ -543,7 +543,10 @@ static const char *test_interface(void)
  * only one test may use it at a time. tests/conftest.py takes an exclusive flock() on
  * <temporary directory>/fcn-test-<interface>.lock around every system test on it; this test
  * takes the same lock. The directory is the one Python's tempfile.gettempdir() picks in any
- * ordinary setup: the first of TMPDIR, TEMP and TMP that names a directory, else /tmp.
+ * ordinary setup: the first of TMPDIR, TEMP and TMP that names a directory this process can
+ * create a file in, else /tmp. Python tries to create a file in each and passes over one where
+ * that fails, a read-only directory for one; access() asks the same question here. Where /tmp
+ * is not writable either, Python goes on to /var/tmp; this test fails on opening the file.
  */
 static int lock_interface(const char *interface)
 {
@@ -557,7 +560,7 @@ static int lock_interface(const char *interface)
         struct stat info;
 
         if ((value != NULL) && (value[0] != '\0') && (stat(value, &info) == 0) &&
-            S_ISDIR(info.st_mode)) {
+            S_ISDIR(info.st_mode) && (access(value, W_OK | X_OK) == 0)) {
             directory = value;
             break;
         }

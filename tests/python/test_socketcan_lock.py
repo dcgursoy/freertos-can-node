@@ -8,7 +8,9 @@ and after, it is not. A shared probe conflicts only with an exclusive holder, so
 took a shared lock, which would let two of them in at once, reads as not holding it.
 
 The file is "fcn-test-<interface>.lock" in Python's temporary directory, the first of TMPDIR,
-TEMP and TMP that names a directory, else /tmp. It is written out here rather than taken from
+TEMP and TMP that names a directory Python can create a file in, else /tmp: Python tries each
+and passes over one where that fails, a read-only directory for one (and goes on to /var/tmp
+when /tmp is not writable either). It is written out here rather than taken from
 socketcan_lock_path(), because others name it on their own: tests/platform/test_can_backend.c
 takes it around its SocketCAN tests; docs/wsl-vcan.md tells a person to run
 `flock /tmp/fcn-test-vcan0.lock ...` around anything else that sends on the interface, and
@@ -64,19 +66,47 @@ def _held(path: Path) -> bool:
     return False
 
 
-def test_the_system_tests_hold_the_lock_while_they_use_the_interface(lock_file, monkeypatch,
-                                                                    transport):
-    # tests/conftest.py's _transport, behind can_spec and the session-wide `transport`
-    # fixture, on the interface FCN_TEST_CAN_INTERFACE names. The interface is set in the
-    # globals of the function itself: tests/system and tests/target have a conftest.py too,
-    # none of the three is in a package, so sys.modules["conftest"] is whichever pytest
-    # imported last. `transport` is the contextmanager wrapper, whose globals are contextlib's.
+@pytest.fixture
+def harness_lock_file(lock_file, monkeypatch, transport) -> Path:
+    """lock_file, with tests/conftest.py's SocketCAN tests on INTERFACE, as if
+    FCN_TEST_CAN_INTERFACE named it. The interface is set in the globals of _transport itself,
+    which are those of can_spec as well: tests/system and tests/target have a conftest.py too,
+    none of the three is in a package, so sys.modules["conftest"] is whichever pytest imported
+    last. `transport` is the contextmanager wrapper, whose globals are contextlib's."""
     monkeypatch.setitem(transport.__wrapped__.__globals__, "SOCKETCAN_INTERFACE", INTERFACE)
-    assert not _held(lock_file)
+    return lock_file
+
+
+def test_the_system_tests_hold_the_lock_while_they_use_the_interface(harness_lock_file,
+                                                                    transport):
+    # tests/conftest.py's _transport, behind can_spec and the session-wide `transport` fixture.
+    assert not _held(harness_lock_file)
     with transport("socketcan", None) as spec:
         assert spec == f"socketcan:{INTERFACE}"
-        assert _held(lock_file)
-    assert not _held(lock_file)
+        assert _held(harness_lock_file)
+    assert not _held(harness_lock_file)
+
+
+class TestCanSpec:
+    """can_spec itself, which nearly every SocketCAN system test takes, run with its "socketcan"
+    parameter: one that named the interface without going through _transport would leave all of
+    them without the lock, and the test above, which calls _transport directly, would not see
+    it. INTERFACE and TMPDIR have to be in place before can_spec starts, so an autouse fixture
+    sets them: pytest sets those up before the other fixtures of their scope, can_spec among
+    them. The test checks that can_spec got INTERFACE, so a change in that order does not pass
+    unseen: the test would fail after holding the real interface's lock while it ran (or be
+    skipped, on a machine without that interface)."""
+
+    @pytest.fixture(autouse=True)
+    def before_can_spec(self, harness_lock_file):
+        yield
+        # Torn down after can_spec, which was set up after this fixture.
+        assert not _held(harness_lock_file), "can_spec kept the lock after the test"
+
+    @pytest.mark.parametrize("can_spec", ["socketcan"], indirect=True)
+    def test_can_spec_holds_the_lock_while_the_test_runs(self, harness_lock_file, can_spec):
+        assert can_spec == f"socketcan:{INTERFACE}"
+        assert _held(harness_lock_file), "can_spec handed out the interface without its lock"
 
 
 def test_a_bench_holds_the_lock_for_its_whole_session(lock_file, tmp_path):
@@ -108,8 +138,8 @@ def test_the_c_tests_lock_that_file_and_the_docs_name_it(monkeypatch):
     assert found, "lock_interface() is no longer in test_can_backend.c"
     lock_interface = found.group(0)
 
-    # Where: the first of the three variables that names a directory, else /tmp. Matched up
-    # to whitespace, so that clang-format may rewrap these lines.
+    # Where: the first of the three variables that names a directory it can create a file in,
+    # else /tmp. Matched up to whitespace, so that clang-format may rewrap these lines.
     def spaced(*tokens: str) -> str:
         return r"\s*".join(re.escape(token) for token in tokens)
 
@@ -117,8 +147,9 @@ def test_the_c_tests_lock_that_file_and_the_docs_name_it(monkeypatch):
         "the variables, in Python's order":
             spaced('variables[]', '=', '{"TMPDIR",', '"TEMP",', '"TMP"};'),
         "/tmp as the default": spaced('const char *directory', '=', '"/tmp";'),
-        "only a directory is taken":
-            spaced('S_ISDIR(', 'info.st_mode)', ')', '{', 'directory', '=', 'value;', 'break;'),
+        "only a directory it can create a file in is taken":
+            spaced('S_ISDIR(', 'info.st_mode)', '&&', '(access(', 'value,', 'W_OK', '|', 'X_OK)',
+                   '==', '0))', '{', 'directory', '=', 'value;', 'break;'),
         "the file name": spaced('"%s/fcn-test-%s.lock",', 'directory,', 'interface)'),
     }
     for what, pattern in where.items():

@@ -73,7 +73,8 @@ for a password it does so on the terminal.
   a test that counts frames would count another test's frames. The tests therefore hold an
   exclusive `flock()` on `fcn-test-vcan0.lock` in the temporary directory while they use the
   interface. That directory is the one Python's `tempfile.gettempdir()` picks: the first of
-  `TMPDIR`, `TEMP` and `TMP` that names a directory, else `/tmp`. `tests/conftest.py` holds
+  `TMPDIR`, `TEMP` and `TMP` that names a directory it can create a file in, else `/tmp`, so a
+  read-only directory is passed over (and the C test does the same). `tests/conftest.py` holds
   the lock around every SocketCAN system test, the benches (`fcn_tools.runner`) for their
   whole session, and `tests/platform/test_can_backend.c` around its SocketCAN tests;
   `tests/python/test_socketcan_lock.py` checks the Python ones, that the C test and this page
