@@ -498,7 +498,11 @@ as app/task_table.c applies them:
   samples, because the processing task is above `can_tx`: each microsecond in its budget is one
   more in `can_tx`'s response time. With the owner's work in the processing task (its budget
   160 + 54 = 214 µs: the reports, the summary and BMS_Fault) the analysis finds `can_tx`
-  unschedulable, R = 1209 µs against its deadline of 1000 µs.
+  unschedulable, R = 1209 µs against its deadline of 1000 µs with phase 3's table, and
+  1234 µs with the table as it is, after the flash and diagnostic tasks of phases 4 and 5 and
+  `can_tx`'s pass for the latter
+  (`test_the_dtc_work_in_the_processing_task_would_make_can_tx_miss_its_deadline` in
+  tests/system/test_application.py keeps the figure current).
 - **Phase 4** added the flash task and five microseconds to the health task's budget.
   `health`: the period judged for the confirm of a trial and, once per run, the request to the
   flash task (5 µs); one more fault, UPDATE_ROLLBACK, adds two possible log lines (200 µs):

@@ -988,7 +988,8 @@ def cell_image(reason: int) -> bytes:
 
 
 #: The reset reasons a cell can record (plat_reset_reason_t) and the fault each one is
-#: (app/fault.h): a reset because of a fault is the DTC of that fault; the others are none.
+#: (app/fault.h): a reset of one of the four reset faults is the DTC of that fault; the others,
+#: the crash of IMAGE_FAULT included, are none (docs/faults.md, "A start after a reset").
 REASON = {"REQUESTED": (10, None), "WATCHDOG": (11, "RESET_WATCHDOG"), "IMAGE_FAULT": (13, None),
           "ASSERT": (20, "RESET_ASSERT"), "STACK_OVERFLOW": (21, "RESET_STACK_OVERFLOW"),
           "MALLOC_FAILED": (22, "RESET_MALLOC_FAILED")}

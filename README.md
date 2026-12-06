@@ -195,7 +195,8 @@ target (nor is any in phase 7: QEMU is not cycle-accurate).
   number, its limits, its debouncing and a written reason for every value: cell voltage,
   temperature and current limits with hysteresis, an invalid or silent sensor front end,
   samples that stop coming, bus off and error passive (the fault confinement of phase 1 now
-  feeds them), a supervised task that stopped, and a start after a reset caused by a fault.
+  feeds them), a supervised task that stopped, and a start after a reset of the watchdog, a
+  failed assertion, a stack overflow or a failed allocation.
 - **One owner for the DTCs.** The processing task judges every sample where the data is and
   hands the verdict to the health task through a queue; the health task alone changes the DTCs,
   so that the schedulability check of phase 2 still holds for the transmit task
@@ -214,8 +215,9 @@ target (nor is any in phase 7: QEMU is not cycle-accurate).
   microcontroller keeps in RAM across a reset is modelled by a cell with a magic, a version and
   a CRC, on the host a file the node maps (`--retained-file`); removing it is a loss of power.
   The next start reports why the last run ended, in its statistics, in BMS_NodeInfo and, after
-  a reset caused by a fault, as a DTC. Its reserved words carry phase 4's hand-off from the
-  bootloader to the image.
+  a reset of one of those four causes, as a DTC; a crash of the image (IMAGE_FAULT) is none
+  ([docs/faults.md](docs/faults.md#the-fault-frame-bms_fault-0x010)). Its reserved words carry
+  phase 4's hand-off from the bootloader to the image.
 - **A hang from outside.** `sensor.hang on|spin` makes the simulated sensor front end hang, as
   a transfer that never completes would, so that the watchdog tests need no hook in the
   application (phase 8 adds one, for the planted processing job: `process.hang`,

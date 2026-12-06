@@ -348,8 +348,12 @@ the rises after it.
 The processing task, the task that sees the samples, is not the owner because it runs above
 `can_tx`: every microsecond in its budget is one more in `can_tx`'s response time. With the
 owner's work in the processing task (its budget 160 + 54 µs: the reports, the summary and
-BMS_Fault) the schedulability check finds `can_tx` missing its deadline, R = 1209 µs against
-1000 µs ([architecture.md](architecture.md#schedulability)).
+BMS_Fault) the schedulability check finds `can_tx` missing its deadline, R = 1234 µs against
+1000 µs with the node's table as it is ([architecture.md](architecture.md#schedulability); phase
+3's table gave 1209 µs, before the flash and diagnostic tasks and `can_tx`'s pass for the
+latter). `test_the_dtc_work_in_the_processing_task_would_make_can_tx_miss_its_deadline` in
+tests/system/test_application.py computes the figure from the running node's table and fails
+when it moves.
 
 ## The fault frame: BMS_Fault (0x010)
 
@@ -408,11 +412,26 @@ DTC's testFailed, a clear included
 has no contactor or current limit to command; opening the contactors is the decision of the
 pack's master, which reads BMS_Fault.
 
-**A start after a reset caused by a fault is a fault of its own.** The matching RESET_* DTC is
-active and confirmed from the first BMS_PackStatus and the first BMS_Fault of the run on (it is
-judged before the scheduler starts) and stays active until a clear, so that the pack's master
-learns of it. BMS_NodeInfo.ResetCause carries the cause of every start: 0 POWER_ON, 10 to 22 the
-reset reasons of `plat_reset_reason_t`.
+**A start after a reset of the hardware watchdog, a failed assertion, a stack overflow or a
+failed allocation is a fault of its own.** For these four causes (WATCHDOG, ASSERT,
+STACK_OVERFLOW and MALLOC_FAILED) the matching RESET_* DTC is active and confirmed from the
+first BMS_PackStatus and the first BMS_Fault of the run on (it is judged before the scheduler
+starts), with PackFaultActive and PackState FAULT, and stays active until a clear, so that the
+pack's master learns of it. Every other cause is no DTC: REQUESTED, POWER_LOSS and also
+IMAGE_FAULT, the reset after the running image crashed (on the host the crash payload of
+tests/tools/payload.c, on the AN385 a fault handler or an unexpected exception,
+[below](#what-a-target-would-use)). A start after IMAGE_FAULT has no RESET_* DTC, and
+PackFaultActive 0 and no PackState FAULT for it
+(`test_a_faulty_reset_is_an_active_fault_from_the_start` in tests/unit/test_fault.c,
+`test_the_cause_of_a_start_is_reported_from_the_first_frames_on` with IMAGE_FAULT in
+tests/system/test_faults.py). A trial that crashes in all its attempts is reported by the start
+after the rollback, as UPDATE_ROLLBACK. A crash of an image that is started again, a trial on an
+attempt before its last or on the AN385 the confirmed image, reaches the pack's master only as
+BMS_NodeInfo.ResetCause; a tester finds it in the log too and, on the host, in the statistics'
+`reset.cause`. **A stated limitation:** a DTC for it would be an 18th fault, which needs two
+more bits of BMS_Fault and so moving its signals ([above](#why-every-failure-type-is-0x00)).
+BMS_NodeInfo.ResetCause carries the cause of every start: 0 POWER_ON, 10 to 22 the reset reasons
+of `plat_reset_reason_t`.
 
 ## The watchdogs
 

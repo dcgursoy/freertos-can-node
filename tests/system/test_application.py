@@ -9,6 +9,7 @@ tasks put them together as app/app.c says. Assertions are on counts and on the n
 """
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
 import re
@@ -127,6 +128,34 @@ def test_the_task_table_in_the_statistics_is_schedulable_and_names_the_tasks(sta
     assert {name: in_table[name] for name in running} == running
     assert {name for name in in_table if name not in running} == {"can_irq", "tick_irq"}
     assert min(in_table["can_irq"], in_table["tick_irq"]) > max(running.values())
+
+
+#: What the DTCs' owner does in a period beyond the processing task's own budget: the reports,
+#: the summary and BMS_Fault (docs/faults.md, "The processing task, the task that sees the
+#: samples, is not the owner").
+OWNER_WORK_US = 54
+#: can_tx's response time with that work in the processing task, as docs/faults.md and
+#: docs/architecture.md give it.
+CAN_TX_WITH_OWNER_IN_PROCESS_US = 1234
+
+
+def test_the_dtc_work_in_the_processing_task_would_make_can_tx_miss_its_deadline(start_node):
+    """Why the health task owns the DTCs: the processing task runs above can_tx, so with the
+    owner's work in its budget the analysis of the node's own table finds can_tx unschedulable.
+    The response time is pinned because the documents quote it: a change of the table that
+    moves it fails here, and the figure in both documents is updated with the constant."""
+    node = start_node("--duration-s", "1")
+    assert node.wait(timeout=20) == EXIT_OK
+    table = sched.parse_table(json.dumps(node.stats()["task_table"]))
+    assert {task.name: task.wcet_us for task in table.tasks}["process"] == 160
+
+    moved = [dataclasses.replace(task, wcet_us=task.wcet_us + OWNER_WORK_US)
+             if task.name == "process" else task for task in table.tasks]
+    can_tx = next(result for result in sched.analyse_response_times(moved)
+                  if result.task.name == "can_tx")
+    assert can_tx.task.deadline_us == 1000
+    assert not can_tx.meets_deadline
+    assert can_tx.response_us == CAN_TX_WITH_OWNER_IN_PROCESS_US
 
 
 def test_the_node_stops_above_the_priority_of_every_task(start_node):
