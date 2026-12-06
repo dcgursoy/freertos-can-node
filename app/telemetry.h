@@ -80,7 +80,7 @@ typedef struct {
     uint64_t run_time_us;      /**< its time in the Running state since the start */
     uint64_t total_us;         /**< the run-time counter since the start */
     uint32_t stack_peak_bytes; /**< deepest stack use seen (plat_stack_info_t.peak_bytes) */
-    uint32_t overruns;         /**< periods in which it missed its deadline */
+    uint32_t overruns;         /**< overruns of its period (app.c, overruns_of()) */
 } telemetry_task_t;
 
 /** Every counter at 0: the first frame of each protected message carries counter 0. */

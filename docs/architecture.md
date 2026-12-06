@@ -271,7 +271,9 @@ node, rather than the tester, stood still.
   superseded + pending;
 - `command`: the Profile 11 status counts, the checks, the state machine's state and counts, the
   commands carried out and ignored, the switch and the last CmdClearFaultsSeq;
-- `overruns` per task, and `can.driver.rx_cycles` and `rx_cycles_skipped`;
+- `overruns` per task (BMS_TaskStats' TaskOverruns, unsaturated: overruns of the task's period,
+  [can-protocol.md](can-protocol.md#0x600-bms_taskstats) says per task what counts), and
+  `can.driver.rx_cycles` and `rx_cycles_skipped`;
 - `reset`: the reset cause of this start from the retained-RAM cell (`--retained-file`,
   [plat_retained.h](../platform/include/plat_retained.h)): `cause` and `cause_code` (the value of
   `plat_reset_reason_t`), `retained_cell`, the `verdict` on the cell and `resets_since_power_on`;

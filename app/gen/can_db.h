@@ -45,7 +45,7 @@
  * or interrupt, also concurrently, as long as no two calls write the same buffer.
  *
  * GENERATED FILE, DO NOT EDIT. The interface of the codec. Made by tools/gen_can_db.py from
- * dbc/fcn.dbc, SHA-256 ee5a3fa516d3029851805544da6004843add051153e5492607e90ef8e1881e18.
+ * dbc/fcn.dbc, SHA-256 f7611a20357f2c641c8c6e5002f3961a323e8679721de8770c7c596cab911427.
  *
  * After a change of the DBC, run scripts/codegen-check.sh --update. Without --update the script
  * fails while this file is out of date; CI and scripts/check.sh run it.
@@ -927,8 +927,11 @@ bool can_db_tester_command_unpack(can_db_tester_command_t *msg, const uint8_t *d
 #define CAN_DB_BMS_TASK_STATS_TASK_STACK_PEAK_OFFSET_DEN ((int32_t)1)
 
 /*
- * TaskOverruns: bits 40..47 (8 bits, unsigned); raw 0..255; physical = raw, range 0..255. Periods
- * in which the task missed its deadline, saturated at 255.
+ * TaskOverruns: bits 40..47 (8 bits, unsigned); raw 0..255; physical = raw, range 0..255. Overruns
+ * of the task's period since the start, saturated at 255. sensor and health: the periods the task
+ * did not finish before the next one began; a pass that ends in the m-th period after its own
+ * counts m. process: the samples it took while a later one was already queued. The other tasks: 0.
+ * Not misses of the deadlines of the schedulability analysis (the sensor task's is 2 ms).
  */
 #define CAN_DB_BMS_TASK_STATS_TASK_OVERRUNS_START      40U
 #define CAN_DB_BMS_TASK_STATS_TASK_OVERRUNS_LENGTH     8U

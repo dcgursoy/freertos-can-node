@@ -4,7 +4,7 @@
  * signal, and the adapters between arrays of raw values and the structs.
  *
  * GENERATED FILE, DO NOT EDIT. Test support, not part of the node. Made by tools/gen_can_db.py from
- * dbc/fcn.dbc, SHA-256 ee5a3fa516d3029851805544da6004843add051153e5492607e90ef8e1881e18.
+ * dbc/fcn.dbc, SHA-256 f7611a20357f2c641c8c6e5002f3961a323e8679721de8770c7c596cab911427.
  *
  * After a change of the DBC, run scripts/codegen-check.sh --update. Without --update the script
  * fails while this file is out of date; CI and scripts/check.sh run it.

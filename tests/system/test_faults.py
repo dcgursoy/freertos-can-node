@@ -1329,6 +1329,9 @@ def test_a_spinning_sensor_task_starves_the_kicks_and_the_watchdog_resets_the_no
 STALL_SURVIVED_MS = 290
 STALL_EXPIRED_MS = 410
 SENSOR_PERIOD_MS = 10
+TASK_STATS = "BMS_TaskStats"
+#: The sensor task's TaskIndex in BMS_TaskStats (app/app.c, s_stats_tasks).
+SENSOR_TASK_INDEX = 1
 
 
 @dataclass(frozen=True)
@@ -1462,6 +1465,64 @@ def test_a_sensor_stall_within_the_failed_tolerance_is_survived_and_its_fault_he
     period_counters = [h.frame.raw["PeriodCounter"] for h in (stall.hung, stall.back)]
     check_timing(period_counters[1] == period_counters[0] + 1,
                  f"the period counters of the stuck pass and the next one: {period_counters}")
+
+
+@pytest.mark.timing
+@UDP_ONLY
+def test_task_overruns_counts_the_periods_a_stall_of_the_sensor_task_did_not_finish(open_link):
+    """TaskOverruns of the sensor task counts the periods it did not finish before the next one
+    began (docs/can-protocol.md, BMS_TaskStats): after a stall the period whose read stalled
+    and every period it skipped after it, not the one pass that ran late. The sensor task
+    stands still for about 150 ms, within the failed tolerance; the heartbeats' tick counts say
+    how many periods it missed. The statistics' overruns per task are the counters that
+    definition names, for the processing task too. A stall the node saw shorter than 30 ms
+    cannot tell the two meanings apart, and one that expired the supervision ends the node:
+    both are timing misses."""
+    link = open_link()
+    recorder = Recorder(link.bus)
+    try:
+        with link.node.sim() as sim:
+            recorder.next(FAULT, recorder.until(FAULT), 2)
+            stall = stall_the_sensor_task(sim, recorder, 0.15)
+            if stall.expired:
+                check_timing(False, f"the stall lasted {stall.stall_ms} ms and expired the "
+                                    f"supervision")
+            # One BMS_TaskStats frame every 200 ms, one task per frame: the sensor task's first
+            # frame after another one heard after the stall was built 200 ms or more after that
+            # one, so after the pass that counted the stall.
+            later = recorder.until(TASK_STATS, after=stall.back.index)
+            sent = recorder.until(TASK_STATS,
+                                  lambda f: f.raw["TaskIndex"] == SENSOR_TASK_INDEX,
+                                  after=later.index + 1)
+        assert link.node.stop() == EXIT_OK
+        recorder.quiet()
+    finally:
+        recorder.stop()
+    stats = link.node.stats()
+    tasks = {task["name"]: task for task in stats["tasks"]}
+    sensor, process = stats["sensor"], stats["process"]
+
+    # The statistics' figure per task is the one BMS_TaskStats carries, unsaturated: the sensor
+    # task's late passes and skipped periods, the processing task's backlog.
+    assert tasks["sensor"]["overruns"] == sensor["overruns"] + sensor["skipped_periods"], (
+        tasks["sensor"], sensor)
+    assert tasks["process"]["overruns"] == process["backlog"], (tasks["process"], process)
+
+    # The periods the stall missed, from the stuck pass's heartbeat to the first after it: the
+    # stuck period and those skipped, within the tolerance of one of the test above (the stuck
+    # pass's heartbeat can be a tick late). The frame carries at least those, and at most the
+    # final count.
+    missed = (stall.back.frame.raw["TickCount"] - stall.hung.frame.raw["TickCount"]) \
+        // SENSOR_PERIOD_MS
+    overruns = sent.frame.raw["TaskOverruns"]
+    per_task = {name: task["overruns"] for name, task in tasks.items()}
+    print(f"stall of {stall.stall_ms} ms as the node saw it, {missed} periods missed; "
+          f"TaskOverruns {overruns}; statistics: sensor {sensor}, overruns per task {per_task}")
+    assert missed - 1 <= overruns <= min(tasks["sensor"]["overruns"], 255), (
+        missed, overruns, sensor)
+    check_timing(missed >= 3,
+                 f"a stall of {missed} periods cannot tell the periods missed from the late "
+                 f"passes")
 
 
 @pytest.mark.timing

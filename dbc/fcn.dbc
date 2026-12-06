@@ -178,7 +178,7 @@ CM_ SG_ 1536 TaskIndex "Which task this frame describes: 0 to the number of task
 CM_ SG_ 1536 TaskPriority "The task's FreeRTOS priority.";
 CM_ SG_ 1536 TaskCpuShare "Share of the CPU time the task used since the node started.";
 CM_ SG_ 1536 TaskStackPeak "Deepest stack use seen, saturated at 65535.";
-CM_ SG_ 1536 TaskOverruns "Periods in which the task missed its deadline, saturated at 255.";
+CM_ SG_ 1536 TaskOverruns "Overruns of the task's period since the start, saturated at 255. sensor and health: the periods the task did not finish before the next one began; a pass that ends in the m-th period after its own counts m. process: the samples it took while a later one was already queued. The other tasks: 0. Not misses of the deadlines of the schedulability analysis (the sensor task's is 2 ms).";
 CM_ BO_ 1552 "Identity and status of the node, once per second. Not protected end to end.";
 CM_ SG_ 1552 SwMajor "Software version, major number.";
 CM_ SG_ 1552 SwMinor "Software version, minor number.";

@@ -193,10 +193,30 @@ counts it as superseded.
 | TaskPriority | 4 | 4 | unsigned | 1 | 0 |  | 0..15 |  | its FreeRTOS priority |
 | TaskCpuShare | 8 | 16 | unsigned | 0.01 | 0 | % | 0..100 |  | its share of the CPU time since the start |
 | TaskStackPeak | 24 | 16 | unsigned | 1 | 0 | byte | 0..65535 |  | deepest stack use seen, saturated |
-| TaskOverruns | 40 | 8 | unsigned | 1 | 0 |  | 0..255 |  | periods with a missed deadline, saturated |
+| TaskOverruns | 40 | 8 | unsigned | 1 | 0 |  | 0..255 |  | overruns of the task since the start, saturated; what counts as one depends on the task (below) |
 
 One task per frame, the next task in the next frame, so a node with *n* tasks describes each
 of them every n * 200 ms.
+
+TaskOverruns counts overruns of a task's period, not misses of the deadlines in the
+schedulability analysis ([architecture.md](architecture.md#schedulability); the sensor task's
+deadline there is 2 ms of its 10 ms period, and a pass that ends after 2 ms but within the period
+is not counted). Per task ([app/app.c](../app/app.c), `overruns_of()`):
+
+- `sensor` (10 ms) and `health` (100 ms): the periods the task did not finish before the next
+  period began, counted when the late pass ends (its next `xTaskDelayUntil()` finds the release
+  passed). A pass that ends in the *m*-th period after its own makes *m*: its own period and the
+  *m* - 1 after it. The sensor task skips those *m* - 1 and runs the period the tick is in, so its
+  figure is `sensor.overruns + sensor.skipped_periods` of the statistics; the health task runs
+  them late, back to back, and each of them counts as it ends.
+- `process` (released by the sensor task's samples): the samples it took from the queue while a
+  later sample was already waiting (`process.backlog`), so a sample it began only after the next
+  one had been queued. A sample lost because the queue was full is not counted here
+  (`sample_queue.full` and `pack.lost_samples` count it).
+- `can_rx`, `can_tx`, `diag`, `flash` and `IDLE` have no period of their own: always 0.
+
+The node's statistics (`--stats-json`) give the same figure per task, unsaturated, as
+`tasks[].overruns`.
 
 ### 0x610 BMS_NodeInfo
 

@@ -35,7 +35,7 @@ typedef struct {
     char name[NODE_STATS_NAME_LEN];
     uint32_t priority;
     uint64_t run_time_us; /**< time spent in the Running state */
-    uint32_t overruns;    /**< periods in which the task missed its deadline; see app.c */
+    uint32_t overruns;    /**< overruns of its period, BMS_TaskStats' TaskOverruns (app.c) */
 } node_task_stats_t;
 
 /** What the sensor task did. */

@@ -1717,6 +1717,12 @@ static bool diag_start(void)
 
 /* ------------------------------------------------------------------------------ health */
 
+/* The overruns of a task's period, as TaskOverruns of BMS_TaskStats and the statistics' per-task
+ * overruns give them (docs/can-protocol.md defines them). For a periodic task, the periods it
+ * did not finish before the next one began: the sensor task counts the pass that ran late and
+ * the periods it skipped after it, so that a stall costs it as many as the health task's late
+ * passes would. For the processing task, the samples it took with a later one waiting. Not the
+ * deadlines of the schedulability analysis: the sensor task's is 2 ms of its 10 ms. */
 static uint32_t overruns_of(const char *name)
 {
     uint32_t overruns = 0U;
