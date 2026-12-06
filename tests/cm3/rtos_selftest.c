@@ -66,7 +66,9 @@
  *    rounds", between the lines "contention: begin" and that one.
  *  - STACK. A task calls a function with a 600-byte frame and reads its own peak
  *    (plat_stack_report()) before and after: "stack: 600-byte frame: peak before <n>, after
- *    <n>, of <n> bytes".
+ *    <n>, of <n> bytes". Then it asks plat_stack_task() for each task of the report, and for
+ *    names not registered: "stack: query of <n> tasks, <n> differ from the report, <n> unknown
+ *    names found".
  *
  * QEMU runs without -icount: the durations here pace the checks and are never figures.
  * Test code, like the rest of tests/: out of the MISRA scope.
@@ -524,7 +526,49 @@ static StaticTask_t s_deep_tcb;
 static uint32_t s_deep_before;
 static uint32_t s_deep_after;
 static uint32_t s_deep_configured;
-static volatile uint8_t s_sink; /* keeps the frames */
+static volatile uint8_t s_sink;  /* keeps the frames */
+static uint32_t s_query_tasks;   /* tasks of the report that plat_stack_task() was asked for */
+static uint32_t s_query_differ;  /* ... of which it did not give the report's entry */
+static uint32_t s_query_unknown; /* names not registered that it found or wrote */
+
+/* plat_stack_task() against plat_stack_report(), called by the deep task, `self`. The other
+ * tasks do not run between the two calls, as the deep task is above them, and a handler runs
+ * on the main stack: their entries must be the same. The deep task's own peak can grow between
+ * the calls (an exception frame goes onto its stack), so its query may give a larger peak. */
+static void check_query(const char *self)
+{
+    static const char *const unknown[] = {"dee", "nosuch", "control-and-more"};
+    /* Static: the deep task's peak after the known frame is a figure of the test (the reset's
+     * report must show it), and this check, which runs after it, must not go deeper. */
+    static plat_stack_info_t report[8];
+    static plat_stack_info_t one;
+    const size_t count = plat_stack_report(report, sizeof(report) / sizeof(report[0]));
+
+    for (size_t i = 0U; i < count; i++) {
+        const bool own = (strcmp(report[i].name, self) == 0);
+
+        (void)memset(&one, 0, sizeof(one));
+        s_query_tasks++;
+
+        if (!plat_stack_task(report[i].name, &one) ||
+            (strncmp(one.name, report[i].name, sizeof(one.name)) != 0) ||
+            (own ? (one.peak_bytes < report[i].peak_bytes)
+                 : (one.peak_bytes != report[i].peak_bytes)) ||
+            (one.start_bytes != report[i].start_bytes) ||
+            (one.size_bytes != report[i].size_bytes) ||
+            (one.configured_bytes != report[i].configured_bytes)) {
+            s_query_differ++;
+        }
+    }
+
+    for (size_t i = 0U; i < (sizeof(unknown) / sizeof(unknown[0])); i++) {
+        (void)memset(&one, 0x5A, sizeof(one));
+
+        if (plat_stack_task(unknown[i], &one) || (one.peak_bytes != 0x5A5A5A5AU)) {
+            s_query_unknown++;
+        }
+    }
+}
 
 /* The calling task's entry of the stack report; its peak, and its configured size. */
 static uint32_t own_peak(const char *name, uint32_t *configured)
@@ -561,6 +605,7 @@ static void deep_task(void *argument)
     s_deep_before = own_peak("deep", &s_deep_configured);
     s_sink = known_frame();
     s_deep_after = own_peak("deep", &s_deep_configured);
+    check_query("deep");
     xTaskNotifyGive(s_control);
     vTaskSuspend(NULL);
 }
@@ -573,6 +618,9 @@ static void check_stack(void)
     LOG_INF(TAG, "stack: %lu-byte frame: peak before %lu, after %lu, of %lu bytes",
             (unsigned long)KNOWN_FRAME, (unsigned long)s_deep_before, (unsigned long)s_deep_after,
             (unsigned long)s_deep_configured);
+    LOG_INF(TAG, "stack: query of %lu tasks, %lu differ from the report, %lu unknown names found",
+            (unsigned long)s_query_tasks, (unsigned long)s_query_differ,
+            (unsigned long)s_query_unknown);
 }
 
 /* ------------------------------------------------------------------------ STACK_OVERFLOW */

@@ -110,25 +110,61 @@ static uint32_t peak_of(const entry_t *entry)
     return (free_bytes < entry->configured) ? (entry->configured - free_bytes) : 0U;
 }
 
+/* The figures of one entry, the same for plat_stack_report() and plat_stack_task(). */
+static void fill_info(const entry_t *entry, plat_stack_info_t *out)
+{
+    for (uint32_t c = 0U; c < (uint32_t)sizeof(out->name); c++) {
+        out->name[c] = entry->name[c];
+    }
+    out->peak_bytes = peak_of(entry);
+    out->start_bytes = 0U;
+    out->size_bytes = entry->configured;
+    out->configured_bytes = entry->configured;
+}
+
 size_t plat_stack_report(plat_stack_info_t *out, size_t max_entries)
 {
     const uint32_t count = s_count;
     size_t written = 0U;
 
     for (uint32_t i = 0U; (i < count) && (written < max_entries); i++) {
-        const entry_t *const entry = &s_entries[i];
-
-        for (uint32_t c = 0U; c < (uint32_t)sizeof(out[written].name); c++) {
-            out[written].name[c] = entry->name[c];
-        }
-        out[written].peak_bytes = peak_of(entry);
-        out[written].start_bytes = 0U;
-        out[written].size_bytes = entry->configured;
-        out[written].configured_bytes = entry->configured;
+        fill_info(&s_entries[i], &out[written]);
         written++;
     }
 
     return written;
+}
+
+/* True if the entry holds `name`: the same characters up to and with the entry's terminator,
+ * which is within its 16 bytes. No character of `name` past its own terminator is read: the
+ * comparison stops at the first difference. */
+static bool name_is(const entry_t *entry, const char *name)
+{
+    bool same = true;
+    bool ended = false;
+
+    for (uint32_t c = 0U; same && !ended && (c < (uint32_t)sizeof(entry->name)); c++) {
+        same = (entry->name[c] == name[c]);
+        ended = (entry->name[c] == '\0');
+    }
+
+    return same;
+}
+
+/* One high-water mark, the named task's: the others' stacks are not scanned. */
+bool plat_stack_task(const char *name, plat_stack_info_t *out)
+{
+    const uint32_t count = s_count;
+    bool found = false;
+
+    for (uint32_t i = 0U; (i < count) && !found; i++) {
+        if (name_is(&s_entries[i], name)) {
+            fill_info(&s_entries[i], out);
+            found = true;
+        }
+    }
+
+    return found;
 }
 
 void cm3_stack_scheduler_starts(void)

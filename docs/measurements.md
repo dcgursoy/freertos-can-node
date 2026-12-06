@@ -1398,8 +1398,9 @@ At the end of each node run the bench stops the CPU over QMP and copies guest me
 (`memsave`), as [tools/fcn_tools/cm3node.py](../tools/fcn_tools/cm3node.py) reads it:
 
 - *Task stacks, two methods*, for the 7 tasks and IDLE. Method A is the node's own:
-  plat_stack_report() ([platform/cm3/cm3_stack.c](../platform/cm3/cm3_stack.c)), the kernel's
-  high-water mark of each task, from the last BMS_TaskStats of each task in the UART1 mirror.
+  plat_stack_task() ([platform/cm3/cm3_stack.c](../platform/cm3/cm3_stack.c)), the kernel's
+  high-water mark of the frame's task, the figure plat_stack_report() gives for it, from the
+  last BMS_TaskStats of each task in the UART1 mirror.
   The stack report that plat_reset() prints is not used, because it comes only before a reset
   and a run here ends in a power-off, as a run of the node does. Method B is the host's: each
   stack, found by its symbol in the node ELF, copied out and scanned for the kernel's 0xA5

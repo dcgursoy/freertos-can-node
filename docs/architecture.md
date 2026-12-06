@@ -476,8 +476,10 @@ as app/task_table.c applies them:
   task's deadline, which bounds its response time. Its deadline and response time count from the
   sensor task's arrival, so its response time is the latency from the tick.
 - **Blocking.** Every task that calls can_io enters critical sections around the transmit
-  queue, at most 5 µs; the health task suspends the scheduler while `uxTaskGetSystemState()`
-  reads the task list (20 µs); `process` and `health` share the pack mutex (40 and 10 µs).
+  queue, at most 5 µs; the health task suspends the scheduler while it walks the task list for
+  the one task of a BMS_TaskStats frame (20 µs; `uxTaskCallForEachTask()`, which scans no stack,
+  where `uxTaskGetSystemState()` scans every task's); `process` and `health` share the pack
+  mutex (40 and 10 µs).
 - **Phase 3** added to two budgets. `process`: the verdict on each sample for the fault monitor
   and its post to the health task, 10 µs (150 → 160 µs). The processing job makes no log call:
   a log line costs 100 µs, more than `can_tx`'s margin below, so the lines about a stall of the
@@ -550,6 +552,16 @@ as app/task_table.c applies them:
     take whatever processor time the other tasks leave.
   - The priorities of `can_rx`, `sensor`, `process` and `can_tx` went up by one (7, 6, 5, 4),
     which changes no response time: the order is the same.
+- **Phase 8** changed no budget but made the health task keep two of phase 2's: the task list
+  (20 µs) and the stack figure (100 µs) of a BMS_TaskStats frame. Until then the frame took
+  every task's entry of the task list (`uxTaskGetSystemState()`, which scans every task's stack
+  for its free space) and every task's stack depth (`plat_stack_report()`) to pick one task's;
+  it now reads the one task's alone (`node_stats_task()` through `uxTaskCallForEachTask()`, and
+  `plat_stack_task()`), and the host's scan reads 8-byte words. On the host the stack figure
+  took a median of 2.1 ms per frame (10th to 90th percentile 1.5 to 8.8 ms; the eight 512 KiB
+  thread stacks scanned byte by byte) and takes 56 µs (44 to 185 µs), the task list 20 µs
+  (18 to 41 µs) and 3 µs (3 to 5 µs): 300 and 200 frames of a node run on the development laptop
+  under load, host times.
 - **The idle task** is not listed. There are no software timers (`configUSE_TIMERS` is 0), so
   there is no timer task either.
 

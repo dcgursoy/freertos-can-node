@@ -197,7 +197,9 @@ void node_stats_capture_can(node_stats_t *out);
 
 /** One task's entry as node_stats_capture_tasks() would give it, and the run-time counter in
  *  `*total_us`. False, with nothing written, if no task has this name. Call from a task; it
- *  reads the whole task list with the scheduler suspended. */
+ *  walks the task list with the scheduler suspended (uxTaskCallForEachTask()) and reads the
+ *  named task's figures alone, without scanning any task's stack as uxTaskGetSystemState()
+ *  does for every task. */
 bool node_stats_task(const char *name, node_task_stats_t *out, uint64_t *total_us);
 
 #endif /* FCN_NODE_STATS_H */

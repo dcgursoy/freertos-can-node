@@ -41,21 +41,40 @@ void node_stats_capture_can(node_stats_t *out)
     can_io_get_slot_stats(out->can_slots);
 }
 
+/* What node_stats_task() looks for, and whether it found it; its entry goes to s_status[0].
+ * In the file and not in the callback's context, which would be a pointer to void converted
+ * back (MISRA rule 11.5); one task calls this file's functions. */
+static const char *s_search_name;
+static bool s_search_found;
+
+/* Called for every task with the scheduler suspended. Only the named task's figures are read,
+ * and without its free stack space, which vTaskGetInfo() finds by scanning the stack:
+ * uxTaskGetSystemState() asks for it for every task, and no frame uses it. */
+static void match_task(TaskHandle_t task, eTaskState state, void *context)
+{
+    (void)context;
+
+    if (!s_search_found &&
+        (strncmp(pcTaskGetName(task), s_search_name, NODE_STATS_NAME_LEN) == 0)) {
+        vTaskGetInfo(task, &s_status[0], pdFALSE, state);
+        s_search_found = true;
+    }
+}
+
 bool node_stats_task(const char *name, node_task_stats_t *out, uint64_t *total_us)
 {
     configRUN_TIME_COUNTER_TYPE total = 0U;
-    const UBaseType_t count = uxTaskGetSystemState(s_status, NODE_STATS_MAX_TASKS, &total);
-    bool found = false;
 
-    for (UBaseType_t i = 0U; (i < count) && !found; i++) {
-        if (strncmp(s_status[i].pcTaskName, name, NODE_STATS_NAME_LEN) == 0) {
-            copy_task(out, &s_status[i]);
-            /* The priority the task was created with, not one it inherits for a moment. */
-            out->priority = (uint32_t)s_status[i].uxBasePriority;
-            *total_us = (uint64_t)total;
-            found = true;
-        }
+    s_search_name = name;
+    s_search_found = false;
+    (void)uxTaskCallForEachTask(match_task, NULL, &total);
+
+    if (s_search_found) {
+        copy_task(out, &s_status[0]);
+        /* The priority the task was created with, not one it inherits for a moment. */
+        out->priority = (uint32_t)s_status[0].uxBasePriority;
+        *total_us = (uint64_t)total;
     }
 
-    return found;
+    return s_search_found;
 }

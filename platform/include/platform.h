@@ -119,4 +119,12 @@ typedef struct {
  *  peaks are in results/target.json, docs/target.md). */
 size_t plat_stack_report(plat_stack_info_t *out, size_t max_entries);
 
+/** One task's entry of plat_stack_report(): the same figures, for the registered task named
+ *  `name`. False, with nothing written, if no task of that name is registered (the registry
+ *  keeps 15 characters of a name, so a longer one matches none). It measures that task alone,
+ *  where plat_stack_report() measures every task: on the host it scans one task's thread stack
+ *  instead of all of them, on the AN385 it reads one high-water mark instead of every task's.
+ *  BMS_TaskStats describes one task per frame and uses this (app/app.c, stack_peak_of()). */
+bool plat_stack_task(const char *name, plat_stack_info_t *out);
+
 #endif /* FCN_PLATFORM_H */

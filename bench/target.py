@@ -24,8 +24,9 @@ every process a power-on of the board (fcn_tools.qemu) and its end a power-off:
 
 MEASURED AT THE END OF A NODE RUN. The CPU is stopped over QMP and the host copies out of the
 guest (QMP memsave), as fcn_tools.cm3node reads them:
-  stacks, method A  the node's own high-water mark of each task (plat_stack_report(), the kernel's
-                    uxTaskGetStackHighWaterMark()), from the last BMS_TaskStats of each task in
+  stacks, method A  the node's own high-water mark of each task (plat_stack_task(), the kernel's
+                    uxTaskGetStackHighWaterMark(), the figure plat_stack_report() gives for the
+                    task), from the last BMS_TaskStats of each task in
                     the UART1 mirror. Not the stack report that plat_reset() prints: that comes
                     only before a reset, and a run here ends in a power-off, as the node's runs
                     do (a reset at the end would be a path the node never takes by itself);

@@ -27,7 +27,9 @@
  *   irq-lines <mode>                   several lines and contexts, raised singly and together;
  *                                      lines without an ISR or out of range do nothing
  *   stack                              stack painting measures real depth: each task's start
- *                                      and peak agree with what the task measures itself
+ *                                      and peak agree with what the task measures itself;
+ *                                      plat_stack_task() gives each task its entry of
+ *                                      plat_stack_report(), live and after the end
  *   log <path>                         lines from tasks and an external thread arrive whole
  *                                      and in order, none dropped
  *   log-preempt <path>                 the same while tasks are preempted inside the log sink
@@ -2108,6 +2110,87 @@ static int check_configured(const plat_stack_info_t *info, size_t words)
     return status;
 }
 
+/* EXIT_FAILURE unless plat_stack_task() gives each task of `report` (from plat_stack_report())
+ * exactly its entry, and finds no task by a name that is not registered: a prefix of a
+ * registered name, an unknown one, or one longer than the registry keeps. `when` names the
+ * moment in the messages. */
+static int check_task_query(const plat_stack_info_t *report, size_t count, const char *when)
+{
+    static const char *const unknown[] = {"dee", "nosuch", "shallow-and-more"};
+    int status = EXIT_SUCCESS;
+
+    for (size_t i = 0U; i < count; i++) {
+        plat_stack_info_t one;
+
+        (void)memset(&one, 0, sizeof(one));
+
+        if (!plat_stack_task(report[i].name, &one)) {
+            (void)fprintf(stderr, "%s: plat_stack_task() does not find task %s\n", when,
+                          report[i].name);
+            status = EXIT_FAILURE;
+        } else if ((strncmp(one.name, report[i].name, sizeof(one.name)) != 0) ||
+                   (one.peak_bytes != report[i].peak_bytes) ||
+                   (one.start_bytes != report[i].start_bytes) ||
+                   (one.size_bytes != report[i].size_bytes) ||
+                   (one.configured_bytes != report[i].configured_bytes)) {
+            (void)fprintf(stderr,
+                          "%s: task %s: plat_stack_task() gives %s peak %u start %u size %u "
+                          "configured %u, plat_stack_report() peak %u start %u size %u "
+                          "configured %u\n",
+                          when, report[i].name, one.name, (unsigned int)one.peak_bytes,
+                          (unsigned int)one.start_bytes, (unsigned int)one.size_bytes,
+                          (unsigned int)one.configured_bytes, (unsigned int)report[i].peak_bytes,
+                          (unsigned int)report[i].start_bytes, (unsigned int)report[i].size_bytes,
+                          (unsigned int)report[i].configured_bytes);
+            status = EXIT_FAILURE;
+        } else {
+            /* the same entry */
+        }
+    }
+
+    for (size_t i = 0U; i < (sizeof(unknown) / sizeof(unknown[0])); i++) {
+        plat_stack_info_t one;
+
+        (void)memset(&one, 0x5A, sizeof(one));
+
+        if (plat_stack_task(unknown[i], &one) || (one.peak_bytes != 0x5A5A5A5AU)) {
+            (void)fprintf(stderr, "%s: plat_stack_task() finds or writes a task named %s\n", when,
+                          unknown[i]);
+            status = EXIT_FAILURE;
+        }
+    }
+
+    if (count == 0U) {
+        (void)fprintf(stderr, "%s: no task in the report to compare with\n", when);
+        status = EXIT_FAILURE;
+    }
+
+    return status;
+}
+
+/* The stopper of the stack test. Before it ends the scheduler it compares the one-task query
+ * with the full report while the stacks are live and scanned (after the end both give the
+ * depths frozen then). This task is not registered, and the stacks it compares do not change
+ * between the two calls: the port runs one task's thread at a time and holds every other one
+ * stopped, and a tick's signal frame lands on the running task's stack, this one's. */
+static int s_live_query_status = EXIT_FAILURE;
+
+static void stack_stopper_task(void *arg)
+{
+    plat_stack_info_t report[8];
+
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(s_run_seconds * 1000U));
+
+    const size_t count = plat_stack_report(report, sizeof(report) / sizeof(report[0]));
+
+    s_live_query_status = check_task_query(report, count, "live");
+    plat_end_scheduler();
+
+    for (;;) {
+    }
+}
+
 static int cmd_stack(void)
 {
     plat_stack_info_t info[8];
@@ -2124,11 +2207,14 @@ static int cmd_stack(void)
     create_task(shallow_task, "shallow", 3U, NULL);
     (void)xTaskCreateStatic(body_buffer_task, "body", BODY_TASK_STACK_WORDS, NULL, 3U, s_body_stack,
                             &s_body_tcb);
-    create_task(stopper_task, "stopper", 5U, NULL);
+    create_task(stack_stopper_task, "stopper", 5U, NULL);
     posix_platform_run();
     posix_platform_shutdown();
 
     const size_t count = plat_stack_report(info, sizeof(info) / sizeof(info[0]));
+
+    status = worse(status, s_live_query_status);
+    status = worse(status, check_task_query(info, count, "after the end"));
 
     print_report_head("stack");
     (void)printf("\"burned_bytes\": %u, \"body_buffer_bytes\": %u, \"tasks\": [",

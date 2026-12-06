@@ -72,7 +72,8 @@
  *
  * Blocking: every task that calls can_io (sensor, process, can_tx, health, and can_rx for the
  * pong) enters short critical sections around the transmit queue, at most 5 us; the health
- * task suspends the scheduler while uxTaskGetSystemState() reads the task list; the
+ * task suspends the scheduler while it walks the task list for one task's figures
+ * (node_stats_task(): uxTaskCallForEachTask(), with no stack scanned in it); the
  * processing and the health task share the pack mutex (priority inheritance). The words that
  * pass between tasks in critical sections (the telemetry switch, the clear requests, the
  * summary of the DTCs) take less than the transmit queue's sections.
@@ -202,7 +203,11 @@ _Static_assert(TX_PASSES_PER_TICK == 27U, "can_tx: 22 + 1 + 2 + 1 + 1 passes in 
 _Static_assert(TX_EVENTS_PER_TICK == 47U, "can_tx: 2 x 22 + 3 events in any 1000 us");
 
 /* health, phase 2: the task list 20 us (with the scheduler suspended), the stack figure 100 us,
- * two frames 30 us, a log line 100 us, the rest 50 us: 300 us. Phase 3 adds:
+ * two frames 30 us, a log line 100 us, the rest 50 us: 300 us. Both figures are those of the
+ * one task of a BMS_TaskStats frame (node_stats_task(), plat_stack_task()). Until phase 8 the
+ * frame read every task's figures and scanned every task's stack: on the host a median of
+ * 20 us for the task list and 2.1 ms for the stack figure, against 3 us and 56 us for one
+ * task (docs/architecture.md, Phase 8). Phase 3 adds:
  *   - the supervision cycle of four entities 15 us, the kick 2 us;
  *   - the verdicts: at most APP_FAULT_VERDICT_QUEUE_LENGTH per period (app.c takes no more in
  *     one job), each taken out of the queue and its tag of clear requests compared (3 us) and

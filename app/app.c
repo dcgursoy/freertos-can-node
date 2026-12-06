@@ -1751,20 +1751,15 @@ static uint32_t overruns_of(const char *name)
     return overruns;
 }
 
-/* The deepest stack use the platform has seen for this task, or 0 if it does not know it. */
+/* The deepest stack use the platform has seen for this task, or 0 if it does not know it. Only
+ * this task's stack is measured: plat_stack_report() would scan every task's (on the host
+ * eight thread stacks of 512 KiB, milliseconds per frame against the 100 us the health task's
+ * budget gives the stack figure, app/task_table.c). */
 static uint32_t stack_peak_of(const char *name)
 {
-    static plat_stack_info_t s_stacks[NODE_STATS_MAX_TASKS];
-    const size_t count = plat_stack_report(s_stacks, NODE_STATS_MAX_TASKS);
-    uint32_t peak = 0U;
+    plat_stack_info_t info;
 
-    for (size_t i = 0U; i < count; i++) {
-        if (strncmp(s_stacks[i].name, name, sizeof(s_stacks[i].name)) == 0) {
-            peak = s_stacks[i].peak_bytes;
-        }
-    }
-
-    return peak;
+    return plat_stack_task(name, &info) ? info.peak_bytes : 0U;
 }
 
 static void send_task_stats(uint32_t index)

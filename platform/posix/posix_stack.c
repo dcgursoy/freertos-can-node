@@ -106,9 +106,27 @@ STACK_SCAN_FN static void paint(uint8_t *from, const uint8_t *to)
     }
 }
 
+/* The pattern as one word. may_alias: the scan reads bytes of every type through it. */
+typedef uint64_t __attribute__((may_alias)) paint_word_t;
+#define PAINT_WORD 0xA5A5A5A5A5A5A5A5ULL
+
+/* The first byte in [from, to) that no longer holds the pattern, `to` if there is none. Whole
+ * words are compared while they lie in the range, and the bytes of the first word that differs
+ * (or of a short tail) one by one, so the result is the byte a byte-wise scan finds. Byte by
+ * byte, a 512 KiB stack took about a quarter of a millisecond on the development laptop, more
+ * than the 100 us the health task's budget gives the stack figure of a frame (app/task_table.c);
+ * word by word a median of 56 us. `from` is word aligned (a page boundary plus
+ * STACK_LOW_SKIP_BYTES); a range that is not starts at the byte-wise loop. */
 STACK_SCAN_FN static const uint8_t *first_used(const uint8_t *from, const uint8_t *to)
 {
     const uint8_t *p = from;
+
+    if (((uintptr_t)p % sizeof(paint_word_t)) == 0U) {
+        while (((size_t)(to - p) >= sizeof(paint_word_t)) &&
+               (*(const paint_word_t *)p == PAINT_WORD)) {
+            p += sizeof(paint_word_t);
+        }
+    }
 
     while ((p < to) && (*p == (uint8_t)PAINT_BYTE)) {
         p++;
@@ -281,6 +299,16 @@ void posix_stack_freeze(void)
     }
 }
 
+/* The figures of one ready entry, the same for plat_stack_report() and plat_stack_task(). */
+static void fill_info(const stack_entry_t *entry, bool frozen, plat_stack_info_t *out)
+{
+    (void)memcpy(out->name, entry->name, sizeof(out->name));
+    out->peak_bytes = frozen ? entry->frozen_peak : scan_peak(entry);
+    out->size_bytes = (uint32_t)entry->size;
+    out->start_bytes = entry->start;
+    out->configured_bytes = entry->configured;
+}
+
 size_t plat_stack_report(plat_stack_info_t *out, size_t max_entries)
 {
     const unsigned int count = registered_count();
@@ -291,14 +319,30 @@ size_t plat_stack_report(plat_stack_info_t *out, size_t max_entries)
         const stack_entry_t *entry = &s_entries[i];
 
         if (atomic_load(&entry->ready)) {
-            (void)memcpy(out[written].name, entry->name, sizeof(out[written].name));
-            out[written].peak_bytes = frozen ? entry->frozen_peak : scan_peak(entry);
-            out[written].size_bytes = (uint32_t)entry->size;
-            out[written].start_bytes = entry->start;
-            out[written].configured_bytes = entry->configured;
+            fill_info(entry, frozen, &out[written]);
             written++;
         }
     }
 
     return written;
+}
+
+/* Only the named task's stack is scanned: the others are passed over by their names. */
+bool plat_stack_task(const char *name, plat_stack_info_t *out)
+{
+    const unsigned int count = registered_count();
+    const bool frozen = atomic_load(&s_frozen);
+    bool found = false;
+
+    for (unsigned int i = 0U; (i < count) && !found; i++) {
+        const stack_entry_t *entry = &s_entries[i];
+
+        /* `ready` first: the name is not to be read before it is published. */
+        if (atomic_load(&entry->ready) && (strncmp(entry->name, name, sizeof(entry->name)) == 0)) {
+            fill_info(entry, frozen, out);
+            found = true;
+        }
+    }
+
+    return found;
 }

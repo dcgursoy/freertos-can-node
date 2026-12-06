@@ -301,3 +301,12 @@ def test_the_high_water_mark_sees_a_known_600_byte_frame(console):
     assert before < KNOWN_FRAME <= after <= before + KNOWN_FRAME + CALL_OVERHEAD < configured
     # The report plat_reset() prints before the reset says the same.
     assert re.search(rf"^stack deep peak {after} of {configured} bytes$", console, re.MULTILINE)
+
+
+def test_the_one_task_query_gives_each_task_its_entry_of_the_report(console):
+    """plat_stack_task(), which BMS_TaskStats uses, against plat_stack_report(): control, deep
+    and IDLE at least, every one the same, and no name that is not registered found."""
+    tasks, differ, unknown = _numbers(
+        console, r"I selftest: stack: query of (\d+) tasks, (\d+) differ from the report, (\d+) "
+                 r"unknown names found$")
+    assert tasks >= 3 and differ == 0 and unknown == 0, (tasks, differ, unknown)
