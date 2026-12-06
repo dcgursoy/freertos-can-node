@@ -10,6 +10,12 @@ Assertions are made on counts, order and the node's own time (ticks). Wall-clock
 confined to the tests marked `timing`. A test that waits for frames waits for a number of them
 or for the node to end, never for a fixed time; the timeouts only bound a node that has gone
 silent.
+
+The two accounting tests count what the tester heard against the node's statistics, so they
+first check that the tester's own socket dropped nothing (fcn_tools.bus.check_tester_kept_up).
+That check is the one timing tolerance outside the `timing` tests: it holds unless the host
+did not run the test process for about 1.5 s, and as these tests are not repeated, a miss
+fails them at once, with the frames lost named.
 """
 from __future__ import annotations
 
@@ -22,9 +28,10 @@ import time
 import can
 import pytest
 
-from fcn_tools.bus import (ID_PING, collect_count, collect_while, drain, is_pong, is_status,
-                           open_bus, status_fields, status_gaps, status_missing_since_start,
-                           status_publish_lateness, status_queue_counts, wait_for, wait_for_id)
+from fcn_tools.bus import (ID_PING, MonotonicStamps, check_tester_kept_up, collect_count,
+                           collect_while, drain, is_pong, is_status, open_bus, status_fields,
+                           status_gaps, status_missing_since_start, status_publish_lateness,
+                           status_queue_counts, wait_for, wait_for_id)
 from fcn_tools.node import EXIT_OK
 from fcn_tools.simctl import SimControl, SimError
 from fcn_tools.timing import check_timing
@@ -44,6 +51,7 @@ def test_every_status_value_is_on_the_bus_or_accounted_for(open_link):
     frames = [link.first_status] + collect_while(link.bus, lambda: link.node.running,
                                                  keep=is_status)
     assert link.node.wait(timeout=20) == EXIT_OK
+    check_tester_kept_up(link.bus)
     stats = link.node.stats()
     queue = status_queue_counts(stats)
 
@@ -71,7 +79,7 @@ def test_every_status_value_is_on_the_bus_or_accounted_for(open_link):
 @pytest.mark.timing
 def test_the_status_frame_keeps_its_period_on_the_wall_clock(open_link):
     link = open_link()
-    frames = collect_count(link.bus, 200, keep=is_status, timeout=10.0)
+    frames = collect_count(MonotonicStamps(link.bus), 200, keep=is_status, timeout=10.0)
     assert len(frames) == 200
     status_gaps(frames, max_step=None)
     counters = [status_fields(frame)[0] for frame in frames]
@@ -109,14 +117,15 @@ def test_a_ping_is_answered_with_a_pong_carrying_its_payload(open_link):
 @pytest.mark.timing
 def test_a_ping_is_answered_within_a_few_milliseconds(open_link):
     link = open_link()
+    reader = MonotonicStamps(link.bus)
     delays_ms = []
     for n in range(40):
         # Irregular spacing, so that the pings do not keep one phase to the ticker's period.
         time.sleep((7 + (n % 7) * 3) / 1000.0)
         payload = struct.pack("<I", n)
-        sent = time.time()      # the clock of the bus's receive timestamps
+        sent = time.monotonic()     # the clock of the reader's time stamps
         link.bus.send(ping(payload))
-        pong = wait_for(link.bus, lambda m, p=payload: is_pong(m) and bytes(m.data) == p,
+        pong = wait_for(reader, lambda m, p=payload: is_pong(m) and bytes(m.data) == p,
                         timeout=5.0)
         assert pong is not None, f"ping {n} was not answered"
         delays_ms.append((pong.timestamp - sent) * 1000.0)
@@ -181,9 +190,10 @@ def test_a_burst_leaves_the_node_at_the_pace_of_the_bus(open_link):
     for payload in burst:
         link.bus.send(ping(payload))
 
+    reader = MonotonicStamps(link.bus)
     stamps = []
     while len(stamps) < len(burst):
-        pong = wait_for(link.bus, is_pong, timeout=2.0)
+        pong = wait_for(reader, is_pong, timeout=2.0)
         assert pong is not None
         stamps.append(pong.timestamp)
 
@@ -252,6 +262,7 @@ def test_the_counters_of_all_layers_agree_after_a_run(open_link):
     # Everything else the node sends until it stops, and what was still on its way then.
     heard += collect_while(link.bus, lambda: link.node.running)
     assert link.node.wait(timeout=20) == EXIT_OK
+    check_tester_kept_up(link.bus)
     node_stats = link.node.stats()
     stats = node_stats["can"]
     queue, controller, driver = stats["queue"], stats["controller"], stats["driver"]

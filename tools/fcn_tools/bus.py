@@ -11,8 +11,13 @@ so a test or a script written against this module runs unchanged on both.
 A frame that a tester has not read yet waits in its socket's receive buffer, and one that
 arrives while the buffer is full is dropped by the kernel. open_bus() gives a socket of either
 transport the same buffer (fcn_tools.udpbus.RECEIVE_BUFFER_BYTES), and receive_overflow() tells
-how many frames did not fit. BusReader reads a bus in a thread of its own, so that frames only
-pile up while the whole test process is held up.
+how many frames did not fit; check_tester_kept_up() fails a test whose tester lost any. BusReader
+reads a bus in a thread of its own, so that frames only pile up while the whole test process is
+held up.
+
+The kernel stamps a received frame with CLOCK_REALTIME, which the host may set while a test
+runs; to_monotonic() and MonotonicStamps restate the stamps in CLOCK_MONOTONIC seconds, the
+clock of time.monotonic(), for a test that measures time with them.
 """
 from __future__ import annotations
 
@@ -28,6 +33,7 @@ from typing import Callable, Iterable, Iterator
 
 import can
 
+from .timing import check_timing
 from .udpbus import RECEIVE_BUFFER_BYTES, UdpBus, socket_drops
 
 DEFAULT_UDP_PORT = 29500
@@ -74,6 +80,55 @@ def receive_overflow(bus: can.BusABC) -> int:
     return socket_drops(sock)
 
 
+def check_tester_kept_up(bus: can.BusABC) -> None:
+    """Fail if the socket of `bus`, a bus of open_bus(), has dropped a frame so far because its
+    buffer was full (receive_overflow()). Frames still waiting in the buffer are not checked. A
+    test that counts what it heard against the node's statistics calls it before it compares,
+    so that a frame lost on the tester's side is reported as that, not as a count of the
+    node's that does not add up.
+
+    A socket overflows only if the test process read nothing for as long as the socket's buffer
+    lasts (open_bus()), about 1.5 s of the node's frames: the host did not run the tester in
+    time, which says nothing about the node. That is a timing tolerance (fcn_tools.timing), as
+    test_can_faults treats it. In a test marked `timing` the miss allows the one repetition. A
+    test not marked `timing` is not repeated: the miss fails it at once (pytest status 1), with
+    the loss named, where a count that did not add up would have failed it as well."""
+    lost = receive_overflow(bus)
+    check_timing(lost == 0, f"the tester lost {lost} frames: its socket was full because the "
+                            "host did not run the test process in time, which says nothing "
+                            "about the node")
+
+
+def to_monotonic(frames: list[can.Message]) -> list[can.Message]:
+    """Restate the time stamps of frames that were just read in CLOCK_MONOTONIC seconds, in
+    place, and return the frames.
+
+    The kernel stamps a received frame with CLOCK_REALTIME (and UdpBus falls back to
+    time.time()), which the host may set while the test runs: under WSL2 on the development
+    laptop it jumped by about +165 ms against CLOCK_MONOTONIC in 4 of 36 runs of 3 s. A stamp
+    taken across such a jump would make a long or a short period out of nothing.
+    CLOCK_MONOTONIC is never set; the offset between the two clocks at the moment a frame is
+    read is the one it was stamped with, unless the clock was set in the moment between its
+    arrival and its reading. Restate each frame once, as soon as it is read (MonotonicStamps)."""
+    offset = time.time() - time.monotonic()
+    for frame in frames:
+        frame.timestamp -= offset
+    return frames
+
+
+class MonotonicStamps:
+    """The receiving side of a bus whose frames carry CLOCK_MONOTONIC stamps: recv() reads
+    from `bus` and restates the stamp of each frame the moment it is read (to_monotonic()).
+    The functions of this module that read a bus take it in place of the bus."""
+
+    def __init__(self, bus: can.BusABC) -> None:
+        self._bus = bus
+
+    def recv(self, timeout: float | None = None) -> can.Message | None:
+        message = self._bus.recv(timeout=timeout)
+        return None if message is None else to_monotonic([message])[0]
+
+
 class BusReader:
     """Reads every frame a bus receives, in a thread of its own, from its start until stop().
 
@@ -83,15 +138,22 @@ class BusReader:
     thread only a stall of the whole test process that long can lose frames;
     receive_overflow() says whether one did.
 
+    A test can wait for what the reader receives: for heartbeats, the node's own clock
+    (heartbeats()), or for a frame that meets a condition (watch(), until()).
+
     Use it as a context manager: the reader stops at the end of the block, and if the block
-    ended normally it takes the frames still on their way as well (stop()). `frames` is
-    complete, and safe to read, once it has stopped.
+    ended normally it takes the frames still on their way as well (stop()); or call stop()
+    yourself. `frames` is complete, and safe to read without the reader's lock, once it has
+    stopped.
     """
 
     def __init__(self, bus: can.BusABC, first: Iterable[can.Message] = ()) -> None:
         self._bus = bus
         #: `first` (frames the caller had already read), then every frame read here.
         self.frames: list[can.Message] = list(first)
+        self._heartbeats = sum(1 for frame in self.frames if is_status(frame))
+        # Guards `frames` and the count while the thread runs, and wakes the waits below.
+        self._changed = threading.Condition()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="BusReader", daemon=True)
         self._thread.start()
@@ -100,7 +162,43 @@ class BusReader:
         while not self._stop.is_set():
             message = self._bus.recv(timeout=0.05)
             if message is not None:
-                self.frames.append(message)
+                with self._changed:
+                    self.frames.append(message)
+                    self._heartbeats += is_status(message)
+                    self._changed.notify_all()
+
+    def heartbeats(self, count: int, timeout: float = 10.0) -> None:
+        """Wait for `count` more heartbeats (status frames): `count` periods of the node's
+        sensor task. `timeout` only bounds a node that has gone silent."""
+        with self._changed:
+            target = self._heartbeats + count
+            arrived = self._changed.wait_for(lambda: self._heartbeats >= target, timeout)
+        assert arrived, f"no heartbeat for {timeout} s"
+
+    def watch(self, condition: Callable[[can.Message], bool]) -> Callable[[], bool]:
+        """A test of `condition` on the frames received from now on. Each call of the test hands
+        the frames that arrived since the last call to `condition`, in order, and returns True
+        from the first frame for which it held on."""
+        with self._changed:
+            seen = len(self.frames)
+        met = False
+
+        def test() -> bool:
+            nonlocal seen, met
+            with self._changed:
+                while not met and seen < len(self.frames):
+                    met = condition(self.frames[seen])
+                    seen += 1
+            return met
+
+        return test
+
+    def until(self, condition: Callable[[can.Message], bool], timeout: float = 10.0) -> bool:
+        """Wait until `condition` holds for a frame received from now on; False if it did not
+        within `timeout`."""
+        test = self.watch(condition)
+        with self._changed:
+            return self._changed.wait_for(test, timeout)
 
     def _end_thread(self) -> None:
         self._stop.set()

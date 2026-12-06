@@ -28,7 +28,8 @@ import time
 import can
 import pytest
 
-from fcn_tools.bus import is_status, status_gaps, status_queue_counts
+from fcn_tools.bus import (MonotonicStamps, check_tester_kept_up, is_status, status_gaps,
+                           status_queue_counts, to_monotonic)
 from fcn_tools.canbits import INTERMISSION_BITS, message_bits
 from fcn_tools.node import EXIT_OK
 from fcn_tools.timing import check_timing
@@ -52,14 +53,20 @@ def run_flood(link) -> tuple[list[can.Message], int, tuple[float, float], dict]:
     status frames; let it settle, stop the node and collect what was still on its way.
 
     Returns the status frames heard (from the node's first one), the number of flood frames
-    sent, the flood's (first, last) send times on the wall clock, which the frames'
-    timestamps use, and the node's statistics.
+    sent, the flood's (first, last) send times, and the node's statistics. Send times and the
+    frames' timestamps are CLOCK_MONOTONIC seconds, a clock the host never sets
+    (fcn_tools.bus.to_monotonic()).
+
+    It fails if the tester's own socket dropped a frame (fcn_tools.bus.check_tester_kept_up()),
+    a timing tolerance; in the functional test, which is not marked `timing`, that miss fails at
+    once.
     """
     rate = LOAD * bus_capacity_fps()
-    heard = [link.first_status]
+    reader = MonotonicStamps(link.bus)
+    heard = to_monotonic([link.first_status])
     sent = 0
-    first_wall = time.time()
-    last_wall = first_wall
+    first_sent = time.monotonic()
+    last_sent = first_sent
     start = time.monotonic()
 
     while True:
@@ -70,8 +77,8 @@ def run_flood(link) -> tuple[list[can.Message], int, tuple[float, float], dict]:
         while sent < due:
             link.bus.send(FLOOD)
             sent += 1
-            last_wall = time.time()
-        while (message := link.bus.recv(timeout=0.0)) is not None:
+            last_sent = time.monotonic()
+        while (message := reader.recv(timeout=0.0)) is not None:
             if is_status(message):
                 heard.append(message)
         time.sleep(0.001)
@@ -80,13 +87,16 @@ def run_flood(link) -> tuple[list[can.Message], int, tuple[float, float], dict]:
     assert link.node.stop() == EXIT_OK
 
     # What the node sent before it stopped is in the tester's socket by now.
-    while (message := link.bus.recv(timeout=0.2)) is not None:
+    while (message := reader.recv(timeout=0.2)) is not None:
         if is_status(message):
             heard.append(message)
+    # The tests count the status values heard against the node's statistics: a frame lost in
+    # the tester's own socket would look like a value the node replaced.
+    check_tester_kept_up(link.bus)
 
     stats = link.node.stats()
     assert stats["can"]["bitrate"] == BITRATE
-    return heard, sent, (first_wall, last_wall), stats
+    return heard, sent, (first_sent, last_sent), stats
 
 
 def dropped_frames(stats: dict) -> int:
@@ -127,7 +137,7 @@ def test_a_flood_above_the_bus_capacity_leaves_the_status_frame_its_turn(open_li
 @pytest.mark.timing
 def test_under_a_flood_above_the_bus_capacity_the_status_frame_keeps_its_period(open_link):
     link = open_link(*NODE_ARGS)
-    heard, sent, (first_wall, last_wall), stats = run_flood(link)
+    heard, sent, (first_sent, last_sent), stats = run_flood(link)
     queue = status_queue_counts(stats)
 
     assert status_gaps(heard) == queue["superseded"]
@@ -142,9 +152,9 @@ def test_under_a_flood_above_the_bus_capacity_the_status_frame_keeps_its_period(
     # the wall clock while the flood lasts.
     check_timing(queue["superseded"] == 0,
                  f"{queue['superseded']} status values were replaced before they got out")
-    during = [m.timestamp for m in heard if first_wall <= m.timestamp <= last_wall]
+    during = [m.timestamp for m in heard if first_sent <= m.timestamp <= last_sent]
     gaps_ms = [(b - a) * 1000.0 for a, b in zip(during, during[1:])]
-    expected = (last_wall - first_wall) / STATUS_PERIOD_S
+    expected = (last_sent - first_sent) / STATUS_PERIOD_S
     check_timing(len(during) >= 0.9 * expected,
                  f"{len(during)} status frames during the flood, {expected:.0f} periods")
     check_timing(max(gaps_ms) < 30.0, f"longest gap during the flood {max(gaps_ms):.1f} ms")

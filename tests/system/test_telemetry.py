@@ -7,7 +7,10 @@ statistics or from the documented sensor model (docs/sensor-model.md); a test th
 for frames, heartbeats or readings of the model, never for a fixed time. Wall-clock periods are
 checked only in test_every_cyclic_message_keeps_its_period_on_the_wall_clock. It is marked
 `timing`, and so are the TESTER_Command tests, whose counts hold only for a tester that the host
-ran in time (check_command_cadence()).
+ran in time (check_command_cadence()). The `run` fixture checks that the tester's own socket
+dropped nothing (fcn_tools.bus.check_tester_kept_up), as its tests count what was heard; the
+tests that take it are not marked `timing`, so a miss fails them at once, as a setup error that
+names the frames lost.
 
 WHICH READING A FRAME CARRIES. Nothing on the bus says which sample a value of a protected
 message was built from, but its E2E counter comes close: the node advances it once for every
@@ -27,7 +30,6 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,8 +39,8 @@ import can
 import pytest
 
 from fcn_tools import e2e
-from fcn_tools.bus import (collect_while, drain, is_status, open_bus, status_fields, status_gaps,
-                           status_missing_since_start)
+from fcn_tools.bus import (BusReader, check_tester_kept_up, collect_while, is_status, open_bus,
+                           status_fields, status_gaps, status_missing_since_start, to_monotonic)
 from fcn_tools.decode import DecodedFrame, Decoder, load_database
 from fcn_tools.node import EXIT_OK, NodeProcess
 from fcn_tools.timing import check_timing
@@ -230,71 +232,8 @@ def readings_of(name: str, value: Value, lost: int) -> dict[str, Span]:
 # ------------------------------------------------------------------------------ the tester
 
 
-class Recorder:
-    """Reads every frame a bus receives, in a thread of its own, so that the socket never fills
-    up while the test does something else (a socket holds about 1.5 s of the node's frames).
-    Tests can wait for heartbeats, the node's own clock."""
-
-    def __init__(self, bus: can.BusABC, first: Iterable[can.Message] = ()) -> None:
-        self._bus = bus
-        self.frames: list[can.Message] = list(first)
-        self._heartbeats = sum(1 for frame in self.frames if is_status(frame))
-        self._changed = threading.Condition()
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            message = self._bus.recv(timeout=0.05)
-            if message is not None:
-                with self._changed:
-                    self.frames.append(message)
-                    self._heartbeats += is_status(message)
-                    self._changed.notify_all()
-
-    def heartbeats(self, count: int, timeout: float = 10.0) -> None:
-        """Wait for `count` more heartbeats: `count` periods of the node's sensor task."""
-        with self._changed:
-            target = self._heartbeats + count
-            arrived = self._changed.wait_for(lambda: self._heartbeats >= target, timeout)
-        assert arrived, f"no heartbeat for {timeout} s"
-
-    def watch(self, condition: Callable[[can.Message], bool]) -> Callable[[], bool]:
-        """A test of `condition` on the frames received from now on. Each call of the test hands
-        the frames that arrived since the last call to `condition`, in order, and returns True
-        from the first frame for which it held on."""
-        with self._changed:
-            seen = len(self.frames)
-        met = False
-
-        def test() -> bool:
-            nonlocal seen, met
-            with self._changed:
-                while not met and seen < len(self.frames):
-                    met = condition(self.frames[seen])
-                    seen += 1
-            return met
-
-        return test
-
-    def until(self, condition: Callable[[can.Message], bool], timeout: float = 10.0) -> bool:
-        """Wait until `condition` holds for a frame received from now on; False if it did not
-        within `timeout`."""
-        test = self.watch(condition)
-        with self._changed:
-            return self._changed.wait_for(test, timeout)
-
-    def stop(self) -> list[can.Message]:
-        """Stop reading, and return every frame, those still on their way included."""
-        self._stop.set()
-        self._thread.join(timeout=5)
-        self.frames += drain(self._bus)
-        return self.frames
-
-
 def heartbeats_without(names: Iterable[str], count: int) -> Callable[[can.Message], bool]:
-    """A condition for Recorder.until(): `count` heartbeats in a row with no frame of `names`
+    """A condition for BusReader.until(): `count` heartbeats in a row with no frame of `names`
     among them."""
     ids = {ID[name] for name in names}
     run = 0
@@ -311,7 +250,7 @@ def heartbeats_without(names: Iterable[str], count: int) -> Callable[[can.Messag
 
 
 def one_of_each(names: Iterable[str]) -> Callable[[can.Message], bool]:
-    """A condition for Recorder.watch(): a frame of each of `names` has arrived."""
+    """A condition for BusReader.watch(): a frame of each of `names` has arrived."""
     missing = {ID[name] for name in names}
 
     def condition(message: can.Message) -> bool:
@@ -340,7 +279,7 @@ class CommandStream:
     frames even if the tester runs up to 80 ms late. Whether it did is read off the recorded
     bus afterwards (check_command_cadence())."""
 
-    def __init__(self, spec: str, recorder: Recorder) -> None:
+    def __init__(self, spec: str, recorder: BusReader) -> None:
         self._bus = open_bus(spec)
         self._recorder = recorder
         self.sent = 0
@@ -355,13 +294,13 @@ class CommandStream:
 
 
 # Whether the tester kept its pace is a question of host timing: CommandStream runs in the test
-# process, paced by the Recorder's thread, and the host can hold up either. A supervision period
-# of the node without a frame is a NONEWDATA verdict, and those can take the state machine out
-# of VALID, after which the node rightly ignores good frames (app/command.h); a test that counts
-# acceptances or asserts VALID relies on the stream having had none. The recording tells: the
-# tester's frames are on the bus between the node's heartbeats. k heartbeats between two frames
-# are at most (k + 1) * 10 ms of the node's time, so with at most 8, 90 ms, no 100 ms period
-# passed without a frame, with 10 ms to spare.
+# process, paced by the BusReader's thread, and the host can hold up either. A supervision
+# period of the node without a frame is a NONEWDATA verdict, and those can take the state
+# machine out of VALID, after which the node rightly ignores good frames (app/command.h); a test
+# that counts acceptances or asserts VALID relies on the stream having had none. The recording
+# tells: the tester's frames are on the bus between the node's heartbeats. k heartbeats between
+# two frames are at most (k + 1) * 10 ms of the node's time, so with at most 8, 90 ms, no 100 ms
+# period passed without a frame, with 10 ms to spare.
 MAX_HEARTBEATS_BETWEEN_COMMANDS = 8
 # After the last frame, with the last three checks OK for the state machine (in every test
 # here), VALID is left in the third period in a row without a frame (app/command.h), which ends
@@ -458,6 +397,10 @@ def run(request, transport, port_allocator, node_binary, artifacts_root) -> Reco
                 node.start()
                 frames = collect_while(bus, lambda: node.running)
                 status = node.wait(timeout=20)
+                if status == EXIT_OK:
+                    # The tests count what was heard against the node's statistics: a frame
+                    # lost in the tester's own socket would look like one the node never sent.
+                    check_tester_kept_up(bus)
             finally:
                 node.kill()
                 bus.shutdown()
@@ -779,7 +722,7 @@ GAP = 2
 
 def test_each_sensor_fault_shows_as_not_available_in_the_next_frame_and_clears_again(open_link):
     link = open_link()
-    recorder = Recorder(link.bus, [*link.before_first_status, link.first_status])
+    recorder = BusReader(link.bus, [*link.before_first_status, link.first_status])
     faults: list[Fault] = []
     with link.node.sim() as sim:
 
@@ -931,7 +874,7 @@ def test_each_sensor_fault_shows_as_not_available_in_the_next_frame_and_clears_a
 def test_telemetry_off_silences_exactly_the_protected_messages_and_on_brings_them_back(
         open_link, can_spec):
     link = open_link()
-    recorder = Recorder(link.bus, [*link.before_first_status, link.first_status])
+    recorder = BusReader(link.bus, [*link.before_first_status, link.first_status])
     tester = CommandStream(can_spec, recorder)
     counters = (n % COUNTER_MODULUS for n in range(10_000))
 
@@ -1049,7 +992,7 @@ BAD_FRAMES = (
 @pytest.mark.timing
 def test_frames_that_fail_the_check_are_counted_and_never_acted_on(open_link, can_spec):
     link = open_link()
-    recorder = Recorder(link.bus, [*link.before_first_status, link.first_status])
+    recorder = BusReader(link.bus, [*link.before_first_status, link.first_status])
     tester = CommandStream(can_spec, recorder)
     try:
         for what, counter, on, data_id, length, _, _ in BAD_FRAMES:
@@ -1097,7 +1040,7 @@ def test_frames_that_fail_the_check_are_counted_and_never_acted_on(open_link, ca
 def test_a_command_stream_that_stops_is_not_trusted_until_it_has_proved_itself_again(
         open_link, can_spec):
     link = open_link()
-    recorder = Recorder(link.bus, [*link.before_first_status, link.first_status])
+    recorder = BusReader(link.bus, [*link.before_first_status, link.first_status])
     tester = CommandStream(can_spec, recorder)
     try:
         for counter in range(5):                        # VALID from the third
@@ -1163,21 +1106,6 @@ def test_the_monitor_prints_the_decoded_frames(open_link):
 
 
 # ------------------------------------------------------------------- periods on the wall clock
-
-
-def to_monotonic(frames: list[can.Message]) -> list[can.Message]:
-    """Restate the frames' time stamps, which were just read, in CLOCK_MONOTONIC seconds.
-
-    The kernel stamps a received frame with CLOCK_REALTIME, which the host may set while the
-    test runs: under WSL2 on the development laptop it jumped by about +165 ms against
-    CLOCK_MONOTONIC in 4 of 36 runs of 3 s. A stamp taken across such a jump would make a long
-    or a short period out of nothing. CLOCK_MONOTONIC is never set; the offset between the two
-    clocks at the moment a frame is read is the one it was stamped with, unless the clock was
-    set in the moment between its arrival and its reading."""
-    offset = time.time() - time.monotonic()
-    for frame in frames:
-        frame.timestamp -= offset
-    return frames
 
 
 @pytest.mark.timing

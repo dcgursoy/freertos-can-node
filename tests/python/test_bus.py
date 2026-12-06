@@ -5,12 +5,16 @@ status_gaps() is what tells a test that a status value waited in a mailbox throu
 fault (tests/system/test_can_faults.py) or that values went missing without the node counting
 them (tests/system/test_can_link.py); the filters decide which frames count at all. A test
 can only tell the node's losses from its own if its bus loses nothing unseen: open_bus() gives
-both transports the same receive buffer, and receive_overflow() counts what did not fit."""
+both transports the same receive buffer, receive_overflow() counts what did not fit, and
+check_tester_kept_up() fails a test on it. A test that measures time with the frames' stamps
+reads them on CLOCK_MONOTONIC (MonotonicStamps)."""
 from __future__ import annotations
 
 import os
 import socket
 import struct
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -19,9 +23,11 @@ import pytest
 
 from fcn_tools import udpbus
 from fcn_tools.bus import (ID_PING, ID_PONG, ID_STATUS, STATUS_MAX_STEP, STATUS_PERIOD_TICKS,
-                           BusReader, collect_count, drain, is_pong, is_status, open_bus,
-                           receive_overflow, status_fields, status_gaps,
-                           status_missing_since_start, status_publish_lateness, wait_for_id)
+                           BusReader, MonotonicStamps, check_tester_kept_up, collect_count,
+                           drain, is_pong, is_status, open_bus, receive_overflow, status_fields,
+                           status_gaps, status_missing_since_start, status_publish_lateness,
+                           to_monotonic, wait_for_id)
+from fcn_tools.timing import TimingToleranceMissed
 
 
 def status(counter: int, tick: int | None = None) -> can.Message:
@@ -203,6 +209,74 @@ def test_a_bus_reader_left_by_an_exception_stops_reading(virtual_pair):
     assert reader.frames == []
 
 
+def test_a_bus_reader_waits_for_heartbeats_received_after_the_call(virtual_pair):
+    sender, receiver = virtual_pair
+    with BusReader(receiver, [status(1)]) as reader:
+        # Neither the heartbeat handed in nor a frame of another kind is one more.
+        sender.send(can.Message(arbitration_id=ID_PONG, data=b"", is_extended_id=False))
+        with pytest.raises(AssertionError, match="no heartbeat"):
+            reader.heartbeats(1, timeout=0.2)
+
+        # A node's heartbeats, every 5 ms until the reader has seen three more.
+        done = threading.Event()
+
+        def beat() -> None:
+            counter = 2
+            while not done.wait(0.005):
+                sender.send(status(counter))
+                counter += 1
+
+        beater = threading.Thread(target=beat, daemon=True)
+        beater.start()
+        try:
+            reader.heartbeats(3, timeout=5.0)
+        finally:
+            done.set()
+            beater.join()
+    assert sum(1 for frame in reader.frames if is_status(frame)) >= 1 + 3
+
+
+def test_a_bus_reader_watches_for_a_frame_from_the_call_on(virtual_pair):
+    sender, receiver = virtual_pair
+    pong = can.Message(arbitration_id=ID_PONG, data=b"", is_extended_id=False)
+    reader = BusReader(receiver, [pong])
+    seen_pong = reader.watch(is_pong)       # the pong handed in came before the call
+    assert not seen_pong()
+    for message in (status(1), pong, status(2)):
+        sender.send(message)
+    reader.stop()
+    assert seen_pong()
+    # until() looks only at frames from its call on: none come after the reader stopped.
+    assert reader.until(is_status, timeout=0.1) is False
+
+
+def test_monotonic_stamps_put_a_received_frame_on_the_monotonic_clock(can_spec):
+    sender, receiver = open_bus(can_spec), open_bus(can_spec)
+    try:
+        reader = MonotonicStamps(receiver)
+        assert reader.recv(timeout=0.05) is None
+        before = time.monotonic()
+        sender.send(status(1))
+        message = reader.recv(timeout=2.0)
+        after = time.monotonic()
+        # The kernel stamped it with CLOCK_REALTIME on its arrival, between the two readings.
+        assert message is not None and status_fields(message) == (1, STATUS_PERIOD_TICKS)
+        assert before <= message.timestamp <= after
+    finally:
+        sender.shutdown()
+        receiver.shutdown()
+
+
+def test_to_monotonic_restates_stamps_in_place():
+    before = time.monotonic()
+    frames = [status(1), status(2)]
+    for frame in frames:
+        frame.timestamp = time.time()
+    assert to_monotonic(frames) is frames
+    after = time.monotonic()
+    assert all(before <= frame.timestamp <= after for frame in frames)
+
+
 # ----------------------------------------------------------- the receive buffer of a tester
 
 
@@ -244,6 +318,27 @@ def test_receive_overflow_counts_every_frame_that_did_not_fit(can_spec):
         assert 0 < len(arrived) < burst
         assert arrived == list(range(len(arrived)))
         assert receive_overflow(receiver) == burst - len(arrived)
+    finally:
+        sender.shutdown()
+        receiver.shutdown()
+
+
+def test_a_tester_that_lost_frames_misses_a_timing_tolerance(can_spec):
+    sender, receiver = open_bus(can_spec), open_bus(can_spec)
+    try:
+        with socket_of(receiver) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sender.send(status(1))
+        assert len(drain(receiver, quiet=0.1)) == 1
+        check_tester_kept_up(receiver)          # read in time: nothing lost
+        for counter in range(2, 202):
+            sender.send(status(counter))
+        lost = 200 - len(drain(receiver, quiet=0.1))
+        assert lost > 0
+        # A host that did not run the tester in time, not a fault of the node: the miss allows
+        # the timing tests' one repetition (fcn_tools.timing).
+        with pytest.raises(TimingToleranceMissed, match=f"the tester lost {lost} frames"):
+            check_tester_kept_up(receiver)
     finally:
         sender.shutdown()
         receiver.shutdown()
