@@ -5,7 +5,7 @@ with the addresses docs/update.md gives for the host's geometry (entries of 128 
 96 bytes, commit fields and attempt fields of 8, sectors of 4096, pages of 256) and the states
 before and after each; the log's wrap; what each start of the board leaves; the FATAL line of a
 cut; the plan; the rows of the result; and the counts of the summary. The bench's plot is drawn
-from a constructed result."""
+from a constructed result, and its main() gives exit status 5 for a failed trial."""
 from __future__ import annotations
 
 import importlib.util
@@ -17,7 +17,7 @@ import zlib
 import pytest
 
 from fcn_tools import flash as flash_layout
-from fcn_tools import paths, powerloss, results
+from fcn_tools import paths, powerloss, results, runner
 from fcn_tools.powerloss import (Cell, LogPosition, State, Trial, after_record, cells_of,
                                  confirm_sequence, cut_mismatch, erase_ahead, headline,
                                  left_by, make_plan, parse_cut, parse_replay, parse_row,
@@ -423,3 +423,86 @@ def test_the_default_campaign_has_at_least_1000_trials_and_cuts_every_cell_sever
     cells = {"stage": 50, "download": 50, "boot": 14}
     assert sum(cells[cls] * bench.REPEATS[cls] for cls in cells) >= 1000
     assert min(bench.REPEATS.values()) >= 3
+
+
+# ------------------------------------------------------------------------- main()'s status
+
+
+def _main_with(monkeypatch, tmp_path, rows: list[dict], *argv: str):
+    """The bench, and its main() with `argv` and --out tmp_path / "out", whose campaign (or
+    --replay trial) gives `rows`: no programs run, no build, no provenance; what is left is
+    main()'s own handling of the rows (assemble(), the result, the status)."""
+    bench = _load_bench()
+    # main() hashes the release node that the images pack; the config reads two images' sizes.
+    node = tmp_path / "build" / "release" / "bin" / "fcn_node"
+    node.parent.mkdir(parents=True)
+    node.write_bytes(b"\x7fELF")
+    images = {name: tmp_path / "images" / name for name in (bench.CUT_IMAGE,
+                                                            bench.FOLLOW_UP_IMAGE)}
+    images[bench.CUT_IMAGE].parent.mkdir()
+    for path in images.values():
+        path.write_bytes(bytes(DATA_SIZE))
+    binaries = runner.Binaries(node, node, node, "none: a test")
+    workdir = tmp_path / "work"
+    sequence = update_sequence("fresh", "factory", FACTORY, DATA_SIZE, "node")
+    ctx = bench.Context(workdir, binaries, images, {}, {("download", "fresh"): sequence}, False)
+    about = {"images": {}, "bases": {"factory": {"state": "CE 1:adopt a0", "sha256": "0" * 64}},
+             "references": {}}
+    plan = [Trial(r["index"], Cell(r["class"], r["sequence"], r["op"]), r["seed"]) for r in rows]
+    monkeypatch.setenv("FCN_BUILD_ROOT", str(tmp_path / "build"))
+    monkeypatch.setattr(bench.results, "check_load", lambda *args: None)
+    monkeypatch.setattr(bench.results, "require_tree_build", lambda *args: None)
+    monkeypatch.setattr(bench.runner, "prepare_binaries", lambda build: binaries)
+    monkeypatch.setattr(bench.runner, "bench_workdir", lambda name: workdir)
+    monkeypatch.setattr(bench, "prepare", lambda args, binaries, workdir, keys: (ctx, about))
+    monkeypatch.setattr(bench, "plan_for", lambda args, sequences: (plan, {"download": 1}))
+    monkeypatch.setattr(bench, "campaign", lambda ctx, plan, workers, journal: rows)
+    monkeypatch.setattr(bench, "run_trial", lambda ctx, trial: rows[0])
+    monkeypatch.setattr(bench, "plot", lambda result, path: path.write_bytes(b""))
+
+    def write_result(name, data, summary, config, out, **options):
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{name}.json"
+        path.write_text(json.dumps({"summary": summary, **data}))
+        return path
+
+    monkeypatch.setattr(bench.results, "write_result", write_result)
+    return bench, bench.main(["--out", str(tmp_path / "out"), "--no-build", *argv])
+
+
+def _quick_rows(check: str | None = None) -> list[dict]:
+    """A --quick campaign's rows: one trial of each class, the download's failing `check`."""
+    failed = {"check": check, "message": f"planted: {check}"} if check else {}
+    return [trial_row(0, "stage", "commit.commit_field"),
+            trial_row(1, "download", "slot.page") | failed,
+            trial_row(2, "boot", "attempt.2", left="after")]
+
+
+def test_a_campaign_without_a_failed_trial_exits_0(monkeypatch, tmp_path, capsys):
+    bench, status = _main_with(monkeypatch, tmp_path, _quick_rows(), "--quick")
+    assert status == 0
+    assert "FINDINGS" not in capsys.readouterr().err
+    assert json.loads((tmp_path / "out" / "power_loss.json").read_text())["failures"] == []
+
+
+def test_a_campaign_with_a_failed_trial_writes_it_and_exits_5(monkeypatch, tmp_path, capsys):
+    bench, status = _main_with(monkeypatch, tmp_path, _quick_rows("invariants"), "--quick")
+    assert status == bench.EXIT_FINDINGS == 5
+    # The result is written, its failure in "failures" with the trial's replay, and its plot.
+    written = json.loads((tmp_path / "out" / "power_loss.json").read_text())
+    assert [(f["index"], f["check"], f["message"], f["replay"]) for f in written["failures"]] == [
+        (1, "invariants", "planted: invariants", "download:fresh:1:7")]
+    assert written["summary"]["invariant_violations"]["value"] == 1
+    assert (tmp_path / "out" / "power_loss.png").exists()
+    assert "FINDINGS: 1 trials failed a check" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("check", [None, "follow_up"])
+def test_a_replayed_trial_exits_5_if_it_failed_a_check_and_writes_no_result(
+        monkeypatch, tmp_path, capsys, check):
+    row = trial_row(0, "download", "slot.page", check=check)
+    bench, status = _main_with(monkeypatch, tmp_path, [row], "--replay", "download:fresh:1:7")
+    assert status == (0 if check is None else bench.EXIT_FINDINGS) and bench.EXIT_FINDINGS == 5
+    # The row is printed on one line, as the campaign has it; a replay writes no result.
+    assert json.loads(capsys.readouterr().out.splitlines()[-2]) == row
+    assert not (tmp_path / "out" / "power_loss.json").exists()

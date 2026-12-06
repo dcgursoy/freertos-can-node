@@ -1,15 +1,17 @@
 """The analysis of bench/updates.py on constructed inputs with known answers: the versions and
 slots of a campaign, the big image's payload, the node's own account of a download in its log,
 the node's restart by its log stamps, the step counts of the erase and the check, when a
-campaign can go on, and the figures and the summary of constructed records."""
+campaign can go on, the figures and the summary of constructed records, and main()'s exit
+status for a result with an update or a download that did not succeed."""
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 
 import pytest
 
-from fcn_tools import paths, results
+from fcn_tools import paths, results, runner
 
 
 def _load(name: str):
@@ -169,17 +171,33 @@ def test_the_nodes_restart_is_its_own_figure_and_an_update_without_its_lines_is_
     assert figures["steps_s"]["wait_for_trial"]["mean"] == pytest.approx(0.052)
 
 
-def test_the_summary_gives_every_figure_with_its_unit():
-    records = [record(n) for n in range(1, 4)]
-    part = {"counts": bench.campaign_counts(records, 3), "records": records}
+def campaign_part(records: list[dict], requested: int) -> dict:
+    """A campaign of measure()'s data: its counts, its records and their figures."""
+    part = {"counts": bench.campaign_counts(records, requested), "records": records}
     part["figures"] = bench.campaign_figures(part)
-    big_record = {"success": True, "steps": {step: 0.01 for step in bench.DOWNLOAD_STEPS},
-                  "total_s": 25.0, "report": {"transfer": {"bytes_per_s": 12_000.0}},
-                  "node": {"download": {"received": 262_400, "transfer_us": 21_000_000},
-                           "jobs": {"write": {"run": 257, "total_ns": 257 * 4_000_000}}}}
+    return part
+
+
+def big_record(success: bool = True) -> dict:
+    return {"success": success,
+            "steps": ({step: 0.01 for step in bench.DOWNLOAD_STEPS} if success
+                      else {"boot_info": 0.002}),
+            "total_s": 25.0, "report": {"transfer": {"bytes_per_s": 12_000.0}},
+            "node": {"download": {"received": 262_400, "transfer_us": 21_000_000},
+                     "jobs": {"write": {"run": 257, "total_ns": 257 * 4_000_000}}}}
+
+
+def big_part(records: list[dict]) -> dict:
+    """The big image's downloads of measure()'s data, every one of them attempted."""
     big = {"payload_bytes": 262_144, "image_bytes": 262_400, "transport": "socketcan",
-           "counts": bench.campaign_counts([big_record], 1), "records": [big_record]}
+           "counts": bench.campaign_counts(records, len(records)), "records": records}
     big["figures"] = bench.big_figures(big)
+    return big
+
+
+def test_the_summary_gives_every_figure_with_its_unit():
+    part = campaign_part([record(n) for n in range(1, 4)], 3)
+    big = big_part([big_record()])
     assert big["figures"]["write_job_mean_ms"]["mean"] == pytest.approx(4.0)
     assert big["figures"]["node_transfer_bytes_per_s"]["mean"] == pytest.approx(262_400 / 21)
     summary = bench.summarise({"campaigns": {"udp": part}, "big_image": big})
@@ -194,3 +212,63 @@ def test_the_summary_gives_every_figure_with_its_unit():
     assert summary["updates_udp"]["wait_for_trial"]["mean"] == pytest.approx(0.052)
     assert summary["updates_udp"]["wait_for_trial"]["unit"] == "s"
     assert summary["big_image"]["payload_bytes"]["value"] == 262_144
+
+
+# ------------------------------------------------------------------------- main()'s status
+
+
+def _main_with(monkeypatch, tmp_path, data: dict) -> int:
+    """bench.main() of a --quick run into tmp_path / "out" whose measure() gives `data`: no
+    node, no build, no provenance; what is left is main()'s own handling of the result (the
+    summary of `data`, the plot, the count of what did not succeed, the status)."""
+    # main() packs the images from the release node and refuses to start without it.
+    node = tmp_path / "build" / "release" / "bin" / "fcn_node"
+    node.parent.mkdir(parents=True)
+    node.write_bytes(b"\x7fELF")
+    monkeypatch.setenv("FCN_BUILD_ROOT", str(tmp_path / "build"))
+    monkeypatch.setattr(bench.results, "check_load", lambda *args: None)
+    monkeypatch.setattr(bench.results, "require_tree_build", lambda *args: None)
+    monkeypatch.setattr(bench.runner, "prepare_binaries",
+                        lambda build: runner.Binaries(node, node, node, "none: a test"))
+    monkeypatch.setattr(bench, "measure", lambda settings, binaries, release: (data, {}, None))
+    monkeypatch.setattr(bench, "plot", lambda result, path: path.write_bytes(b""))
+
+    def write_result(name, data, summary, config, out, **options):
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{name}.json"
+        path.write_text(json.dumps({"summary": summary, **data}))
+        return path
+
+    monkeypatch.setattr(bench.results, "write_result", write_result)
+    return bench.main(["--quick", "--out", str(tmp_path / "out"), "--no-build"])
+
+
+def test_a_run_whose_updates_and_downloads_all_succeed_exits_0(monkeypatch, tmp_path, capsys):
+    data = {"campaigns": {"udp": campaign_part([record(1), record(2)], 2)},
+            "big_image": big_part([big_record()])}
+    assert _main_with(monkeypatch, tmp_path, data) == 0
+    assert "did not succeed" not in capsys.readouterr().err
+    assert (tmp_path / "out" / "updates.png").exists()
+
+
+@pytest.mark.parametrize("failure, data", [
+    ("an update failed", lambda: {"campaigns": {"udp": campaign_part(
+        [record(1), record(2, success=False)], 2)}, "big_image": big_part([big_record()])}),
+    # A campaign stops at an update that leaves no confirmed image (can_continue()): the
+    # updates after it are never attempted, and count as not succeeded.
+    ("an update was not attempted", lambda: {"campaigns": {"udp": campaign_part(
+        [record(1)], 2)}, "big_image": big_part([big_record()])}),
+    ("a download failed", lambda: {"campaigns": {"udp": campaign_part([record(1)], 1)},
+                                   "big_image": big_part([big_record(),
+                                                          big_record(success=False)])}),
+])
+def test_a_run_with_an_update_or_a_download_that_did_not_succeed_writes_it_and_exits_5(
+        monkeypatch, tmp_path, capsys, failure, data):
+    data = data()
+    assert _main_with(monkeypatch, tmp_path, data) == bench.EXIT_FINDINGS == 5, failure
+    # The result is written, with the records that hold the failure, and so is its plot.
+    written = json.loads((tmp_path / "out" / "updates.json").read_text())
+    assert written["campaigns"]["udp"]["records"] == data["campaigns"]["udp"]["records"]
+    assert written["big_image"]["records"] == data["big_image"]["records"]
+    assert (tmp_path / "out" / "updates.png").exists()
+    assert "1 update(s) or download(s) did not succeed" in capsys.readouterr().err

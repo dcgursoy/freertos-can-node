@@ -415,13 +415,19 @@ host.
   id of the tree the result names (its submodules included), or whose own script is not that
   tree's; refuses a loaded host unless told otherwise (and then marks the
   result); gives every distribution with its count and only the percentiles the count supports,
-  and keeps the samples of its main figures (a histogram above 5000); redraws its plot from the
-  JSON; and has a `--quick` mode that a system test runs, checking structure and counts only,
-  never a time. `python bench/run_all.py` makes the final runs one bench at a time on an idle
-  machine.
+  and keeps the samples of its main figures (a histogram above 5000). The six new benches
+  (node_timing, bus_load, bus_off, isotp_throughput, updates and power_loss) also redraw their
+  plot from the JSON and have a `--quick` mode, a test of the bench that checks structure and
+  counts only, never a time, which each one's `test_bench_<name>.py` in
+  [tests/system](tests/system) runs. platform_timing has neither: its `--replot` draws from the
+  raw samples it keeps under the build root, and no test runs its measurement: CI's step
+  "Platform timing on this runner (reported, not gated)" runs it for the record without
+  failing the job, and tests/python/test_platform_timing_cli.py tests only its command line and
+  its refusals, on a stand-in self-test. `python bench/run_all.py` makes the final runs one
+  bench at a time on an idle machine.
 - **Tests.** Unit tests of every analysis on constructed data with known answers, a functional
-  system test per bench, and tests of the shared runner (cleanup on every signal) and of the
-  build-id checks.
+  system test of each new bench (its `--quick` run; platform_timing has none, above), and tests
+  of the shared runner (cleanup on every signal) and of the build-id checks.
 
 The headline figures of the final runs. The bus runs at 500 kbit/s unless a row gives the bit
 rate, and node_timing's flood takes half of it; where three figures are given they are
@@ -558,7 +564,8 @@ node's times stay those of phase 6.
   against an interrupt, the log ring, a known frame seen by the high-water mark, every fatal
   path's reason read by the next start); the CAN stand-in's contract; and the node scenarios, in
   which node A runs 40 s of guest time across the tick wrap with its mirror decoded, its stacks
-  read by both methods and its build id the ELF's. Static analysis covers the cm3 build too, and
+  read by both methods and its build id the ELF's; and a `--quick` run of bench/target.py
+  (tests/target/test_bench_target.py). Static analysis covers the cm3 build too, and
   [bug 013](docs/bug-log.md#013-a-test-read-a-window-of-one-byte-enums-as-an-array-of-int) is
   the target's.
 
@@ -662,8 +669,9 @@ SocketCAN interface `vcan0`, and runs the timing benchmark for the record.
 
 The benches of phase 6 are not part of `scripts/check.sh`: a measurement needs an idle machine
 and, for a result to quote, a committed tree. [bench/README.md](bench/README.md) has their
-commands and `python bench/run_all.py` makes all of them; the system tests run each bench's
-`--quick` mode, which checks the bench, not the figures.
+commands and `python bench/run_all.py` makes all of them; the system tests run the `--quick`
+mode of each but platform_timing, which has none, and a quick run checks the bench, not the
+figures.
 
 ## Repository layout
 

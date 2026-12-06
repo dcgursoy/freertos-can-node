@@ -159,9 +159,9 @@ carrying raw requests, and the flasher is udsoncan 1.26.1 over it.
 
 **Exit statuses.** 0 a result was written; 1 an error (the bench says what; nothing written); 2 a
 usage error; 3 a loaded host; 4 a binary that is not the tree's build, or a bench script that
-is not the tree's; 5 (power_loss and updates only) a result was written that holds a failed
-trial or update, which must be looked at; 128 + N the bench was ended by signal N.
-bench/run_all.py stops at the first status other than 0.
+is not the tree's; 5 (power_loss, updates and target only) a result was written that holds a
+failed trial or update or a stack margin below 0, which must be looked at; 128 + N the bench was
+ended by signal N. bench/run_all.py stops at the first status other than 0.
 
 ## The clocks of a run
 

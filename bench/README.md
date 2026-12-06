@@ -83,7 +83,9 @@ with one exception: power_loss.py, updates.py and target.py write their result a
 with 5 (`EXIT_FINDINGS`) when a trial failed a check, an update or a download did not succeed,
 or a stack's margin is below 0, because a failure is a finding that the result must keep
 (power_loss's `failures`, updates' records, target's `margins_below_zero`), and run_all.py stops
-there until someone has looked at it. (platform_timing.py, from
+there until someone has looked at it. tests/python/test_updates_analysis.py, test_power_loss.py
+(with `--replay`, which writes no result) and test_target_analysis.py check the 5 and the 0 of
+each on a stubbed run. (platform_timing.py, from
 before phase 6, has `--seconds`, `--replot`, `--out`,
 `--max-load` and `--allow-loaded` with exit status 3 for a loaded host, but no `--quick` and no
 `--no-build`: it builds unless `FCN_SELFTEST` names a self-test, checks the self-test's build id
