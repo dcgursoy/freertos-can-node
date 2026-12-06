@@ -42,6 +42,8 @@
 static char s_error[160];
 static can_backend_t s_peer;
 static bool s_peer_open;
+static can_backend_t s_witness; /* a third participant, for the tests that open it */
+static bool s_witness_open;
 static int s_sim_client = -1;
 static uint16_t s_sim_port;
 static uint8_t s_chain_state; /* the state of the last state event taken */
@@ -75,6 +77,11 @@ void tearDown(void)
     if (s_peer_open) {
         s_peer.close(&s_peer);
         s_peer_open = false;
+    }
+
+    if (s_witness_open) {
+        s_witness.close(&s_witness);
+        s_witness_open = false;
     }
 }
 
@@ -133,17 +140,23 @@ static void assert_frames_equal(const can_frame_t *expected, const can_frame_t *
     TEST_ASSERT_EQUAL_HEX8_ARRAY(expected->data, actual->data, CAN_MAX_DLC);
 }
 
-/* What the other participant hears next, waiting up to `timeout_ms`: 1 with a frame, else 0. */
-static int peer_hears(can_frame_t *frame, int timeout_ms)
+/* What participant `who` hears next, waiting up to `timeout_ms`: 1 with a frame, else 0. */
+static int hears(can_backend_t *who, can_frame_t *frame, int timeout_ms)
 {
-    struct pollfd fd = {.fd = s_peer.fd, .events = POLLIN, .revents = 0};
-    int result = s_peer.recv(&s_peer, frame);
+    struct pollfd fd = {.fd = who->fd, .events = POLLIN, .revents = 0};
+    int result = who->recv(who, frame);
 
     if ((result == 0) && (poll(&fd, 1U, timeout_ms) > 0)) {
-        result = s_peer.recv(&s_peer, frame);
+        result = who->recv(who, frame);
     }
 
     return result;
+}
+
+/* What the other participant hears next, waiting up to `timeout_ms`: 1 with a frame, else 0. */
+static int peer_hears(can_frame_t *frame, int timeout_ms)
+{
+    return hears(&s_peer, frame, timeout_ms);
 }
 
 /* One simulation control command; fails the test unless the reply is "ok" (`ok` true) or
@@ -499,7 +512,7 @@ static void test_received_frames_reach_the_driver_in_order_with_their_bus_time(v
 
         /* Its end of frame lies between the moment it was sent and the moment the driver
          * had it. */
-        TEST_ASSERT_TRUE(received.eof_ns >= before_ns);
+        TEST_ASSERT_TRUE_MESSAGE(received.eof_ns >= before_ns, "it ended before it was sent");
         TEST_ASSERT_TRUE(received.eof_ns <= posix_monotonic_ns());
     }
 
@@ -519,6 +532,51 @@ static void test_received_frames_reach_the_driver_in_order_with_their_bus_time(v
         TEST_ASSERT_TRUE(stats.rx_lag_max_ns >= stats.rx_lag_mean_ns);
         TEST_ASSERT_EQUAL_UINT32(0U, stats.rx_fifo_pending);
     }
+}
+
+/* A frame that comes from the transport while a pass of the hardware thread is under way does
+ * not get the time that pass read before it came: on a free bus a received frame ends at its
+ * arrival, and with the earlier time it would end on the modelled bus before it was sent. The
+ * test above gets there only when the host happens to run the thread at that moment (about 7
+ * runs in 100 under ThreadSanitizer, bug-log 014); the hold point puts it there in every run. The
+ * thread is held in the middle of a pass, after the pass has read its time. The peer sends to
+ * the slots of the bus in order, and the witness, opened after the node, has a later slot: once
+ * the witness has the frame, the send to the node's socket has returned, so the frame is
+ * already there for the held pass, were the pass to read the transport after its time. */
+static void test_a_frame_sent_in_the_middle_of_a_pass_does_not_end_before_it_was_sent(void)
+{
+    const can_frame_t sent = make_frame(0x2C0U, 0U, 4U, 0x30U);
+    const uint64_t entered_ns = posix_monotonic_ns();
+    can_bits_info_t bits;
+    can_frame_t heard;
+    plat_can_rx_t received;
+    uint64_t sent_ns;
+
+    /* The bus has been free since the controller started, before this test. A frame that
+     * arrives less than a frame length after that start ends one frame length after it, later
+     * than its arrival, and would end after it was sent even if it were stamped with a time
+     * from before. So it is sent only once the bus has been free for longer. */
+    TEST_ASSERT_TRUE(can_bits_exact(&sent, &bits));
+
+    while (posix_monotonic_ns() <= (entered_ns + can_bits_to_ns(bits.frame_bits, BITRATE))) {
+        nap();
+    }
+
+    TEST_ASSERT_TRUE_MESSAGE(
+        can_backend_udp_open(&s_witness, s_peer.udp_base_port, s_error, sizeof(s_error)), s_error);
+    s_witness_open = true;
+
+    hold_the_thread();
+    sent_ns = posix_monotonic_ns();
+    TEST_ASSERT_TRUE(s_peer.send(&s_peer, &sent));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, hears(&s_witness, &heard, (int)WAIT_MS), "never sent");
+    release_the_thread();
+
+    received = next_rx();
+    assert_frames_equal(&sent, &received.frame);
+    TEST_ASSERT_TRUE_MESSAGE(received.eof_ns >= sent_ns, "it ended before it was sent");
+    TEST_ASSERT_TRUE(received.eof_ns <= posix_monotonic_ns());
+    assert_nothing_was_lost_on_the_way_to_the_driver();
 }
 
 static void test_a_receive_fifo_that_is_not_drained_overruns_and_keeps_the_oldest_frames(void)
@@ -1268,6 +1326,7 @@ int main(void)
     RUN_TEST(test_frames_leave_by_priority_at_bus_speed_and_each_is_confirmed_once);
     RUN_TEST(test_a_frame_that_is_not_a_can_frame_comes_back_aborted);
     RUN_TEST(test_received_frames_reach_the_driver_in_order_with_their_bus_time);
+    RUN_TEST(test_a_frame_sent_in_the_middle_of_a_pass_does_not_end_before_it_was_sent);
     RUN_TEST(test_a_receive_fifo_that_is_not_drained_overruns_and_keeps_the_oldest_frames);
     RUN_TEST(test_a_frame_nobody_acknowledges_stays_until_the_driver_aborts_it);
     RUN_TEST(test_a_shorted_bus_ends_in_bus_off_and_recovery_waits_for_the_request);

@@ -1,0 +1,4 @@
+$ test_posix_can   # with reintroduce.patch applied (release preset)
+tests/platform/test_posix_can.c:577:test_a_frame_sent_in_the_middle_of_a_pass_does_not_end_before_it_was_sent:FAIL:it ended before it was sent
+14 Tests 1 Failures 0 Ignored 
+FAIL

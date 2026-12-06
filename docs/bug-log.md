@@ -39,6 +39,7 @@ scripts/buglog-verify.sh --target
 | [011](#011-a-tick-made-up-for-a-late-one-kept-the-count-a-tick-ahead-of-the-clock) | 0 | The locked tick made up a tick that was only late (pending on the thread of a task switched out) and was meant to give the one too many back, but decided that right after a raise, where a count one ahead looks on time: the tick count ran a tick ahead of the clock for long stretches, and tasks were released up to a tick before their tick was due | the node_timing bench of phase 6; unit test of the tick's decision added with the fix |
 | [012](#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended) | 3 | Every end of a process that did not close the flash file and the retained cell first (a power cut in the flash tool or the bootloader, every reset of the node, the shutdown guard, the test payloads) left their locks to the kernel; when another process held the ended one's memory map for a moment, the locks outlived the exit, and the next program started on the files found them "in use" | asan run of the system tests on CI (GitHub's ubuntu-24.04 runner); platform and system tests added with the fix |
 | [013](#013-a-test-read-a-window-of-one-byte-enums-as-an-array-of-int) | 2 | A unit test of the E2E state machine compared its window, an array of enums, as an array of int; right on x86-64, where an enum is an int, wrong on the Cortex-M3, where it is one byte, and the check read past the array | the unit test itself, the first time it ran on the Cortex-M3 in QEMU (phase 7) |
+| [014](#014-a-frame-from-another-node-could-end-on-the-bus-before-it-was-sent) | 1 | On the host, a pass of the CAN controller's thread read the clock before it read the transport, and gave a frame that came in between a time from before it was sent: on a free bus the frame ended on the modelled bus before it was sent, and the driver was given that end of frame | platform test of the host CAN controller under ThreadSanitizer (phase 8), in a few runs in 100; platform test added with the fix |
 
 ---
 
@@ -1220,3 +1221,58 @@ verification's run with the patch),
 is in commits `8dae382` to `38f10c2`. The patch changes the test itself, so the failing output
 and the excerpt above cite the lines of `tests/unit/test_e2e_sm.c` with the patch applied to
 `6473973`, the commit with the fix; line 163 is the same in `38f10c2`.
+
+---
+
+## 014 A frame from another node could end on the bus before it was sent
+
+**Found** 2026-12-06, Phase 8, by `tests/platform/test_posix_can.c` under ThreadSanitizer
+(`scripts/test-tsan.sh`). `test_received_frames_reach_the_driver_in_order_with_their_bus_time`
+failed in about 2 of 60 runs during the work on another finding, at `cdb01e5` already, and in
+14 of 200 runs of the test program at `2809c60` (in the debug build, in 0 of 100):
+
+```
+tests/platform/test_posix_can.c:502:test_received_frames_reach_the_driver_in_order_with_their_bus_time:FAIL: Expected TRUE Was FALSE
+```
+
+The check is `received.eof_ns >= before_ns`: the end of frame the driver was given for a frame
+lay before the moment the test took right before the other participant sent the frame.
+
+**Cause.** A pass of the hardware thread ([posix_can.c](../platform/posix/posix_can.c)) reads
+the clock once and gives that time to everything it does, the frames it reads from the
+transport included. It read the clock first and the transport later, after the simulation
+control commands and the driver's commands. A frame that came in between got the pass's time as
+its arrival, a time from before it was sent. On a bus that has been free for a frame length, a
+received frame ends at its arrival ([can_ctrl.h](../lib/can/can_ctrl.h), "Receive"), so the
+frame ended on the modelled bus before it was sent, and the driver was given that end of frame.
+The window is the time from the read of the clock to the read of the transport: short in the
+debug build, longer under ThreadSanitizer, whose instrumentation slows the thread down, so that
+the test's send fell into it a few times in a hundred. So the host only widened the window; the
+regression test below shows the bug in the debug build in every run. The driver's commands were
+already taken before the clock, for the same reason (a restart must not start before it was
+requested).
+
+**Fix.** A pass takes the driver's commands and reads the transport first, and reads the clock
+after both: everything it read was there at that time. The frames are kept until the point of
+the pass where they were handed to the model before, so the model gets the same inputs in the
+same order, with a time no earlier than the arrival of any of them. The frames read in one pass
+still share its time.
+
+**Regression test.** `test_a_frame_sent_in_the_middle_of_a_pass_does_not_end_before_it_was_sent`
+in `tests/platform/test_posix_can.c` puts a frame into that window in every run. It stops the
+hardware thread at its hold point (see 006), which a pass reaches after it has read the clock,
+has the other participant send a frame, waits until a third participant has the frame (the
+sender sends to the ports of the bus in order, the node's before the third participant's), and
+lets the thread go on. Before that it waits until the bus has been free for longer than the
+frame, so that the frame ends at its arrival and not one frame length after the controller
+started. The test failed in 30 of 30 runs with the patch below (release preset), and in 30 of 30
+with the driver of `2809c60` (debug preset). With the fix, the program passed in 300 of 300 runs
+under ThreadSanitizer and in 100 of 100 in the debug build.
+
+**Evidence.** [failing
+output](buglog/014-received-frame-stamped-before-it-was-sent/failing-output.txt), [patch that
+re-creates the bug](buglog/014-received-frame-stamped-before-it-was-sent/reintroduce.patch).
+The patch moves the read of the transport back behind the clock and the driver's commands,
+where it was. The bug is in commits `a4039fa` to `3ba02d1`. The failing output cites the lines
+of `tests/platform/test_posix_can.c` in the commit with the fix; the excerpt above cites line
+502 in `2809c60`.

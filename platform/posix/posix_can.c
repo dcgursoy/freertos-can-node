@@ -164,6 +164,13 @@ static bool s_next_request_held;
 static uint64_t s_failures_unreported;
 static uint64_t s_next_report_ns;
 
+/* Hardware thread only: the frames read from the transport at the start of the current pass,
+ * before its time was read, and whether the last read failed. The model gets them later in the
+ * pass, with the pass's time (hardware_main). */
+static can_frame_t s_received[TRANSPORT_READS_PER_PASS];
+static uint32_t s_received_count;
+static bool s_receive_failed;
+
 /* Hardware thread only: the error counters of the last trace record, whether the next
  * transmitted frame is the first after a recovery from bus off, and the frames transmitted
  * since the start (posix_can_trace.h). */
@@ -606,24 +613,36 @@ static void serve_driver(uint32_t commands, uint64_t now_ns)
     }
 }
 
-static void read_transport(uint64_t now_ns)
+/* Take what the transport has into s_received, up to TRANSPORT_READS_PER_PASS frames. */
+static void read_transport(void)
 {
-    can_frame_t frame;
-    uint32_t reads = 0U;
     int result = 0;
 
-    while (reads < TRANSPORT_READS_PER_PASS) {
-        result = s_backend.recv(&s_backend, &frame);
+    s_received_count = 0U;
+
+    while (s_received_count < TRANSPORT_READS_PER_PASS) {
+        result = s_backend.recv(&s_backend, &s_received[s_received_count]);
 
         if (result != 1) {
             break;
         }
 
-        (void)can_ctrl_wire_rx(&s_ctrl, &frame, now_ns);
-        reads++;
+        s_received_count++;
     }
 
-    if (result < 0) {
+    s_receive_failed = (result < 0);
+}
+
+/* Hand the frames this pass read to the model; they arrived at the pass's time `now_ns`. */
+static void hand_in_received(uint64_t now_ns)
+{
+    for (uint32_t i = 0U; i < s_received_count; i++) {
+        (void)can_ctrl_wire_rx(&s_ctrl, &s_received[i], now_ns);
+    }
+
+    if (s_receive_failed) {
+        /* s_backend.last_error is still the failed read's: only the transport's send() and
+         * recv() set it, and the pass sends nothing before run_model(). */
         transport_failed("receive", now_ns);
     }
 }
@@ -638,10 +657,15 @@ static void *hardware_main(void *arg)
         struct pollfd fds[3];
         nfds_t count = 2U;
 
-        /* The driver's commands first, then the time: a command is applied at a time no
-         * earlier than the moment it was made. (Taken the other way round, a restart made just
-         * after the time was read would start its recovery before it was requested.) */
+        /* The driver's commands and the frames on the transport first, then the time: a
+         * command is applied at a time no earlier than the moment it was made, and a frame
+         * arrives at a time no earlier than the moment it was sent. Taken the other way round,
+         * a restart made just after the time was read would start its recovery before it was
+         * requested, and a frame sent just after it would end on the modelled bus before it
+         * was sent: on a free bus a received frame ends at its arrival (can_ctrl.h). */
         const uint32_t commands = take_commands();
+
+        read_transport();
 
         /* One time for everything done in this pass, simulation control commands included:
          * the model requires that the times it is given never go backwards. */
@@ -656,7 +680,7 @@ static void *hardware_main(void *arg)
 
         posix_sim_service();
         serve_driver(commands, s_pass_ns);
-        read_transport(s_pass_ns);
+        hand_in_received(s_pass_ns);
         run_model(s_pass_ns);
 
         const uint64_t wake_ns = can_ctrl_next_wakeup(&s_ctrl);

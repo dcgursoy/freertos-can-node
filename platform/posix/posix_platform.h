@@ -231,12 +231,13 @@ void posix_can_get_report(posix_can_report_t *out);
 /**
  * Test-only hold point of the hardware thread; it does nothing. The thread calls it in the
  * loop that loads transmit requests into the mailboxes, each time right before it takes the
- * next request from the transmit ring: after the pass has taken the driver's commands, and
- * after any abort among them has been served. A test program links with
- * -Wl,--wrap=posix_can_test_hold_before_take to stop the thread there, so that an abort and
- * a fresh request arrive exactly in that window (tests/platform/test_posix_can.c). It is
- * defined in a file of its own (posix_can_hold.c) because the linker redirects only calls
- * from one object file to another, never a call within posix_can.c.
+ * next request from the transmit ring: after the pass has taken the driver's commands and the
+ * frames on the transport and has read its time, and after any abort among the commands has
+ * been served. A test program links with -Wl,--wrap=posix_can_test_hold_before_take to stop
+ * the thread there, so that an abort and a fresh request, or a frame from another node, arrive
+ * exactly in that window (tests/platform/test_posix_can.c). It is defined in a file of its own
+ * (posix_can_hold.c) because the linker redirects only calls from one object file to another,
+ * never a call within posix_can.c.
  */
 void posix_can_test_hold_before_take(void);
 

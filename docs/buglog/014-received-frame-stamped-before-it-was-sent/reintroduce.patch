@@ -1,0 +1,19 @@
+--- a/platform/posix/posix_can.c
++++ b/platform/posix/posix_can.c
+@@ -665,8 +665,6 @@
+          * was sent: on a free bus a received frame ends at its arrival (can_ctrl.h). */
+         const uint32_t commands = take_commands();
+ 
+-        read_transport();
+-
+         /* One time for everything done in this pass, simulation control commands included:
+          * the model requires that the times it is given never go backwards. */
+         s_pass_ns = posix_monotonic_ns();
+@@ -680,6 +678,7 @@
+ 
+         posix_sim_service();
+         serve_driver(commands, s_pass_ns);
++        read_transport();
+         hand_in_received(s_pass_ns);
+         run_model(s_pass_ns);
+ 
