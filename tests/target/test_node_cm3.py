@@ -311,9 +311,20 @@ def test_node_a_is_adopted_and_runs_40_s_across_the_tick_wrap_without_a_fault(no
                 for frame in named(node_a.frames, "BMS_TaskStats") if frame.raw["TaskOverruns"]}
     assert not overruns, f"overruns (task index, count) {overruns} (host load?)"
 
-    # UART1 is a file here (no bridge): its receiver is on, and 40 s of it took in nothing.
+    # UART1 is a file here (no bridge): its receiver is on, and 40 s of it took in nothing. No
+    # SYNC came, so the node repeated ONLINE all along (cm3_can.h, THE EPOCH): one every 200 ms
+    # of guest time, so far more than two. Not a rate, but a count against another count of the
+    # guest: at most one ONLINE per 4 of the node's 10 ms heartbeat periods (one per 20 is
+    # right). The margin is wide because on a loaded host timer 1 and the tick need not keep
+    # step (QEMU without -icount): a review run measured 352 ONLINEs against about 4,000
+    # heartbeats, under the bound of 1,000; a repeat 10 times too fast sends about 2,000.
     stats = node_a.can_stats
-    assert (stats["link_rx_packets"], stats["link_bad"]) == (0, 0), f"UART1 received {stats}"
+    received = (stats["link_rx_packets"], stats["link_bad"], stats["rx_before_sync"])
+    assert received == (0, 0, 0), f"UART1 received {stats}"
+    assert stats["link_synced"] == 0 and stats["link_onlines"] > 2, stats
+    heartbeats = node_a.slots["BMS_Heartbeat"].produced
+    assert stats["link_onlines"] <= heartbeats // 4, \
+        f"ONLINE repeated too often: {stats['link_onlines']} against {heartbeats} heartbeats"
 
 
 def test_the_mirror_of_node_a_decodes_whole(node_a):
@@ -322,6 +333,13 @@ def test_the_mirror_of_node_a_decodes_whole(node_a):
     assert mirror.tail_bytes < canmirror.WIRE_LEN, "more than one packet cut by the power-off"
     # Thousands of frames: the 10 ms heartbeat and pack status alone, 40 s of them.
     assert len(node_a.frames) > 2 * 100 * RUN_SECONDS
+    # Among them the link's control packets, neither frames nor bad: the ONLINEs of the one start
+    # (THE EPOCH), every one the node counted when it was stopped (but one, if the ring still
+    # held it).
+    values = {packet.value for packet in mirror.control}
+    assert len(values) == 1 and isinstance(next(iter(values)), canmirror.Online), values
+    assert len(mirror.control) >= node_a.can_stats["link_onlines"] - 1, \
+        (len(mirror.control), node_a.can_stats)
 
     # The heartbeats against what the node itself counted for their slot when it was stopped.
     # A value the node replaced before it went out (lib/can/can_txq.h: superseded) leaves a gap

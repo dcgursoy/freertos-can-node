@@ -6,7 +6,8 @@ pended), hands over only valid frames, never more than 8, and asks for an abort 
 or a stale mailbox, which the always error-active stand-in never shows. The program loads several
 mailboxes inside one critical section, fills all eight, aborts among loaded frames and hands over
 invalid ones; it prints the events in the order the FIFO gave them, and its UART1 is the mirror,
-read back with fcn_tools.canmirror.
+read back with fcn_tools.canmirror. UART1 also carries the link's epoch (cm3_can.h, THE EPOCH):
+a lone delimiter, then ONLINE, repeated on timer 1 while no SYNC comes, which never does here.
 
 The console and the mirror are in the artifacts directory, test_can_standin_cm3/. QEMU runs
 without -icount; nothing here is a figure.
@@ -81,6 +82,12 @@ def run(target_build, artifacts_root) -> tuple[Console, canmirror.Mirror]:
     return console, canmirror.read_file(work / "uart1.bin")
 
 
+@pytest.fixture(scope="module")
+def uart1(run, artifacts_root) -> bytes:
+    """The bytes the program wrote to UART1 (the run's file)."""
+    return (artifacts_root / "test_can_standin_cm3" / "uart1.bin").read_bytes()
+
+
 def test_frames_loaded_together_complete_in_bus_order(run):
     console, _ = run
     match = _line(console, r"can order: accepted (\d+); (.*)")
@@ -121,9 +128,29 @@ def test_the_counts_and_the_isr_agree_with_the_events(run):
     assert isr_calls == 8
 
 
+def test_the_link_opens_with_a_delimiter_and_online_repeated_by_two_timer_one_shots(run, uart1):
+    console, mirror = run
+    # Three ONLINEs: cm3_can_start()'s and one from each of two timer 1 one-shots in a row; no
+    # SYNC came (UART1 is a file), so nothing was received, stale or not.
+    match = _line(console, r"can epoch: onlines (\d+), synced (\d+), before sync (\d+), bad (\d+)")
+    onlines, synced, before_sync, bad = (int(group) for group in match.groups())
+    assert onlines >= 3 and (synced, before_sync, bad) == (0, 0, 0), match[0]
+    # The stream starts with a lone delimiter, then ONLINE: a packet the reset cut short cannot
+    # swallow it. Every control packet is this start's ONLINE; the repeats go on after the line
+    # until the power-off, so there may be more than the line counted.
+    assert mirror.control, "no control packet on UART1"
+    nonce = mirror.control[0].value.nonce
+    assert uart1.startswith(b"\0" + canmirror.encode_online(nonce)), uart1[:16].hex()
+    assert {packet.value for packet in mirror.control} == {canmirror.Online(nonce)}
+    assert len(mirror.control) >= onlines, (len(mirror.control), onlines)
+    assert mirror.empty == 1, f"{mirror.empty} empty blocks, only the leading delimiter expected"
+
+
 def test_the_mirror_holds_every_done_frame_and_nothing_else_in_bus_order(run):
     _, mirror = run
-    assert not mirror.bad and mirror.tail_bytes == 0
+    # A tail can only be a repeated ONLINE that the power-off cut short: the frames below are
+    # compared whole and in full.
+    assert not mirror.bad and mirror.tail_bytes < len(canmirror.encode_online(0))
     order = {handle: (can_id, ext, rtr, dlc) for handle, can_id, ext, rtr, dlc in ORDER}
     expected = [(handle, *order[handle]) for handle in ORDER_ON_BUS]
     expected += [(201 + i, 0x200 + i, False, False, 8) for i in range(8)]

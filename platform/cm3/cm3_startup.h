@@ -17,11 +17,11 @@
  * reset handler; HardFault, MemManage, BusFault, UsageFault and DebugMonitor to the entry of
  * cm3_exception() (cm3_reset.h: a FATAL line, the reason into the cell, a reset); NMI, SVCall,
  * PendSV, SysTick and the interrupts the board uses to NMI_Handler, SVC_Handler,
- * PendSV_Handler, SysTick_Handler, UART0_TX_Handler, UART1_TX_Handler, TIMER0_Handler,
- * TIMER1_Handler (defined by tests/cm3/rtos_selftest.c only) and IRQ31_Handler, each a weak
- * alias of that same entry, which a program replaces by defining the name (cm3_exception()
- * treats NMI as the watchdog's first expiry); every other interrupt to the entry as well, as
- * unexpected. Reserved entries are 0.
+ * PendSV_Handler, SysTick_Handler, UART0_TX_Handler, UART1_RX_Handler, UART1_TX_Handler,
+ * TIMER0_Handler, TIMER1_Handler (defined by cm3_can.c, and by tests/cm3/rtos_selftest.c, which
+ * does not link cm3_can.c) and IRQ31_Handler, each a weak alias of that same entry, which a
+ * program replaces by defining the name (cm3_exception() treats NMI as the watchdog's first
+ * expiry); every other interrupt to the entry as well, as unexpected. Reserved entries are 0.
  */
 #ifndef FCN_CM3_STARTUP_H
 #define FCN_CM3_STARTUP_H

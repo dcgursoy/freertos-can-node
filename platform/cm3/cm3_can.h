@@ -44,12 +44,25 @@
  * packet that does not fit is dropped whole and counted (cm3_can_stats()), so the counters of
  * the telemetry show the gap.
  *
+ * THE EPOCH. UART1's connection to the host survives a reset of the board (QEMU keeps the
+ * character device), so bytes the host wrote for one start of the node would reach the next.
+ * Each start therefore names itself with a nonce (the retained cell's reset count XOR the low
+ * 32 bits of plat_time_ns()) and acts on nothing it receives before the host answers with SYNC
+ * of that nonce (cm3_link.h, THE EPOCH GATE). cm3_can_start() queues a lone delimiter, so that a
+ * packet the reset cut short cannot swallow what follows, and then ONLINE(nonce), both before it
+ * enables any interrupt that writes to the ring (cm3_can.c, THE START-UP RULE). ONLINE is
+ * repeated every CM3_CAN_ONLINE_REPEAT_MS until SYNC, on timer 1 (IRQ 9, CM3_PRIO_CAN) as a
+ * one-shot that its interrupt arms again: the bridge's first SYNC may wait behind a backlog of
+ * the connection, and a host that connects late must still hear one. Without a bridge (UART1 a
+ * file) no SYNC comes: the node repeats ONLINE for as long as it runs, and transmits as ever.
+ *
  * THE LINK'S RECEIVE SIDE. UART1 also receives: its receive interrupt (IRQ 2, CM3_PRIO_CAN,
  * UART1_RX_Handler) cuts the bytes into cm3_link.h's packets with cm3_link_decoder_push() and
- * counts them, whole packets in link_rx_packets and bad blocks in link_bad. Nothing acts on a
- * packet yet: the controller above stays the stand-in, and with UART1 a file (no bridge) nothing
- * is received. Until the epoch gate is applied, a whole packet of the node's own direction
- * (FRAME_OUT, ONLINE, SIM_DONE) counts in link_rx_packets too, not yet as bad.
+ * hands each block to the gate. A packet of the node's own direction (FRAME_OUT, ONLINE,
+ * SIM_DONE) counts in link_bad, open or not: an echo. Before SYNC every other block, whole or
+ * not, counts in rx_before_sync; the SYNC that opens the gate counts in link_synced and stops the
+ * repeats. Once open, a FRAME_IN or SIM counts in link_rx_packets and a bad block in link_bad.
+ * Nothing acts on a delivered packet yet: the controller above stays the stand-in.
  */
 #ifndef FCN_CM3_CAN_H
 #define FCN_CM3_CAN_H
@@ -75,13 +88,22 @@ typedef struct {
     uint32_t tx_done;         /**< frames completed with TX_DONE (and mirrored, or dropped) */
     uint32_t tx_aborted;      /**< frames completed with TX_ABORTED */
     uint32_t tx_refused;      /**< plat_can_tx() calls refused: 8 frames outstanding */
-    uint32_t mirror_dropped;  /**< packets the mirror's ring had no room for */
-    uint32_t link_rx_packets; /**< whole packets UART1 received (CM3_LINK_PACKET) */
-    uint32_t link_bad;        /**< bad blocks UART1 received (cm3_link_is_bad()) */
+    uint32_t mirror_dropped;  /**< packets the ring had no room for: frames, or an ONLINE */
+    uint32_t link_rx_packets; /**< packets the gate delivered: FRAME_IN and SIM after SYNC */
+    uint32_t link_bad;        /**< bad blocks after SYNC; the node's own types at any time */
+    uint32_t rx_before_sync;  /**< blocks before SYNC(nonce), whole or not, but for the node's
+                                   own types: stale */
+    uint32_t link_onlines;    /**< ONLINE packets put into the ring (THE EPOCH) */
+    uint32_t link_synced;     /**< 1 once the SYNC of this start's nonce came, 0 before */
 } cm3_can_stats_t;
 
-/** Start the stand-in: the event FIFO, IRQ 31, UART1 for the mirror and its transmit interrupt,
- *  and UART1's receiver and its interrupt. Call once, from main(), before app_start(). */
+/** The time between two ONLINEs while no SYNC has come (THE EPOCH). */
+#define CM3_CAN_ONLINE_REPEAT_MS 200U
+
+/** Start the stand-in: the event FIFO, the epoch (its first packets, timer 1 for the repeats),
+ *  IRQ 31, UART1 for the mirror and its transmit interrupt, and UART1's receiver and its
+ *  interrupt. Call once, from main(), after cm3_retained_open() and cm3_time_start(), before
+ *  app_start(). */
 void cm3_can_start(void);
 
 /** The counts. Any context. */
@@ -93,7 +115,10 @@ void IRQ31_Handler(void);
 /** UART1's transmit interrupt (IRQ 3): the mirror's drain. */
 void UART1_TX_Handler(void);
 
-/** UART1's receive interrupt (IRQ 2): the link's bytes into counted packets. */
+/** UART1's receive interrupt (IRQ 2): the link's bytes through the epoch gate, counted. */
 void UART1_RX_Handler(void);
+
+/** Timer 1's interrupt (IRQ 9): the next ONLINE while no SYNC has come (THE EPOCH). */
+void TIMER1_Handler(void);
 
 #endif /* FCN_CM3_CAN_H */

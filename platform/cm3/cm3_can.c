@@ -7,13 +7,16 @@
  * side changes them in a critical section, which holds off IRQ 31 (CM3_PRIO_CAN is below
  * configMAX_SYSCALL_INTERRUPT_PRIORITY), and IRQ 31 cannot be interrupted by the task, so the
  * handler needs no lock of its own. The event FIFO is lib/ring's SPSC ring: IRQ 31 pushes, the
- * driver's task pops. The mirror's byte ring has one producer, IRQ 31, and one consumer, UART1's
- * transmit interrupt (lower priority, so it never interrupts the producer): the producer writes
- * the bytes and then the head count, the consumer reads the head count and then the bytes, each
- * a volatile access, and each count is one 32-bit word, read and written whole. The link's
- * decoder belongs to UART1's receive interrupt alone. The counts are written by IRQ 31, UART1's
- * receive interrupt (both at CM3_PRIO_CAN, so neither interrupts the other) and the task side
- * inside its critical section, which holds both off.
+ * driver's task pops. The byte ring toward UART1 has one producer priority and one consumer,
+ * UART1's transmit interrupt (lower priority, so it never interrupts a producer): IRQ 31 (its
+ * frames) and timer 1's interrupt (the repeated ONLINE) are both at CM3_PRIO_CAN, and handlers of
+ * one priority never interrupt each other; cm3_can_start() writes the epoch's first bytes before
+ * it enables either. The producer writes the bytes and then the head count, the consumer reads
+ * the head count and then the bytes, each a volatile access, and each count is one 32-bit word,
+ * read and written whole. The link's decoder and the epoch gate belong to UART1's receive
+ * interrupt; timer 1's interrupt reads whether the gate is open, at the same priority. The counts
+ * are written by those three interrupts (all at CM3_PRIO_CAN, so none interrupts another) and the
+ * task side inside its critical section, which holds them all off.
  */
 #include "cm3_can.h"
 
@@ -28,11 +31,15 @@
 #include "cm3_cpu.h"
 #include "cm3_link.h"
 #include "cm3_regs.h"
+#include "cm3_retained.h"
 #include "cm3_uart.h"
 #include "platform.h"
 #include "ring/spsc_ring.h"
 
 #define MIRROR_MASK (CM3_CAN_MIRROR_RING_BYTES - 1U)
+
+/* Timer 1's counts between two ONLINEs: it counts at CM3_CLOCK_HZ. */
+#define ONLINE_REPEAT_COUNTS ((CM3_CLOCK_HZ / 1000U) * CM3_CAN_ONLINE_REPEAT_MS)
 
 _Static_assert((CM3_CAN_MIRROR_RING_BYTES & MIRROR_MASK) == 0U,
                "the mirror's ring size is a power of two");
@@ -62,35 +69,88 @@ static plat_can_isr_t s_isr;
 static void *s_isr_context;
 
 static volatile uint8_t s_mirror[CM3_CAN_MIRROR_RING_BYTES];
-static volatile uint32_t s_mirror_head; /* IRQ 31's */
+/* The head: the producers' (WHO TOUCHES WHAT: IRQ 31 and timer 1, cm3_can_start() before both). */
+static volatile uint32_t s_mirror_head;
 static volatile uint32_t s_mirror_tail; /* UART1's drain's */
 
 static cm3_can_stats_t s_stats;
 
 static cm3_link_decoder_t s_link_rx; /* UART1's receive interrupt's */
+static cm3_link_gate_t s_gate;       /* UART1's receive interrupt's; timer 1's reads `open` */
 
 /* --------------------------------------------------------------------------------- the mirror */
 
-/* IRQ 31 only: one frame into the mirror's ring, whole or not at all. */
-static void mirror(const can_frame_t *frame)
+/* A producer of the ring (WHO TOUCHES WHAT): `length` bytes into it, whole or not at all. A
+ * packet that does not fit is dropped and counted. */
+static void wire_out(const uint8_t *bytes, uint32_t length)
 {
-    uint8_t layout[CM3_LINK_LAYOUT_BYTES];
-    uint8_t wire[CM3_LINK_WIRE_MAX];
     const uint32_t head = s_mirror_head;
-    uint32_t length;
-
-    cm3_link_frame_to_layout(frame, layout);
-    length = cm3_link_encode(CM3_CAN_MIRROR_TX, layout, CM3_LINK_LAYOUT_BYTES, wire);
 
     if (length <= (CM3_CAN_MIRROR_RING_BYTES - (head - s_mirror_tail))) {
         for (uint32_t i = 0U; i < length; i++) {
-            s_mirror[(head + i) & MIRROR_MASK] = wire[i];
+            s_mirror[(head + i) & MIRROR_MASK] = bytes[i];
         }
         s_mirror_head = head + length;
         /* Started here: UART1 raises its interrupt only after a byte has been sent. */
         NVIC_ISPR0 = NVIC_BIT_UART1_TX;
     } else {
         s_stats.mirror_dropped++;
+    }
+}
+
+/* IRQ 31 only: one frame into the mirror's ring. */
+static void mirror(const can_frame_t *frame)
+{
+    uint8_t layout[CM3_LINK_LAYOUT_BYTES];
+    uint8_t wire[CM3_LINK_WIRE_MAX];
+    uint32_t length;
+
+    cm3_link_frame_to_layout(frame, layout);
+    length = cm3_link_encode(CM3_CAN_MIRROR_TX, layout, CM3_LINK_LAYOUT_BYTES, wire);
+    wire_out(wire, length);
+}
+
+/* ---------------------------------------------------------------------------------- the epoch */
+
+/* This start's ONLINE into the ring (cm3_can.h, THE EPOCH). */
+static void send_online(void)
+{
+    uint8_t payload[CM3_LINK_ONLINE_BYTES];
+    uint8_t wire[CM3_LINK_WIRE_MAX];
+    const uint32_t mirror_dropped = s_stats.mirror_dropped;
+
+    cm3_link_put_u32(payload, s_gate.nonce);
+    payload[4] = (uint8_t)CM3_LINK_VERSION;
+    wire_out(wire, cm3_link_encode(CM3_LINK_ONLINE, payload, CM3_LINK_ONLINE_BYTES, wire));
+    if (s_stats.mirror_dropped == mirror_dropped) {
+        s_stats.link_onlines++;
+    }
+}
+
+/* Timer 1 fires once, `counts` counts from now: RELOAD and VALUE both, so that the count starts
+ * there whatever the timer held; the interrupt stops it (TIMER1_Handler), which makes it a
+ * one-shot. rtos_selftest.c runs the same sequence in QEMU. */
+static void timer1_arm(uint32_t counts)
+{
+    TIMER1_CTRL = 0U;
+    TIMER1_INTSTATUS = 1U;
+    TIMER1_RELOAD = counts;
+    TIMER1_VALUE = counts;
+    TIMER1_CTRL = TIMER_CTRL_ENABLE | TIMER_CTRL_IRQEN;
+}
+
+void TIMER1_Handler(void)
+{
+    /* Stopped and cleared first: the timer would otherwise reload and fire again in 200 ms
+     * whatever this handler decides, and INTSTATUS holds the line (QEMU's cmsdk-apb-timer). */
+    TIMER1_CTRL = 0U;
+    TIMER1_INTSTATUS = 1U;
+
+    /* The gate opens in UART1's receive interrupt, which also stops the timer and clears its
+     * pending interrupt; the check keeps a stray entry from sending one ONLINE too many. */
+    if (!s_gate.open) {
+        send_online();
+        timer1_arm(ONLINE_REPEAT_COUNTS);
     }
 }
 
@@ -125,14 +185,24 @@ void UART1_RX_Handler(void)
     while ((UART_STATE(UART1_BASE) & UART_STATE_RXFULL) != 0U) {
         const uint8_t byte = (uint8_t)UART_DATA(UART1_BASE);
         const cm3_link_result_t result = cm3_link_decoder_push(&s_link_rx, byte, &packet);
+        const cm3_link_verdict_t verdict = cm3_link_gate_admit(&s_gate, result, &packet);
 
-        /* Counted only: no packet is acted on yet (cm3_can.h, THE LINK'S RECEIVE SIDE). */
-        if (result == CM3_LINK_PACKET) {
+        /* Counted only: no delivered packet is acted on yet (cm3_can.h, THE LINK'S RECEIVE
+         * SIDE). */
+        if (verdict == CM3_LINK_GATE_DELIVER) {
             s_stats.link_rx_packets++;
-        } else if (cm3_link_is_bad(result)) {
+        } else if (verdict == CM3_LINK_GATE_BAD) {
             s_stats.link_bad++;
+        } else if (verdict == CM3_LINK_GATE_STALE) {
+            s_stats.rx_before_sync++;
+        } else if (verdict == CM3_LINK_GATE_OPENED) {
+            /* No more ONLINE: the timer stopped, and an expiry already pending dropped. */
+            TIMER1_CTRL = 0U;
+            TIMER1_INTSTATUS = 1U;
+            NVIC_ICPR0 = NVIC_BIT_TIMER1;
+            s_stats.link_synced++;
         } else {
-            /* a byte inside a block, or an empty block: nothing to count */
+            /* a byte inside a block, an empty block, or a SYNC once open: nothing to count */
         }
     }
 #ifdef FCN_CM3_FAULT_RX_CLEAR_LATE /* the rule broken: tests/target/test_link_clear_order_cm3.py */
@@ -320,22 +390,42 @@ void plat_can_get_status(plat_can_status_t *out)
 
 void cm3_can_start(void)
 {
+    static const uint8_t DELIMITER = 0U;
+    /* Names this start: the reset count tells two starts of one power-on apart, the time two
+     * power-ons (THE EPOCH). */
+    const uint32_t nonce = cm3_retained_info()->resets ^ (uint32_t)plat_time_ns();
+
     (void)spsc_ring_init(&s_events, s_event_storage, (uint32_t)sizeof(plat_can_event_t),
                          PLAT_CAN_EVENT_FIFO_DEPTH);
+    /* The decoder and the gate before the interrupt that feeds them: bytes may be waiting the
+     * moment the receiver is on (a socket keeps what the host wrote). */
+    cm3_link_decoder_init(&s_link_rx);
+    cm3_link_gate_init(&s_gate, nonce);
 
+    /* The ring's consumer first: it runs below every producer. */
     cm3_uart_start(UART1_BASE);
     UART_CTRL(UART1_BASE) = UART_CTRL(UART1_BASE) | UART_CTRL_TX_INTEN;
     NVIC_IPR(UART1_TX_IRQ) = (uint8_t)CM3_PRIO_UART;
     NVIC_ICPR0 = NVIC_BIT_UART1_TX;
     NVIC_ISER0 = NVIC_BIT_UART1_TX;
 
+    /* THE START-UP RULE: the lone delimiter and the first ONLINE go into the ring before any
+     * source at CM3_PRIO_CAN is enabled. This runs in main(), before the scheduler, where no
+     * critical section masks those sources: enabled earlier, IRQ 31 or timer 1 could write to
+     * the ring while this function does, and the ring takes one producer priority at a time
+     * (WHO TOUCHES WHAT). */
+    wire_out(&DELIMITER, 1U);
+    send_online();
+
     NVIC_IPR(CM3_SOFT_IRQ) = (uint8_t)CM3_PRIO_CAN;
     NVIC_ICPR0 = NVIC_BIT_SOFT;
     NVIC_ISER0 = NVIC_BIT_SOFT;
 
-    /* The decoder before the interrupt that feeds it: bytes may be waiting the moment the
-     * receiver is on (a socket keeps what the host wrote). */
-    cm3_link_decoder_init(&s_link_rx);
+    NVIC_IPR(TIMER1_IRQ) = (uint8_t)CM3_PRIO_CAN;
+    NVIC_ICPR0 = NVIC_BIT_TIMER1;
+    NVIC_ISER0 = NVIC_BIT_TIMER1;
+    timer1_arm(ONLINE_REPEAT_COUNTS);
+
     cm3_uart_enable_rx(UART1_BASE);
     NVIC_IPR(UART1_RX_IRQ) = (uint8_t)CM3_PRIO_CAN;
     NVIC_ICPR0 = NVIC_BIT_UART1_RX;

@@ -29,11 +29,18 @@
  *  - INVALID. A frame with DLC 9 and a base-format frame with an identifier above 0x7FF are
  *    accepted and completed with TX_ABORTED, and never mirrored; a valid one after them is done.
  *    "can invalid: <accepted|refused> x3; <events>".
+ *  - EPOCH. UART1 is a file here, so no SYNC ever comes: cm3_can_start() has queued a lone
+ *    delimiter and ONLINE, and timer 1, a one-shot that its own interrupt arms again, repeats
+ *    ONLINE every CM3_CAN_ONLINE_REPEAT_MS. The task waits (bounded) for three ONLINEs: the
+ *    start's and those of two one-shots in a row, so that the re-arming in the interrupt is
+ *    shown to work, not only the first expiry. Nothing is received.
+ *    "can epoch: onlines <n>, synced <n>, before sync <n>, bad <n>".
  *  - "can stats: done <n> aborted <n> refused <n> mirror dropped <n>; isr calls <n>", then
  *    "can: done" once UART1 has had time to send the mirror.
  *
- * Every frame with TX_DONE is on UART1, in the order IRQ 31 completed them; the test decodes the
- * file with fcn_tools.canmirror and compares it with the frames the checks expect.
+ * Every frame with TX_DONE is on UART1, in the order IRQ 31 completed them, among the ONLINEs;
+ * the test decodes the file with fcn_tools.canmirror and compares it with the frames the checks
+ * expect, and the ONLINEs with the count above.
  * Test code, like the rest of tests/: out of the MISRA scope.
  */
 #include <stdbool.h>
@@ -259,6 +266,27 @@ static void check_invalid(void)
             text);
 }
 
+/* ------------------------------------------------------------------------------------ EPOCH */
+/* ONLINEs to wait for: cm3_can_start()'s, then one from each of two timer 1 one-shots in a row
+ * (the second armed by the first one's interrupt). */
+#define EPOCH_ONLINES 3U
+/* The wait's bound, in polls of 20 ms: 5 s of guest time, far above the 400 ms it needs. */
+#define EPOCH_POLLS 250U
+
+static void check_epoch(void)
+{
+    cm3_can_stats_t stats;
+
+    cm3_can_stats(&stats);
+    for (uint32_t i = 0U; (i < EPOCH_POLLS) && (stats.link_onlines < EPOCH_ONLINES); i++) {
+        vTaskDelay(pdMS_TO_TICKS(20U));
+        cm3_can_stats(&stats);
+    }
+    LOG_INF(TAG, "can epoch: onlines %lu, synced %lu, before sync %lu, bad %lu",
+            (unsigned long)stats.link_onlines, (unsigned long)stats.link_synced,
+            (unsigned long)stats.rx_before_sync, (unsigned long)stats.link_bad);
+}
+
 /* ---------------------------------------------------------------------------------- control */
 static StackType_t s_control_stack[CONTROL_STACK];
 static StaticTask_t s_control_tcb;
@@ -275,6 +303,7 @@ static void control_task(void *argument)
     check_refuse();
     check_abort();
     check_invalid();
+    check_epoch();
 
     cm3_can_stats(&stats);
     LOG_INF(TAG, "can stats: done %lu aborted %lu refused %lu mirror dropped %lu; isr calls %lu",

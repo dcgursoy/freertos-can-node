@@ -26,8 +26,8 @@ first pvPortMalloc(), and until then both counters read 0 and pxEnd is NULL). Th
 plat_reset()'s report prints (its "counts:" line), read without a reset, because a run that ends
 in a power-off has none. A static that several files define under one name (s_stats) is found
 among the symbols of its own file. read_can_stats() reads every word of cm3_can_stats_t by name
-(CAN_STATS), among them the link's receive counts, and refuses an ELF whose struct has another
-size: cm3_can.h only ever appends words, and each one appended is named here.
+(CAN_STATS), among them the link's receive and epoch counts, and refuses an ELF whose struct has
+another size: cm3_can.h only ever appends words, and each one appended is named here.
 
 Nothing here is a time: QEMU runs without -icount.
 """
@@ -63,7 +63,7 @@ STACK_FILL = 0xA5
 STACK_TOLERANCE = 64
 #: The words of cm3_can_stats_t (platform/cm3/cm3_can.h), in their order.
 CAN_STATS = ("tx_done", "tx_aborted", "tx_refused", "mirror_dropped", "link_rx_packets",
-             "link_bad")
+             "link_bad", "rx_before_sync", "link_onlines", "link_synced")
 
 
 class NodeImageError(LookupError):
