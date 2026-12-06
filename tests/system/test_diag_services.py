@@ -20,8 +20,11 @@ has no message of 0 bytes), and a write or exit that lib/boot refuses (only a fa
 makes it, and a cut of its supply ends the run: test_download_cuts.py).
 
 Functional tests decide from the node's answers and counters; the cadence of responsePending,
-P2server, a session kept alive by TesterPresent and requests that come while an erase is pending
-are timing tolerances (marked `timing`).
+P2server, a session kept alive by TesterPresent and requests that come while an erase of 1.4 s is
+pending are timing tolerances (marked `timing`). Requests while an erase is pending are also a
+functional test, with an erase that outlasts the bounds of its waits, on the node started
+without fcn_boot: so the asan run of scripts/test-system.sh, which leaves out the timing tests,
+runs busyRepeatRequest in the asan node (through fcn_boot, the image of the release build runs).
 """
 from __future__ import annotations
 
@@ -29,8 +32,9 @@ import time
 
 import pytest
 
-from diag_bench import (BEYOND_S3_S, SLOT_A, SLOT_B, Uds, blocks, check_counts, check_table,
-                        erase_request, hexbytes, location, show, start_ready, wait_until)
+from diag_bench import (ANSWER_WAIT_S, BEYOND_S3_S, SLOT_A, SLOT_B, Uds, blocks, check_counts,
+                        check_table, erase_request, hexbytes, location, show, start_ready,
+                        wait_until)
 from fcn_tools import diag
 from fcn_tools.bus import BusReader, open_bus
 from fcn_tools.node import EXIT_OK
@@ -296,7 +300,7 @@ def test_the_download_services_check_their_requests_in_order(can_spec, start_nod
 
         # An erase of 32 sectors asked for with the SPRMIB (31 81): once a responsePending has
         # gone out, its final positive answer comes all the same. (Requests while it is pending:
-        # the timing test below.)
+        # the test after this one and the timing test below.)
         big = 32 * 4096
         assert erase_with_probes(uds, erase(SLOT_B, big)[6:], big, probes=[]) == [
             hexbytes("71 01 FF 00 00 00")]
@@ -355,6 +359,82 @@ def test_the_download_services_check_their_requests_in_order(can_spec, start_nod
     flash_info = info(flash)
     assert states(flash_info) == ("confirmed", "trial")
     assert flash_info["slots"][1]["header"]["version"] == "1.5.0"
+
+
+#: The erase of the functional test of requests while one is pending: 150 sectors, 6.75 s at the
+#: part's typical time (POSIX_FLASH_SECTOR_ERASE_NS, 45 ms a sector, each waited for in full on
+#: CLOCK_MONOTONIC, the clock of time.monotonic()). Longer than the three bounds the test waits,
+#: from the erase's request, for the answers before its end (PENDING_ANSWERS_S).
+PENDING_ERASE_SECTORS = 150
+PENDING_ANSWERS_S = 3 * ANSWER_WAIT_S
+
+
+@UDP_ONLY
+def test_requests_while_an_erase_is_pending_get_busy_repeat_request_then_their_own_answers(
+        can_spec, start_node, images, workdir):
+    """While an erase is pending a request gets busyRepeatRequest, whatever it is (step 1, before
+    the SID's check): a TesterPresent and an unknown SID, the first sent once the erase's first
+    responsePending is in, the second once the first is answered. The erase goes on to its final
+    positive answer and its result, and the same two requests after it get their own answers.
+
+    What the timing test below checks with an erase of 1.4 s, here with outcomes only, so that the
+    asan run of scripts/test-system.sh, which leaves out the tests marked `timing`, runs it too:
+    the erase's first responsePending and the two answers must come within PENDING_ANSWERS_S of
+    the erase's request, bounds as every wait of fcn_tools.tester is, and the erase cannot end
+    before PENDING_ERASE_SECTORS x 45 ms, which is later. So each answer within the bounds was
+    made while the erase was pending, on any host; a host that misses a bound fails the test
+    there, as it fails every other test that waits for an answer.
+
+    The node is started on the flash directly (--flash-file), not through fcn_boot, which would
+    start the image in slot A, packed from the release build in every run: so the node of the
+    build under test runs, the asan one in the asan run. Without a hand-off it erases slot B as
+    the flasher's download under a flood in test_download.py does."""
+    flash = workdir / "flash.bin"
+    factory(flash, images["node-1.0.0"])
+    node = start_ready(start_node, can_spec, "--flash-file", str(flash))
+    size = PENDING_ERASE_SECTORS * 4096
+    assert PENDING_ERASE_SECTORS * 0.045 > PENDING_ANSWERS_S
+    probes = [("3E 00", "7F 3E 21", "7E 00"), ("27 01", "7F 27 21", "7F 27 11")]
+    with Uds(can_spec) as uds:
+        assert uds.request("10 03").positive and uds.request("10 02").positive
+        sent_at = time.monotonic()
+        erase = uds.send(erase_request(SLOT_B, size))
+        bound = sent_at + PENDING_ANSWERS_S
+
+        def next_answer(what: str) -> bytes:
+            """The node's next message other than the erase's responsePending, within the
+            bound; a responsePending is counted."""
+            while True:
+                message = uds.receive(timeout=max(0.0, bound - time.monotonic()))
+                assert message is not None, (
+                    f"no {what} within {PENDING_ANSWERS_S} s of the erase's request (a bound)")
+                if message != hexbytes("7F 31 78"):
+                    return message
+                uds.pendings += 1
+
+        first = uds.receive(timeout=max(0.0, bound - time.monotonic()))
+        assert first == hexbytes("7F 31 78"), "no responsePending within the bound: " + (
+            show(first) if first is not None else "nothing")
+        uds.pendings += 1
+        for request, busy, _ in probes:
+            uds.send(request)
+            answer = next_answer(f"answer to {request}")
+            uds.answers.append(answer)
+            assert answer == hexbytes(busy), (request, show(answer))
+
+        erased = uds.answer(erase, timeout=diag.erase_timeout_s(size), sent_at=sent_at,
+                            alive=lambda: node.running)
+        assert erased.response == hexbytes("71 01 FF 00 00 00"), show(erased.response)
+        check_table(uds, [(request, normal) for request, _, normal in probes]
+                    + [("31 03 FF 00", "71 03 FF 00 00 00")])
+        assert not uds.isotp_errors, uds.isotp_errors
+    assert node.stop() == EXIT_OK
+    stats = node.stats()
+    check_counts(stats, uds)
+    assert stats["diag"]["uds"]["nrc"]["busyRepeatRequest"] == len(probes)
+    assert stats["diag"]["uds"]["download"]["erases"] == 1
+    # The node of the build under test ran, not an image of the release build.
+    assert stats["stack_instrumented"] is (node.binary.parent.parent.name in ("asan", "tsan"))
 
 
 # ----------------------------------------------------------------------------------- timing
