@@ -1929,7 +1929,8 @@ static stack_probe_t s_body_probe;
  * Measured on the development laptop (glibc 2.39, a signal frame of 1,776 bytes), the most
  * seen in 30 runs of each build beyond the signal frame: 248 bytes in the release build, 472
  * in the debug build, 504 in the coverage build, 4,648 in the asan build. The allowance is
- * at least 2.5 KiB above that. */
+ * at least 2,520 bytes above that: 2,568 bytes or more in the builds without a sanitizer
+ * (3 KiB less the coverage build's 504), 2,520 in the asan build (7 KiB less 4,648). */
 #if defined(__SANITIZE_ADDRESS__)
 #define BELOW_LOWEST_BYTES (7U * 1024U)
 #else

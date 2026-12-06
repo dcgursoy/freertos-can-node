@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -30,13 +31,43 @@ def _min_signal_stack_bytes() -> int:
     return int(libc.getauxval(_AT_MINSIGSTKSZ)) or 2048
 
 
+def _defined_words(path: Path, name: str) -> int | None:
+    """The number `path` #defines `name` as, or None if it does not define it."""
+    text = path.read_text(encoding="utf-8")
+    match = re.search(rf"^#define {name}\s+(\d+)U?\b", text, re.MULTILINE)
+    return None if match is None else int(match.group(1))
+
+
 def _stack_words(header: str, name: str) -> int:
     """A stack size in words as the sources #define it, read from `header` (relative to the
     repository)."""
-    text = (paths.REPO_ROOT / header).read_text(encoding="utf-8")
-    match = re.search(rf"^#define {name}\s+(\d+)U?\b", text, re.MULTILINE)
-    assert match, (header, name)
-    return int(match.group(1))
+    words = _defined_words(paths.REPO_ROOT / header, name)
+    assert words is not None, (header, name)
+    return words
+
+
+#: A task created in app/: its name and the macro of its stack size, the second and third
+#: arguments of xTaskCreateStatic().
+_TASK_CREATION = re.compile(r'xTaskCreateStatic\(\s*\w+\s*,\s*"(\w+)"\s*,\s*(\w+)\s*,')
+
+
+def _created_stack_words() -> dict[str, int]:
+    """The stack each task of app/ is created with, in words, by task name: the macro its
+    xTaskCreateStatic() call passes, as the source file itself or one header of app/ #defines
+    it. The modules have their own (APP_TASK_STACK_WORDS of app/app_tasks.h for app/app.c's
+    tasks, TASK_STACK_WORDS of app/can_io.c for its two), so a test that took one for all would
+    pass only while they agree."""
+    app = paths.REPO_ROOT / "app"
+    headers = sorted(app.glob("*.h"))
+    created: dict[str, int] = {}
+    for source in sorted(app.glob("*.c")):
+        for name, macro in _TASK_CREATION.findall(source.read_text(encoding="utf-8")):
+            found = [words for words in (_defined_words(path, macro)
+                                         for path in (source, *headers)) if words is not None]
+            assert len(found) == 1, (source.name, name, macro, found)
+            assert name not in created, (source.name, name)
+            created[name] = found[0]
+    return created
 
 
 def test_version_names_the_node_and_the_kernel(node_binary):
@@ -135,14 +166,16 @@ def test_runs_for_the_requested_time_and_reports_statistics(start_node):
         # 512 KiB pthread stack it runs on here.
         assert 0 < task["stack_start_bytes"] < task["stack_peak_bytes"], task
     # The size each task was created with is the one in the sources, not just a plausible
-    # figure: APP_TASK_STACK_WORDS for the application's tasks, the kernel's minimum for the
-    # idle task, in StackType_t words, which are unsigned long on the POSIX port.
+    # figure: for the tasks of app/ the size their own creation passes (_created_stack_words()),
+    # for the idle task the kernel's minimum, in StackType_t words, which are unsigned long on
+    # the POSIX port.
     word = ctypes.sizeof(ctypes.c_ulong)
-    app_words = _stack_words("app/app_tasks.h", "APP_TASK_STACK_WORDS")
-    idle_words = _stack_words("config/common/FreeRTOSConfig_app.h", "configMINIMAL_STACK_SIZE")
+    created = _created_stack_words()
+    assert set(created) == set(tasks) - {"IDLE"}, created
+    created["IDLE"] = _stack_words("config/common/FreeRTOSConfig_app.h",
+                                   "configMINIMAL_STACK_SIZE")
     for name, task in tasks.items():
-        words = idle_words if name == "IDLE" else app_words
-        assert task["stack_size_bytes"] == words * word, task
+        assert task["stack_size_bytes"] == created[name] * word, (task, created[name])
     # The port starts every application task's thread the same way and each task registers from
     # its task function, so what was in use before its code ran is the same for all of them;
     # the idle task registers from its hook, a few frames further in. The figure itself is

@@ -43,13 +43,14 @@ from pathlib import Path
 from typing import Callable
 
 import can
+import numpy as np
 import pytest
 
-from fcn_tools import e2e
+from fcn_tools import e2e, trace
 from fcn_tools.bus import ID_PING, open_bus
 from fcn_tools.decode import DecodedFrame, Decoder, load_database
 from fcn_tools.node import EXIT_OK, RESET_WATCHDOG, NodeProcess
-from fcn_tools.simctl import SimControl
+from fcn_tools.simctl import SimControl, SimError
 from fcn_tools.timing import check_timing
 
 DB = load_database()
@@ -1680,6 +1681,123 @@ def test_task_overruns_counts_the_periods_a_stall_of_the_sensor_task_did_not_fin
     check_timing(missed >= 3,
                  f"a stall of {missed} periods cannot tell the periods missed from the late "
                  f"passes")
+
+
+#: The health task's period in ticks of 1 ms (app/app_tasks.h, APP_HEALTH_PERIOD_MS).
+HEALTH_PERIOD_TICKS = 100
+#: The run of the test below: room for the start, the stall and the periods after it, also on
+#: a busy host. The health task ends the run in its pass number HEALTH_RUN_S * 1000 /
+#: HEALTH_PERIOD_TICKS.
+HEALTH_RUN_S = 6
+#: The aim of the spin of the test below: the command goes out this long after a BMS_Fault
+#: frame was heard, which the health task sends in its pass, at most a few ms after its
+#: release; never later than HEALTH_SPIN_LATEST_NS after it (the test then waits for the next).
+HEALTH_SPIN_AIM_NS = 45_000_000
+HEALTH_SPIN_LATEST_NS = 65_000_000
+#: How long the bench holds the spin, from the command that starts it to the one that ends it.
+HEALTH_SPIN_HOLD_NS = 285_000_000
+
+
+@pytest.mark.timing
+@UDP_ONLY
+def test_task_overruns_counts_the_late_passes_of_a_starved_health_task(start_node, workdir,
+                                                                       can_spec):
+    """TaskOverruns of the health task counts the periods it did not finish before the next one
+    began (docs/can-protocol.md, BMS_TaskStats): it runs the periods it missed late, back to
+    back, and each pass that ends after the next release counts one, not one per stall. The
+    sensor task keeps the CPU (sensor.hang spin) for about 280 ms, from about 50 ms after a
+    release of the health task, which is below it: the stall covers the next three releases,
+    and the health task runs those passes late, back to back, the first two of them with their
+    next release passed: two overruns, where one per stall would be one. Three releases leave
+    two supervision cycles without an alive indication of the starved tasks, within the failed
+    tolerance (a stall of less than 300 ms covers no more); the time between two kicks is
+    about 340 ms, below the hardware watchdog's 500 ms on a host that keeps time.
+
+    The reference is the node's trace (--trace-file), independent of the application's
+    counter: the health task's xTaskDelayUntil() blocks, and leaves a DELAY_UNTIL record with
+    the tick it wakes at, exactly in the passes that end before the next release. So the
+    passes of the run without a record are its overruns, and two records k periods apart have
+    k - 1 between them. The count is exact whatever the host does. A stall that did not leave
+    two late passes in a row (the node saw it shorter, or it began after the release it was
+    aimed before), or that reset the node, is a timing miss."""
+    path = workdir / "node.trace"
+    bus = open_bus(can_spec)
+    recorder = Recorder(bus)
+    t_spin = spin_ns = aim_ns = None
+    unanswered = None
+    try:
+        node = start_node("--duration-s", str(HEALTH_RUN_S), "--trace-file", str(path),
+                          can=can_spec)
+        try:
+            with node.sim() as sim:
+                deadline = time.monotonic() + 5.0
+                while sim.sensor_status()["current_reads"] < 20:
+                    assert time.monotonic() < deadline, "the sensor task does not read"
+                heard = recorder.until(FAULT, after=recorder.mark())
+                while time.monotonic_ns() > heard.at_ns + HEALTH_SPIN_LATEST_NS:
+                    heard = recorder.until(FAULT, after=heard.index + 1)
+                time.sleep(max(0, heard.at_ns + HEALTH_SPIN_AIM_NS - time.monotonic_ns()) / 1e9)
+                t_spin = int(sim.sensor_hang("spin")["t_ns"])
+                aim_ns = t_spin - heard.at_ns
+                deadline = time.monotonic() + 5.0
+                while sim.sensor_status()["hung"] != 1:
+                    assert time.monotonic() < deadline, "the sensor task did not get stuck"
+                # How long the bench holds the fault, not a wait for it.
+                time.sleep(max(0, t_spin + HEALTH_SPIN_HOLD_NS - time.monotonic_ns()) / 1e9)
+                spin_ns = int(sim.sensor_hang("off")["t_ns"]) - t_spin
+        except SimError as error:
+            # The node did not answer: it ended (reset, or its run was over) or did not run.
+            unanswered = error
+        status = node.wait(timeout=30)
+    finally:
+        recorder.stop()
+        bus.shutdown()
+    if status == RESET_WATCHDOG:
+        node.note_reset_awaited()
+        # The sensor task began to spin at its first read after the command, so the node saw
+        # a stall no longer than the time between the two commands (less, when the tick gave
+        # up ticks). One within the failed tolerance does not expire the supervision, whatever
+        # entity it finds first (the health task, starved, finds them all without an
+        # indication); a host that held the health task up after the spin can still make it
+        # miss a kick (the watchdog counts on the host's clock).
+        expiry = EXPIRY_LINE.search(node.log())
+        if expiry and spin_ns is not None:
+            assert spin_ns > STALL_SURVIVED_MS * 1_000_000, (
+                f"a spin of {ms(spin_ns)} at most, within the failed tolerance, expired the "
+                f"supervision\n{node.log()}")
+        lasted = "until the reset" if spin_ns is None else f"up to {ms(spin_ns)}"
+        fatal = FATAL_LINE.search(node.stderr())
+        check_timing(False, f"the spin lasted {lasted}: the node was reset "
+                            f"({fatal and fatal.group(0)}; {unanswered})")
+    check_timing(not (status == EXIT_OK and t_spin is None),
+                 f"the run of {HEALTH_RUN_S} s ended before the spin ({unanswered})")
+    assert status == EXIT_OK and unanswered is None, (status, unanswered, node.stderr())
+
+    stats = node.stats()
+    assert stats["trace"]["dropped"] == 0, stats["trace"]
+    found = trace.read(path, stats["trace"])
+    blocks = found.of_kind(trace.DELAY_UNTIL)
+    wakes = blocks["value"][blocks["task"] == found.number("health")].astype(np.int64)
+    # Each pass waits for the release one period after the one before (app/app.c,
+    # health_task()), whether or not it has passed: the wake ticks of the blocks are on that
+    # grid, k periods apart when k - 1 passes in between found their release passed.
+    steps = np.diff(wakes)
+    assert np.all(steps > 0) and np.all(steps % HEALTH_PERIOD_TICKS == 0), steps
+    late = steps // HEALTH_PERIOD_TICKS - 1
+    passes = HEALTH_RUN_S * 1000 // HEALTH_PERIOD_TICKS
+    (health,) = [task for task in stats["tasks"] if task["name"] == "health"]
+    print(f"spin of up to {ms(spin_ns)}, sent {ms(aim_ns)} after a BMS_Fault frame; health "
+          f"task: {passes} passes, {wakes.size} blocked, late passes between blocks "
+          f"{late[late > 0].tolist()}; overruns {health['overruns']}")
+    # Every pass of the run either blocked or found its release passed and counted an overrun.
+    # (Those after the last block, if the host stalled the node at the end, are in this figure
+    # and not between two blocks.)
+    assert health["overruns"] == passes - wakes.size, (health, passes, wakes.size)
+    assert health["overruns"] >= int(late.sum()), (health, late)
+    # Only two or more late passes in a row tell a count of each late pass from one per stall.
+    check_timing(late.size > 0 and late.max() >= 2,
+                 f"a spin of up to {ms(spin_ns)}, sent {ms(aim_ns)} after a BMS_Fault frame, "
+                 f"made the health task run no two passes late in a row")
 
 
 @pytest.mark.timing
