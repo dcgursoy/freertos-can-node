@@ -583,8 +583,14 @@ static void serve_driver(uint32_t commands, uint64_t now_ns)
      * until the abort is served, and the drain keeps it, since its serial is not before the
      * mark. Looking at the commands before taking the request would leave a gap: an abort
      * and a new request could both come between the look and the take, and the new frame
-     * would be loaded here and then taken back by the abort. */
+     * would be loaded here and then taken back by the abort.
+     *
+     * An abort and a request that both come after this pass took its commands and before it
+     * takes the request are the case the order above is for. A test stops the thread at the
+     * hold point below to make them come exactly then (posix_can_test_hold_before_take()). */
     while (can_ctrl_tx_pending(&s_ctrl) < CAN_CTRL_TX_MAILBOXES) {
+        posix_can_test_hold_before_take();
+
         const tx_request_t *request = peek_request();
 
         if ((request == NULL) || ((atomic_load(&s_commands) & COMMAND_ABORT_TX) != 0U)) {

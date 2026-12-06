@@ -135,10 +135,14 @@ set_tests_properties(platform_node_stats_json PROPERTIES
 
 # ------------------------------------------------- the CAN controller without a scheduler
 # The test plays the driver: it calls plat_can.h itself and polls, against the real hardware
-# thread on a UDP bus of its own, with faults applied through simulation control.
+# thread on a UDP bus of its own, with faults applied through simulation control. The program
+# wraps the hardware thread's hold point (posix_platform.h) at link time: its own version stops
+# the thread between taking the driver's commands and taking a transmit request when a test
+# asks it to. The node links the same objects and keeps the empty hold point.
 add_executable(test_posix_can test_posix_can.c)
 target_compile_definitions(test_posix_can PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(test_posix_can PRIVATE fcn_platform_posix unity)
+target_link_options(test_posix_can PRIVATE -Wl,--wrap=posix_can_test_hold_before_take)
 fcn_target_defaults(test_posix_can NO_COVERAGE)
 add_test(NAME platform_posix_can COMMAND test_posix_can)
 set_tests_properties(platform_posix_can PROPERTIES

@@ -12,9 +12,13 @@
  *
  * No verdict depends on how fast the host is. Every wait is "until it has happened, at most
  * WAIT_MS", and the assertions are about what happened, in which order, and about times of
- * the modelled bus, which the model computes and the host cannot shorten.
+ * the modelled bus, which the model computes and the host cannot shorten. Where the order of
+ * the hardware thread's own steps matters, the test stops the thread at its hold point
+ * (posix_can_test_hold_before_take(), which this program wraps at link time) rather than
+ * hoping that the host runs it at the right moment.
  */
 #include <poll.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,11 +46,17 @@ static int s_sim_client = -1;
 static uint16_t s_sim_port;
 static uint8_t s_chain_state; /* the state of the last state event taken */
 
+/* The hold point's states: the test moves OFF -> ARMED and HELD -> RELEASED, the hardware
+ * thread ARMED -> HELD and, if the test never releases it, HELD -> EXPIRED. */
+enum { HOLD_OFF, HOLD_ARMED, HOLD_HELD, HOLD_RELEASED, HOLD_EXPIRED };
+static atomic_int s_hold;
+
 void setUp(void)
 {
     const uint16_t base = test_bus_fresh_base_port();
     char spec[32];
 
+    atomic_store(&s_hold, HOLD_OFF);
     (void)snprintf(spec, sizeof(spec), "udp:%u", (unsigned int)base);
     s_error[0] = '\0';
     s_chain_state = PLAT_CAN_ERROR_ACTIVE;
@@ -58,6 +68,8 @@ void setUp(void)
 
 void tearDown(void)
 {
+    /* A test that failed while the thread was held lets it go, or the stop would wait. */
+    atomic_store(&s_hold, HOLD_OFF);
     posix_can_stop();
 
     if (s_peer_open) {
@@ -303,6 +315,56 @@ static void assert_nothing_was_lost_on_the_way_to_the_driver(void)
     posix_can_get_stats(&stats);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(0U, stats.event_fifo_overruns, "a transmit outcome was lost");
     TEST_ASSERT_EQUAL_UINT32(0U, stats.rx_fifo_overruns);
+}
+
+/* The hardware thread's hold point (posix_platform.h): its calls in posix_can.c come here, by
+ * -Wl,--wrap (the linker's convention fixes the names). Armed, it stops the thread until the
+ * test releases it. After WAIT_MS it lets the thread go by itself and records that (EXPIRED),
+ * so that a test that never gets to release it fails instead of hanging. */
+void __real_posix_can_test_hold_before_take(void);
+void __wrap_posix_can_test_hold_before_take(void);
+
+void __wrap_posix_can_test_hold_before_take(void)
+{
+    int armed = HOLD_ARMED;
+
+    if (atomic_compare_exchange_strong(&s_hold, &armed, HOLD_HELD)) {
+        const uint64_t deadline = deadline_ns();
+        int held = HOLD_HELD;
+
+        while ((atomic_load(&s_hold) == HOLD_HELD) && (posix_monotonic_ns() < deadline)) {
+            nap();
+        }
+
+        (void)atomic_compare_exchange_strong(&s_hold, &held, HOLD_EXPIRED);
+    }
+
+    __real_posix_can_test_hold_before_take();
+}
+
+/* Stop the hardware thread at its hold point the next time it gets there, and wait until it
+ * is there. Every pass with a free mailbox gets there, and the thread passes at least every
+ * 50 ms (MAX_SLEEP_NS in posix_can.c). */
+static void hold_the_thread(void)
+{
+    const uint64_t deadline = deadline_ns();
+
+    atomic_store(&s_hold, HOLD_ARMED);
+
+    while ((atomic_load(&s_hold) != HOLD_HELD) && (posix_monotonic_ns() < deadline)) {
+        nap();
+    }
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(HOLD_HELD, atomic_load(&s_hold), "the thread was never held");
+}
+
+/* Let the held thread go on; fails the test if it went on by itself before. */
+static void release_the_thread(void)
+{
+    int held = HOLD_HELD;
+
+    TEST_ASSERT_TRUE_MESSAGE(atomic_compare_exchange_strong(&s_hold, &held, HOLD_RELEASED),
+                             "the hold expired before the test released the thread");
 }
 
 /* --------------------------------------------------------------------------------- tests */
@@ -1037,6 +1099,64 @@ static void test_an_abort_takes_back_the_frames_loaded_before_it_and_no_other(vo
     assert_nothing_was_lost_on_the_way_to_the_driver();
 }
 
+/* docs/bug-log.md, 006: the window that the order of the loading loop in serve_driver() is
+ * for. A pass of the hardware thread takes the driver's commands first and a transmit request
+ * later. An abort and a fresh request that both arrive in between must take back the frame
+ * loaded before the abort and not the fresh one: the loop finds the abort's command set after
+ * it has taken the fresh request and leaves that request to the next pass, which serves the
+ * abort first and keeps the request, whose serial is not before the abort's mark. The hold
+ * point puts the abort and the load exactly there in every run; the two tests above get there
+ * only when the host happens to run the thread at that moment. Nobody acknowledges, so a frame
+ * in a mailbox is still there, being retried, when an abort is served: a fresh frame loaded
+ * too early comes back aborted instead of slipping out before the abort is served. */
+static void test_a_frame_loaded_after_an_abort_in_the_middle_of_a_pass_is_not_aborted(void)
+{
+    const can_frame_t before = make_frame(0x410U, 0U, 1U, 0x01U);
+    const can_frame_t fresh = make_frame(0x0A0U, 0U, 3U, 0x60U);
+    const uint64_t deadline = deadline_ns();
+    plat_can_status_t status;
+    plat_can_event_t event;
+    can_frame_t heard;
+
+    (void)sim("can.fault noack");
+    TEST_ASSERT_TRUE(plat_can_tx(&before, 30U));
+
+    /* The first frame is in its mailbox once an attempt of it has failed. */
+    plat_can_get_status(&status);
+
+    while ((status.tec == 0U) && (posix_monotonic_ns() < deadline)) {
+        nap();
+        plat_can_get_status(&status);
+    }
+
+    TEST_ASSERT_NOT_EQUAL_MESSAGE(0U, status.tec, "the first frame was never attempted");
+
+    /* The thread has taken this pass's commands, none, and is about to take a request. */
+    hold_the_thread();
+    plat_can_abort_tx();
+    TEST_ASSERT_TRUE(plat_can_tx(&fresh, 60U));
+    release_the_thread();
+
+    event = next_outcome();
+    TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_ABORTED, event.kind);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(30U, event.handle, "the frame loaded after the abort");
+
+    (void)sim("can.status"); /* a pass of the hardware thread after the abort has run */
+
+    while (take_event(&event)) {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(PLAT_CAN_EVENT_STATE, event.kind, "an outcome too early");
+    }
+
+    (void)sim("can.fault none");
+    event = next_outcome();
+    TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_DONE, event.kind);
+    TEST_ASSERT_EQUAL_UINT32(60U, event.handle);
+    TEST_ASSERT_EQUAL_INT(1, peer_hears(&heard, (int)WAIT_MS));
+    assert_frames_equal(&fresh, &heard);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, peer_hears(&heard, 50), "an aborted frame arrived");
+    assert_nothing_was_lost_on_the_way_to_the_driver();
+}
+
 static void test_an_injection_needs_a_kind_and_a_count_above_zero(void)
 {
     static const char *const refused[] = {"can.inject tx 0", "can.inject rx 0",   "can.inject tx",
@@ -1155,6 +1275,7 @@ int main(void)
     RUN_TEST(test_a_driver_that_falls_behind_loses_no_outcome_and_learns_the_last_state);
     RUN_TEST(test_a_frame_loaded_right_after_an_abort_is_not_aborted);
     RUN_TEST(test_an_abort_takes_back_the_frames_loaded_before_it_and_no_other);
+    RUN_TEST(test_a_frame_loaded_after_an_abort_in_the_middle_of_a_pass_is_not_aborted);
     RUN_TEST(test_an_injection_needs_a_kind_and_a_count_above_zero);
     RUN_TEST(test_the_status_reports_the_transport_and_the_host_lateness_in_full);
 

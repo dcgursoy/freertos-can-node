@@ -325,10 +325,18 @@ frame, 50 times, and expects every fresh frame to be sent.
 that nobody acknowledges, aborts, and loads a fourth. It expects exactly the three back as
 aborted, and the fourth on the bus once there is an acknowledgement again. With the patch the
 second test fails as well, because the fourth frame comes back aborted (`Expected 3 Was 2:an
-outcome too early`). Both tests also run under ThreadSanitizer (`scripts/test-tsan.sh`). The
-two-operation window described under Fix is not covered by a test: hitting it on purpose needs
-a way to hold the hardware thread between the two operations, which the platform test does not
-have.
+outcome too early`). Both tests also run under ThreadSanitizer (`scripts/test-tsan.sh`). They
+reach the window described under Fix only when the host happens to run the hardware thread at
+the right moment: with the look at the commands left out of the loading loop, they failed in 3
+of 30 runs in the review of phase 1 and in 1 of 30 in phase 8.
+`test_a_frame_loaded_after_an_abort_in_the_middle_of_a_pass_is_not_aborted`, added in phase 8,
+puts an abort and a fresh load into that window in every run. The test program is linked with
+`-Wl,--wrap=posix_can_test_hold_before_take`, which stops the hardware thread at a hold point
+that it reaches after its pass has taken the commands and right before it takes a request from
+the ring ([posix_platform.h](../platform/posix/posix_platform.h)); in the node the hold point is
+an empty function. The test failed in 30 of 30 runs with the look left out, in 30 of 30 with
+the look moved ahead of the hold point and the take, as in the first version of the fix, and in
+30 of 30 with the patch below.
 
 **Evidence.** [failing
 output](buglog/006-abort-took-back-frames-loaded-after-it/failing-output.txt), [patch that

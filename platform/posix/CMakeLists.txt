@@ -36,6 +36,7 @@ fcn_target_defaults(fcn_host_io)
 # would depend on the order of the archives on the link line. Objects are always linked whole.
 add_library(fcn_platform_posix OBJECT
     posix_can.c
+    posix_can_hold.c
     posix_clock.c
     posix_hooks.c
     posix_irq.c
