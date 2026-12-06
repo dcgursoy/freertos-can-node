@@ -136,7 +136,9 @@ def socketcan_available(interface: str = "vcan0") -> bool:
 
 
 def socketcan_lock_path(interface: str) -> Path:
-    """The lock file of a SocketCAN interface (socketcan_lock())."""
+    """The lock file of a SocketCAN interface (socketcan_lock()). The C tests
+    (tests/platform/test_can_backend.c), docs/wsl-vcan.md and scripts/vcan-up.sh name the same
+    file on their own: keep them in step (tests/python/test_socketcan_lock.py)."""
     return Path(tempfile.gettempdir()) / f"fcn-test-{interface}.lock"
 
 
@@ -146,7 +148,16 @@ def socketcan_lock(interface: str, on_wait: Callable[[], None] | None = None) ->
     everything on the machine: the test harness (tests/conftest.py) and the benches
     (fcn_tools.runner) take this lock file, so that two test runs, or a test run and a bench,
     never use it at the same time; they still assume that nobody else transmits on it.
-    `on_wait` is called once if the lock is held by someone else, before waiting for it."""
+    `on_wait` is called once if the lock is held by someone else, before waiting for it.
+
+    What the lock guarantees: while the block runs, nobody else holds an exclusive flock() on
+    the file socketcan_lock_path() names; the C tests on the interface take the same one. It
+    goes at the end of the block, and with the process if that dies, even by SIGKILL, as the
+    lock belongs to the open file description, which the programs it starts do not inherit
+    (Python opens files non-inheritable). What it does not: it is advisory, so it keeps out
+    only those that take it, not a candump or cansend, nor scripts/vcan-up.sh --verify, run
+    without it; and two holders whose temporary directories differ (TMPDIR, TEMP, TMP) lock two
+    files and do not exclude each other."""
     with open(socketcan_lock_path(interface), "w") as lock:
         if on_wait is None:
             fcntl.flock(lock, fcntl.LOCK_EX)

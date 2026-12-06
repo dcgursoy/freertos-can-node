@@ -15,6 +15,18 @@
 #      ~/.local/share/fcn/vcan-<kernel release>.ko: the way to get vcan on the stock WSL2
 #      kernel, which is built without it (docs/wsl-vcan.md). When the script runs under sudo,
 #      the home directory of the user who called sudo is searched as well.
+#
+# The script takes no lock. The tests and the benches hold an exclusive flock() on
+# fcn-test-<interface>.lock in the temporary directory while they use the interface
+# (fcn_tools.bus.socketcan_lock; tests/python/test_socketcan_lock.py checks the Python holders,
+# and that the C tests and this comment name the same file), so that two of them never use it
+# at once. The script creates the interface or brings it up only while it is missing or down,
+# when no test can be using it. Two runs at once can both find it missing; the second then
+# fails at its 'ip link add', or earlier at its insmod of the module file, which reports "no
+# vcan module" although the first run has just loaded it. Running it again works in either
+# case. The frame of --verify, though, is sent whoever holds the lock, and a test that counts
+# frames would see it. While tests may be running, verify under the lock:
+#   flock /tmp/fcn-test-vcan0.lock scripts/vcan-up.sh --verify
 set -euo pipefail
 
 verify=0

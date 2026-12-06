@@ -74,6 +74,11 @@ for a password it does so on the terminal.
   exclusive `flock()` on `fcn-test-vcan0.lock` in the temporary directory while they use the
   interface. That directory is the one Python's `tempfile.gettempdir()` picks: the first of
   `TMPDIR`, `TEMP` and `TMP` that names a directory, else `/tmp`. `tests/conftest.py` holds
-  the lock around every SocketCAN system test, and `tests/platform/test_can_backend.c` around
-  its SocketCAN tests. Anything else that sends on `vcan0` while tests run should take the
-  same lock, for example `flock /tmp/fcn-test-vcan0.lock cansend vcan0 123#00`.
+  the lock around every SocketCAN system test, the benches (`fcn_tools.runner`) for their
+  whole session, and `tests/platform/test_can_backend.c` around its SocketCAN tests;
+  `tests/python/test_socketcan_lock.py` checks the Python ones, that the C test and this page
+  still name the same file, and, by reading the C test, that it takes the lock exclusively,
+  does not let it go before returning, and takes it before it opens a socket. Anything
+  else that sends on `vcan0` while tests run should take the same lock, for example
+  `flock /tmp/fcn-test-vcan0.lock cansend vcan0 123#00`.
+  `scripts/vcan-up.sh` takes none: run its `--verify`, which sends a frame, the same way.
