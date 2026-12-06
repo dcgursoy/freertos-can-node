@@ -341,6 +341,61 @@ static void test_the_bounds_of_a_correct_count_are_inclusive(void)
     }
 }
 
+/* The count is taken and compared in 32 bits, although the parameters are 16 bits wide. The
+ * largest configuration, 65535 expected and a max margin of 65535, has the upper bound 131070:
+ * that count is correct and one more is not. And with the default bounds 8 to 13, a task that
+ * loops and reports 65536 + 10 times is far too many, not 10 with the upper bits lost. */
+static void test_a_count_is_examined_in_32_bits(void)
+{
+    const uint32_t highest = (uint32_t)UINT16_MAX * 2U;
+
+    start(1U, 0U, 0U);
+    s_entities[0].expected_alive = UINT16_MAX;
+    s_entities[0].min_margin = 0U;
+    s_entities[0].max_margin = UINT16_MAX;
+    TEST_ASSERT_TRUE(wdgm_init(&s_state, &s_config));
+    TEST_ASSERT_EQUAL_INT((int)OK_G, (int)cycle_a(highest));
+    TEST_ASSERT_EQUAL_UINT32(highest, s_state.entity[ENTITY_A].last_count);
+    TEST_ASSERT_EQUAL_INT((int)STOPPED_G, (int)cycle_a(highest + 1U));
+    ASSERT_LOCAL(EXPIRED_L, ENTITY_A);
+    TEST_ASSERT_EQUAL_UINT32(highest + 1U, s_state.entity[ENTITY_A].last_count);
+
+    start(1U, 0U, 0U);
+    TEST_ASSERT_EQUAL_INT((int)STOPPED_G, (int)cycle_a(65536U + GOOD));
+    ASSERT_LOCAL(EXPIRED_L, ENTITY_A);
+    TEST_ASSERT_EQUAL_UINT32(65536U + GOOD, s_state.entity[ENTITY_A].last_count);
+}
+
+/* The counters kept for diagnosis (the node reports them): every examination counts in
+ * `examinations`, and in `incorrect` exactly the incorrect ones, in every local status, EXPIRED
+ * included. With a tolerance of 3 the entity goes OK, FAILED, OK, FAILED twice, back to OK one
+ * correct count at a time, and expires on the fourth incorrect count in a row. */
+static void test_incorrect_counts_exactly_the_incorrect_examinations(void)
+{
+    static const struct {
+        uint32_t count;
+        uint32_t incorrect; /* after this examination */
+        wdgm_local_status_t status;
+    } steps[] = {{GOOD, 0U, OK_L},         {TOO_FEW, 1U, FAILED_L}, {GOOD, 1U, OK_L},
+                 {TOO_MANY, 2U, FAILED_L}, {0U, 3U, FAILED_L},      {8U, 3U, FAILED_L},
+                 {13U, 3U, OK_L},          {TOO_FEW, 4U, FAILED_L}, {0U, 5U, FAILED_L},
+                 {0U, 6U, FAILED_L},       {0U, 7U, EXPIRED_L},     {GOOD, 7U, EXPIRED_L},
+                 {0U, 8U, EXPIRED_L}};
+
+    start(1U, 3U, 10U);
+
+    for (size_t i = 0U; i < (sizeof(steps) / sizeof(steps[0])); i++) {
+        (void)cycle_a(steps[i].count);
+        TEST_ASSERT_EQUAL_INT_MESSAGE((int)steps[i].status,
+                                      (int)wdgm_local_status(&s_state, ENTITY_A),
+                                      at("examination", (unsigned long)i + 1UL));
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(i + 1U, s_state.entity[ENTITY_A].examinations,
+                                         at("examination", (unsigned long)i + 1UL));
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(steps[i].incorrect, s_state.entity[ENTITY_A].incorrect,
+                                         at("examination", (unsigned long)i + 1UL));
+    }
+}
+
 /* Each entity is examined against its own parameters: B's window is 4 cycles long and its
  * bounds are 1 to 2, A's are those of the default. */
 static void test_each_entity_is_examined_against_its_own_parameters(void)
@@ -1108,6 +1163,8 @@ int main(void)
     RUN_TEST(test_a_checkpoint_counts_only_for_an_entity_of_the_configuration);
     RUN_TEST(test_the_counter_is_examined_only_at_the_end_of_a_reference_cycle);
     RUN_TEST(test_the_bounds_of_a_correct_count_are_inclusive);
+    RUN_TEST(test_a_count_is_examined_in_32_bits);
+    RUN_TEST(test_incorrect_counts_exactly_the_incorrect_examinations);
     RUN_TEST(test_each_entity_is_examined_against_its_own_parameters);
     RUN_TEST(test_an_entity_stays_ok_while_its_counts_are_correct);
     RUN_TEST(test_without_tolerance_one_incorrect_count_expires_the_entity);

@@ -44,7 +44,9 @@
  *                                   task does not run at all until the hang ends
  *
  * Exit status: 0 passed, 1 failed, 2 usage, 75 (EX_TEMPFAIL) a timing tolerance was missed
- * although the mechanism itself worked.
+ * although the mechanism itself worked; 4 if a thread outside the scheduler entered a FreeRTOS
+ * critical section in this process (__wrap_vPortEnterCritical()), which ends a child the same
+ * way, so that the test that forked it fails.
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -82,6 +84,33 @@
 #define NS_PER_MS      1000000ULL
 #define EXPIRE_KICKS   6U
 #define EXPIRE_LATE_MS 50U /* the reset may come this much after the timeout */
+
+/* --------------------------------------------- no critical section outside the scheduler */
+
+/* Every vPortEnterCritical() of the program, the platform's and the kernel's, comes here
+ * (-Wl,--wrap=vPortEnterCritical). A thread the scheduler does not know, such as the hardware
+ * watchdog's when it resets the child (plat_reset(), posix_lifecycle.c), must not enter a
+ * critical section: it would change the port's nesting count, which belongs to the task that
+ * is running, without any lock. Done just before the process exits, that changes nothing a
+ * test could see from outside, and ThreadSanitizer does not run the FreeRTOS programs
+ * (scripts/test-tsan.sh), so the process ends here instead (the child, or this program where a
+ * test forks none), with a status that no test expects. */
+#define OUTSIDE_ENTERED 4 /* no reset reason, and no other status of a child or of a test */
+
+void __real_vPortEnterCritical(void);
+void __wrap_vPortEnterCritical(void);
+
+void __wrap_vPortEnterCritical(void)
+{
+    if (posix_on_external_thread()) {
+        static const char message[] = "vPortEnterCritical() on a thread outside the scheduler\n";
+
+        (void)!write(STDERR_FILENO, message, sizeof(message) - 1U);
+        _exit(OUTSIDE_ENTERED);
+    }
+
+    __real_vPortEnterCritical();
+}
 
 /* ------------------------------------------------------------------- parent and child */
 

@@ -86,7 +86,11 @@ def test_without_acknowledgement_the_node_goes_error_passive_and_never_bus_off(o
         assert status["tec"] < 128 and status["bus_off"] == 0
 
     assert link.node.stop() == EXIT_OK
-    queue = link.node.stats()["can"]["queue"]
+    stats = link.node.stats()["can"]
+    # One change to error passive and one back: the transmit task counted the one entry once.
+    # Nothing else checks the count exactly: the DTC (app/fault.c) only sees that it changed.
+    assert stats["driver"]["error_passive_entries"] == 1
+    queue = stats["queue"]
     assert queue["bus_off_count"] == 0
     assert queue["superseded"] > 0          # values that were replaced while nothing got out
     # Without bus off, only calling back the stale value from its mailbox kept it off the bus.

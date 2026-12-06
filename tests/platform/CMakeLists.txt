@@ -22,6 +22,10 @@ set(_fcn_run_selftest "${CMAKE_CURRENT_SOURCE_DIR}/run_selftest.sh")
 add_executable(wdg_selftest wdg_selftest.c map_keeper.c)
 target_compile_definitions(wdg_selftest PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(wdg_selftest PRIVATE fcn_platform_posix)
+# Every critical section the platform or the kernel enters goes through wdg_selftest.c's own,
+# which ends a child that enters one from a thread outside the scheduler, as the watchdog's
+# thread would in plat_reset().
+target_link_options(wdg_selftest PRIVATE -Wl,--wrap=vPortEnterCritical)
 fcn_target_defaults(wdg_selftest NO_COVERAGE)
 
 # The self-tests of the host's flash that need real time or the scheduler (flash_selftest.c).
