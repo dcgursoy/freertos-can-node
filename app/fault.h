@@ -10,8 +10,8 @@
  * telemetry.c checks every number against the generated header). The DTC numbers are the
  * project's: the two high bytes a code in the SAE J2012 format, in the range a manufacturer
  * defines (P1Axx the battery module, U1xxx the network, P1Bxx the control module itself), the
- * low byte, the failure type, 0x00 (no subtype information) for every one, so that every fault
- * has a code of its own.
+ * low byte, the failure type, 0x00 for every one: a failure mode the node tells apart has two
+ * high bytes of its own or shows elsewhere (docs/faults.md, "Why every failure type is 0x00").
  *
  *   n   fault                    DTC        J2012      judged by       evidence
  *   0   CELL_OVERVOLTAGE         0x1A0100   P1A01-00   process task    every sample with cells

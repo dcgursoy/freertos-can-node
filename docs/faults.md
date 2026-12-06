@@ -46,8 +46,12 @@ The DTC numbers are the project's own:
 
 - the two high bytes are a code in SAE J2012 form, in the range a manufacturer defines: P1Axx
   for the battery module, U1xxx for the network, P1Bxx for the control module itself;
-- the low byte is the failure type, 0x00 for every fault, so that each fault has a code of its
-  own.
+- the low byte is the failure type, 0x00 for every fault. Most failure modes the node tells
+  apart have two high bytes of their own; for those that share a DTC (the reason for a rollback,
+  the channel, the group, the supervised task) a tester finds the detail on the bus, over UDS,
+  in the statistics or in the log, for as long as the table of
+  [why every failure type is 0x00](#why-every-failure-type-is-0x00) says. One distinction, a
+  channel flagged by the front end or implausible, is lost: a stated limitation.
 
 The fault number n is bit n of BMS_Fault's FaultActive and FaultConfirmed and entry n of the
 value table of FaultMostRecent; app/telemetry.c checks every number against the header generated
@@ -114,6 +118,60 @@ from the DBC at compile time.
 - A TESTER_Command stream that times out is no DTC: the tester is another node, and the node
   keeps the command it carried out last and goes on working. The state machine of the stream is
   in the statistics (`command.sm_state`).
+
+### Why every failure type is 0x00
+
+A DTC is its whole three-byte number, failure type included: lib/dtc keeps one status byte per
+event and gives every event a number of its own (no combined DTCs, [dtc.h](../lib/dtc/dtc.h)),
+and a tester reads one status byte per number. Two failure types of one code, P1A01-01 and
+P1A01-02 say, would be two DTCs with two status bytes, exactly as P1A01-00 and P1A02-00 are.
+So a failure type adds information only by making another DTC, and the question is only where
+in the number a failure mode is told apart. A scheme that groups the modes of one component
+under one code tells them apart by the failure type (from general knowledge, that is what the
+failure types of SAE J2012-DA are for: a cell voltage with one failure type for above a
+threshold and one for below). This node gives most modes it tells apart two high bytes of their
+own instead and shows the rest elsewhere, as the table says; its failure type is 0x00 throughout
+(from general knowledge the value for "no subtype information"; not checked against the
+standard). What the node can judge, and where a tester finds it:
+
+| Failure modes the node tells apart | Where |
+|---|---|
+| above and below a limit, for cell voltage, temperature and current (discharge and charge) | six faults, 0 to 5, one DTC each |
+| bus off, error passive | two faults, 9 and 10 |
+| the cause of a reset: watchdog, assertion, stack overflow, failed allocation | four faults, 12 to 15 |
+| why UPDATE_ROLLBACK: ROLLBACK, REJECT or FALLBACK | one DTC; the reason is BootEvent of BMS_BootInfo and byte 6 of DID 0xFD00 ([diagnostics.md](diagnostics.md)), in the same run as the DTC: all three come from the one hand-off |
+| which channel SENSOR_CHANNEL_INVALID is about | one DTC; while the fault lasts, the channel's value is SNA in BMS_CellVoltages1, BMS_CellVoltages2 or BMS_Temperatures, or PackCurrentValid is 0; once the channel is valid again only the confirmed DTC remains, without the channel |
+| which group FRONT_END_NO_ANSWER is about | one DTC; while the fault lasts, the node hands an unanswered group to lib/bms as read, with every channel flagged ([bms.h](../lib/bms/bms.h)), so its channels are SNA as above; once the group answers again, the statistics (written at the orderly end of a run) still count the unanswered reads per group (`unanswered` of `sensor`); the bus and UDS do not show the group |
+| which supervised task SUPERVISION_EXPIRED is about, or none: the watchdog manager stopped on its own damaged configuration or state (global status STOPPED, [wdgm.h](../lib/wdgm/wdgm.h)) | one DTC; the log names it (`supervision: <entity> expired`, or `the state` for the manager's own data). The run ends in the hardware watchdog's reset within 500 ms, and a run that ends in a reset writes no statistics ([architecture.md](architecture.md)), so `first_expired` of `watchdog_manager` (null for the manager's own data) is there only in a run that ends in order before the reset; the bus and UDS do not name it, and after the reset only RESET_WATCHDOG remains |
+| whether an invalid channel was flagged by the front end or implausible | not told apart: the pack state keeps one valid bit per channel; the statistics count the readings of each kind (`flagged_readings` and `implausible_readings` of `pack`; `flagged_readings` includes every channel of an unanswered group, which `unanswered` of `sensor` counts per group), the bus and UDS do not show them |
+
+The rows of the which-one kind (the channel, the group, the task) are no case for failure
+types either: a failure type names a kind of failure, not an instance (from general
+knowledge), so it would not carry the channel's identity after the fault heals any more than
+the 0x00 does. The last row is a stated limitation, and the one place where a failure type of
+its own would add something the node judges (`fault_judge_sample()` has the sample, with the
+front end's flags). It stays as it is because a split costs a new DTC and so a new fault
+number: BMS_Fault has a bit per fault in FaultActive and FaultConfirmed, and every bit of the
+frame but the four unused ones, 12 to 15, is taken (12 for E2E, then 17, 17, 5, 1 and 8 from
+bit 16 on). An 18th fault needs 2 more bits, so it means moving the signals, as phase 4 did for
+fault 16 ([can-protocol.md](can-protocol.md)); that is the cost.
+
+Two more reasons not to invent failure types. Their numbers are defined in a standard this
+project does not have: SAE J2012 (the scope of its 2016 revision on SAE Mobilus, which calls
+it technically equivalent to ISO 15031-6:2010 with exceptions) places the standardized failure
+types in SAE J2012-DA, applying only when three-byte DTCs are used, and this page cites no
+number from it beyond the general-knowledge 0x00 above. The same scope says the two high bytes
+of a DTC may be decoded by two lists, DTC Format Identifier 0x00 and 0x04. The node's answer to
+ReadDTCInformation 0x01 (reportNumberOfDTCByStatusMask) gives the DTCFormatIdentifier 0x01,
+ISO_14229-1_DTCFormat ([below](#read-access-over-uds-phase-5)), not an SAE format: P1A01-00 is
+how the project writes its numbers, and which number stands for which fault is the project's
+definition (dtc.h), given by [the table of faults](#the-faults-and-their-dtcs). A product that
+takes its DTCs from SAE J2012-DA or from a vehicle manufacturer's list assigns the failure
+types from there. The numbers are in one table in app/fault.c, and
+[tests/unit/test_fault.c](../tests/unit/test_fault.c),
+[tests/system/test_faults.py](../tests/system/test_faults.py) (the statistics) and
+[tests/system/test_diag_services.py](../tests/system/test_diag_services.py) (ReadDTCInformation)
+pin every number of the table, failure type included.
 
 ## How a fault becomes a DTC: lib/dtc
 
@@ -859,4 +917,6 @@ the same way. 22 defects, each planted alone in a scratch copy, and every one ca
   operation cycle, clearing a single DTC or group.
 - **The node acts on no fault.** It has no contactor or current limit; the pack's master decides.
 - **Not modelled:** a pin reset, the window watchdog's lower bound and the LSI clock's tolerance
-  of the IWDG; the DTCs' failure-type bytes are all 0x00.
+  of the IWDG.
+- **Failure types.** Every DTC's failure type is 0x00, and a flagged channel is not told apart
+  from an implausible one ([why every failure type is 0x00](#why-every-failure-type-is-0x00)).
