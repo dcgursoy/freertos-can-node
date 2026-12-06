@@ -3,7 +3,8 @@
  * @file
  * The CAN controller of the Cortex-M3 build (plat_can.h, cm3_can.c): a stand-in, because QEMU's
  * AN385 has no CAN controller (and QEMU's CAN devices need a PCI bus the board lacks). It stands
- * for a controller on a bus that acknowledges every frame and carries nothing else.
+ * for a controller on a bus that acknowledges every frame at once, and that brings it the frames
+ * of other participants through UART1 when a host is at the other end (THE LINK'S RECEIVE SIDE).
  *
  * THE CONTRACT of plat_can.h, kept:
  *  - PLAT_CAN_TX_MAILBOXES (8) mailboxes; plat_can_tx() refuses a frame while 8 accepted frames
@@ -19,10 +20,15 @@
  *  - plat_can_abort_tx() marks the frames loaded before it, by their load serial, as
  *    posix_can.c does: only those are aborted, and only if the interrupt has not completed them
  *    yet (it runs as soon as no critical section holds it off, so most are TX_DONE already).
- *  - Always error active, TEC and REC 0, no STATE event. plat_can_rx() never returns a frame;
- *    plat_can_request_restart() does nothing (there is no bus off to recover from).
+ *  - Always error active, TEC and REC 0, no STATE event; plat_can_request_restart() does
+ *    nothing (there is no bus off to recover from).
+ *  - plat_can_rx() returns the frames UART1 received from the bus (THE LINK'S RECEIVE SIDE), in
+ *    their order, from a FIFO of PLAT_CAN_RX_FIFO_DEPTH (512) entries, lib/ring's SPSC ring; a
+ *    frame that finds it full is lost and counted (rx_fifo_overruns, in the counts and in
+ *    plat_can_get_status()).
  *  The times of an event are plat_time_ns() when the frame was loaded (submit_ns) and when the
- *  interrupt completed it (start_ns, eof_ns): no bit timing is modelled.
+ *  interrupt completed it (start_ns, eof_ns); a received frame's eof_ns is plat_time_ns() when
+ *  its packet ended on UART1: no bit timing is modelled.
  *
  * THE MIRROR. Every frame completed with TX_DONE, the frames the bus "carried", is written to
  * UART1 as one packet, so that the node's telemetry can be decoded offline with dbc/fcn.dbc and
@@ -61,8 +67,17 @@
  * hands each block to the gate. A packet of the node's own direction (FRAME_OUT, ONLINE,
  * SIM_DONE) counts in link_bad, open or not: an echo. Before SYNC every other block, whole or
  * not, counts in rx_before_sync; the SYNC that opens the gate counts in link_synced and stops the
- * repeats. Once open, a FRAME_IN or SIM counts in link_rx_packets and a bad block in link_bad.
- * Nothing acts on a delivered packet yet: the controller above stays the stand-in.
+ * repeats. Once open, a FRAME_IN or SIM counts in link_rx_packets and a bad block in link_bad,
+ * as does a FRAME_IN whose layout breaks the rules of cm3_link_layout_to_frame() (the checks of
+ * the host's UDP bus): no bus could have carried it. The frame of every other FRAME_IN goes
+ * straight into the receive FIFO (rx_delivered, or rx_fifo_overruns if it is full), and once
+ * the packets of one entry of the interrupt are read, the driver's ISR is called with
+ * PLAT_CAN_IRQ_RX (rx_irqs), as a controller interrupts for a receive FIFO that is not empty:
+ * the driver, ISO-TP and UDS above take the frames as on the host. No test fills the FIFO (its
+ * 512 entries hold more than the 500 frames of the largest burst a test writes), so
+ * rx_fifo_overruns stays unexercised on the target. The stand-in delivers what the bus
+ * carried as it is, with no arbitration against its own frames and no error counting; lib/can's
+ * controller model is to take that over. A SIM is only counted.
  */
 #ifndef FCN_CM3_CAN_H
 #define FCN_CM3_CAN_H
@@ -85,25 +100,30 @@
 /** The stand-in's counts since cm3_can_start(). Words are only ever appended, so that a reader
  *  of the first ones (tools/fcn_tools/cm3node.py) stays right. */
 typedef struct {
-    uint32_t tx_done;         /**< frames completed with TX_DONE (and mirrored, or dropped) */
-    uint32_t tx_aborted;      /**< frames completed with TX_ABORTED */
-    uint32_t tx_refused;      /**< plat_can_tx() calls refused: 8 frames outstanding */
-    uint32_t mirror_dropped;  /**< packets the ring had no room for: frames, or an ONLINE */
-    uint32_t link_rx_packets; /**< packets the gate delivered: FRAME_IN and SIM after SYNC */
-    uint32_t link_bad;        /**< bad blocks after SYNC; the node's own types at any time */
-    uint32_t rx_before_sync;  /**< blocks before SYNC(nonce), whole or not, but for the node's
-                                   own types: stale */
-    uint32_t link_onlines;    /**< ONLINE packets put into the ring (THE EPOCH) */
-    uint32_t link_synced;     /**< 1 once the SYNC of this start's nonce came, 0 before */
+    uint32_t tx_done;          /**< frames completed with TX_DONE (and mirrored, or dropped) */
+    uint32_t tx_aborted;       /**< frames completed with TX_ABORTED */
+    uint32_t tx_refused;       /**< plat_can_tx() calls refused: 8 frames outstanding */
+    uint32_t mirror_dropped;   /**< packets the ring had no room for: frames, or an ONLINE */
+    uint32_t link_rx_packets;  /**< packets the gate delivered, after SYNC: SIMs, and FRAME_INs
+                                    that hold a frame of the bus */
+    uint32_t link_bad;         /**< bad blocks and FRAME_INs that hold no frame, after SYNC; the
+                                    node's own types at any time */
+    uint32_t rx_before_sync;   /**< blocks before SYNC(nonce), whole or not, but for the node's
+                                    own types: stale */
+    uint32_t link_onlines;     /**< ONLINE packets put into the ring (THE EPOCH) */
+    uint32_t link_synced;      /**< 1 once the SYNC of this start's nonce came, 0 before */
+    uint32_t rx_delivered;     /**< received frames put into the receive FIFO */
+    uint32_t rx_fifo_overruns; /**< received frames lost: the receive FIFO was full */
+    uint32_t rx_irqs;          /**< calls of the driver's ISR with PLAT_CAN_IRQ_RX */
 } cm3_can_stats_t;
 
 /** The time between two ONLINEs while no SYNC has come (THE EPOCH). */
 #define CM3_CAN_ONLINE_REPEAT_MS 200U
 
-/** Start the stand-in: the event FIFO, the epoch (its first packets, timer 1 for the repeats),
- *  IRQ 31, UART1 for the mirror and its transmit interrupt, and UART1's receiver and its
- *  interrupt. Call once, from main(), after cm3_retained_open() and cm3_time_start(), before
- *  app_start(). */
+/** Start the stand-in: the event FIFO, the receive FIFO, the epoch (its first packets, timer 1
+ *  for the repeats), IRQ 31, UART1 for the mirror and its transmit interrupt, and UART1's
+ *  receiver and its interrupt. Call once, from main(), after cm3_retained_open() and
+ *  cm3_time_start(), before app_start(). */
 void cm3_can_start(void);
 
 /** The counts. Any context. */
@@ -115,7 +135,9 @@ void IRQ31_Handler(void);
 /** UART1's transmit interrupt (IRQ 3): the mirror's drain. */
 void UART1_TX_Handler(void);
 
-/** UART1's receive interrupt (IRQ 2): the link's bytes through the epoch gate, counted. */
+/** UART1's receive interrupt (IRQ 2): the link's bytes through the epoch gate, counted; the
+ *  frames it delivers into the receive FIFO, then one call of the driver's ISR with
+ *  PLAT_CAN_IRQ_RX (THE LINK'S RECEIVE SIDE). */
 void UART1_RX_Handler(void);
 
 /** Timer 1's interrupt (IRQ 9): the next ONLINE while no SYNC has come (THE EPOCH). */

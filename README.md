@@ -484,8 +484,8 @@ against its 2048 in every condition, because host threads have x86-64 frames; th
 overflow of the target's stacks. Phase 7 measures those on the Cortex-M3 in QEMU: the deepest
 points seen in its workloads W1 to W3 are 924 of the health task's 2,044 usable bytes and 196 of
 the idle task's 1,020, and the smallest margin of any task is the flash task's 644 bytes, a task
-whose deep paths, like those of can_rx and diag, did not run, since the target has no bus
-([results/target.json](results/target.json) `stacks`; every task in
+whose deep paths, like those of can_rx and diag, did not run, since these runs gave the target
+no bus ([results/target.json](results/target.json) `stacks`; every task in
 [the section on phase 7](#what-phase-7-adds)).
 
 ## What phase 7 adds
@@ -543,13 +543,15 @@ node's times stay those of phase 6.
   ([docs/faults.md](docs/faults.md)); one that fails after the write leaves WATCHDOG in the cell.
 - **The node on the Cortex-M3** ([platform/cm3/node_main_cm3.c](platform/cm3/node_main_cm3.c)),
   in the host's start order, with all its tasks, a 32-bit tick that wraps 20 s after every start,
-  and the log through a ring that UART0's interrupt drains. There is no CAN bus: a stand-in
-  ([platform/cm3/cm3_can.h](platform/cm3/cm3_can.h)) keeps plat_can.h's contract for a bus that
-  acknowledges every frame and carries nothing else, and mirrors every frame it completes as sent
-  to UART1, so that the DBC decoder and its E2E check judge the telemetry offline
-  ([tools/fcn_tools/canmirror.py](tools/fcn_tools/canmirror.py)). Reception, ISO-TP, UDS and a
-  download over the bus do not run on the target, and the stand-in makes the confirm's CAN
-  conditions true by construction, so a confirm there proves the supervision part only.
+  and the log through a ring that UART0's interrupt drains. The AN385 has no CAN controller: a
+  stand-in ([platform/cm3/cm3_can.h](platform/cm3/cm3_can.h)) keeps plat_can.h's contract for a
+  bus that acknowledges every frame at once, and mirrors every frame it completes as sent to
+  UART1, so that the DBC decoder and its E2E check judge the telemetry offline
+  ([tools/fcn_tools/canmirror.py](tools/fcn_tools/canmirror.py)). UART1 also receives: through a
+  bridge to a UDP bus of the host, reception, ISO-TP and UDS run on the target
+  ([tests/target/test_link_cm3.py](tests/target/test_link_cm3.py)). A download over the bus does
+  not run there yet, and the stand-in makes the confirm's CAN conditions true by construction, so
+  a confirm there proves the supervision part only.
 - **The target's own stack marks** ([bench/target.py](bench/target.py),
   [results/target.json](results/target.json) and [its plot](results/target.png)), by two
   methods: the kernel's high-water mark of each task, which the node sends in BMS_TaskStats
@@ -579,8 +581,8 @@ its trial confirmed, then started as the confirmed image after a second power-on
 that faults, staged behind node A, rolled back after its three attempts, with node A running on.
 A peak is the deepest point these 15 runs reached, not a bound, and the margin is the usable
 stack less the peak less 64 bytes for an exception frame that may not have landed at the deepest
-point. "No bus" marks a task whose deep paths need a bus that the target does not have: no frame
-was received, no diagnostic request served, no download run.
+point. "No bus" marks a task whose deep paths need a bus, which these runs do not give the target
+(they have no bridge): no frame was received, no diagnostic request served, no download run.
 
 | Measurement | Result | Kind | Source |
 |---|---|---|---|

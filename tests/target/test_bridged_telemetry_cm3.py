@@ -2,8 +2,8 @@
 """Node A's telemetry on a CAN bus of the host: the Cortex-M3 node in QEMU as one participant of
 the test's UDP bus, through the bridge (fcn_tools.canbridge), and the test as another.
 
-The node is unchanged and only transmits: every frame its CAN stand-in completes goes to UART1
-as a FRAME_OUT packet (platform/cm3/cm3_can.c). UART1 is a TCP client of the bridge
+Nothing here sends to the node, which only transmits: every frame its CAN stand-in completes
+goes to UART1 as a FRAME_OUT packet (platform/cm3/cm3_can.c). UART1 is a TCP client of the bridge
 (TargetBoard.bridged(), conftest.py), which sends each FRAME_OUT on the bus from a slot of its
 own, as a node sends its frames, and keeps every byte the guest wrote in uart1.bin. The test
 opens the bus before QEMU starts and reads it in a thread of its own (fcn_tools.bus.BusReader),

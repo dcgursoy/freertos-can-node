@@ -284,8 +284,9 @@ class TargetBoard:
         for what it needs itself (qemu.Board.wait_for()). Its end is a power-off: QEMU killed,
         then the bridge closed, so that the guest's last bytes still reach uart1.bin and the
         bus; a BridgeError of the close fails the test. A start after a WATCHDOG reset fails
-        the test with UnexpectedWatchdog, as in power_on(): after the block, and in place of a
-        failed assertion of the block, which such a start more likely caused."""
+        the test with UnexpectedWatchdog, as in power_on(): after the block, and in place of any
+        failure of the block (an assertion, pytest.fail() or another exception, such as a
+        library's timeout), which such a start more likely caused."""
         self.runs += 1
         path = self.dir / f"run{self.runs}"
         spec = f"udp:{ports.bus}"
@@ -295,7 +296,10 @@ class TargetBoard:
             try:
                 self._wait_for_qemu(board, bridge, path)
                 yield BridgedRun(board, bridge, spec, path)
-            except (AssertionError, pytest.fail.Exception):
+            except (Exception, pytest.fail.Exception):
+                # Any failure of the block, not only an assertion: a node reset while the block
+                # waits on it can surface as a library's own error (udsoncan's TimeoutException,
+                # its P2client being shorter than a restart). pytest's Failed is not an Exception.
                 board.kill()
                 self._check_watchdog(board.uart0(), watchdog_expected=False)
                 raise

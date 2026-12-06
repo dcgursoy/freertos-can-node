@@ -81,8 +81,8 @@ seen in 15 runs of three workloads, not a bound) leave every task a margin: the 
 1,340 bytes are the deepest, a margin of 644 bytes after a 64-byte reserve, in the confirm of a
 trial; then health 924 of 2,044 bytes, process 476, sensor and can_tx 292, can_rx and diag 260,
 and the idle task 196 of its 1,020. can_rx, diag and flash are marked "deep paths not
-exercised: no bus": the target has no CAN bus, so no frame was received, no diagnostic request
-served and no download written, and their peaks are those of the paths that ran
+exercised: no bus": these runs give the target no bus (no bridge), so no frame was received, no
+diagnostic request served and no download written, and their peaks are those of the paths that ran
 ([target.md](target.md#the-measured-figures)).
 
 **Why the flash task is the lowest.** A flash operation is synchronous and slow: the driver of a

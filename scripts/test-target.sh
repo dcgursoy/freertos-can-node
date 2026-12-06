@@ -23,13 +23,18 @@
 #     link's epoch: a lone delimiter, then ONLINE repeated on timer 1), UART1 as a TCP client of
 #     a listener on the host (tests/target/test_qemu_cm3.py: QEMU connects as it starts, and
 #     does not start without the listener), UART1's receive side (tests/target/test_link_cm3.py:
-#     the epoch, node A's ONLINE answered by SYNC and everything before it dropped, then the
-#     packets the test writes to it over that connection counted, and the bad blocks and echoes
-#     as bad; tests/target/test_link_clear_order_cm3.py: each start synced first, a variant of
-#     node A built in tests/cm3 (<build>/test-node) that clears the receive flag after its reads
-#     stalls the link, node A does not), node A on a UDP bus through the CAN bridge
+#     the epoch, node A's ONLINE answered by SYNC and everything before it dropped; node A
+#     answering pings and UDS requests from a tester on a UDP bus through the bridge, so
+#     reception, ISO-TP and UDS on the target, with 50 timed 22 FD 00 round trips printed, never
+#     asserted; then the packets the test writes to it over its own listener counted and their
+#     frames delivered, and the bad blocks, echoes and frames no bus carries as bad;
+#     tests/target/test_link_clear_order_cm3.py: each start synced first, a variant of node A
+#     built in tests/cm3 (<build>/test-node) that clears the receive flag after its reads stalls
+#     the link, node A does not), node A on a UDP bus through the CAN bridge
 #     (tests/target/test_bridged_telemetry_cm3.py: its telemetry read off the bus is UART1's
-#     stream, none lost across a pause of the bridge's reader), and the node scenarios
+#     stream, none lost across a pause of the bridge's reader; the harness's repeat of a bridged
+#     run after a host-load watchdog start, checked with fakes in
+#     tests/target/test_bridged_repeat_cm3.py), and the node scenarios
 #     (the node linked for slot A and for slot B, <build>/node: node A adopted for 40 s across the
 #     tick wrap, its CAN frames read back from the UART1 mirror and decoded with the DBC and E2E,
 #     its stacks read by the node and from the stopped guest; node B staged and confirmed; a

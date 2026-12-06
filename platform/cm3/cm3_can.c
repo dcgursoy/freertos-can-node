@@ -14,7 +14,9 @@
  * it enables either. The producer writes the bytes and then the head count, the consumer reads
  * the head count and then the bytes, each a volatile access, and each count is one 32-bit word,
  * read and written whole. The link's decoder and the epoch gate belong to UART1's receive
- * interrupt; timer 1's interrupt reads whether the gate is open, at the same priority. The counts
+ * interrupt; timer 1's interrupt reads whether the gate is open, at the same priority. The
+ * receive FIFO is another of lib/ring's SPSC rings: UART1's receive interrupt pushes, the
+ * driver's receive task pops (plat_can_rx(), one task by plat_can.h's rule). The counts
  * are written by those three interrupts (all at CM3_PRIO_CAN, so none interrupts another) and the
  * task side inside its critical section, which holds them all off.
  */
@@ -67,6 +69,10 @@ static spsc_ring_t s_events;
 
 static plat_can_isr_t s_isr;
 static void *s_isr_context;
+
+/* The frames received: UART1's receive interrupt pushes, the driver's receive task pops. */
+static plat_can_rx_t s_rx_storage[PLAT_CAN_RX_FIFO_DEPTH];
+static spsc_ring_t s_rx;
 
 static volatile uint8_t s_mirror[CM3_CAN_MIRROR_RING_BYTES];
 /* The head: the producers' (WHO TOUCHES WHAT: IRQ 31 and timer 1, cm3_can_start() before both). */
@@ -171,9 +177,35 @@ void UART1_TX_Handler(void)
 
 /* --------------------------------------------------------------------- the link's receive side */
 
+/* A FRAME_IN the gate delivered, straight into the receive FIFO, as if a bus had carried it
+ * (cm3_can.h, THE LINK'S RECEIVE SIDE). Temporary: once lib/can's controller model runs here, a
+ * FRAME_IN goes to the model's wire and the model delivers the frame. True if it went in. */
+static bool receive(const cm3_link_packet_t *packet)
+{
+    plat_can_rx_t received = {.eof_ns = 0U};
+    bool delivered = false;
+
+    if (!cm3_link_layout_to_frame(packet->payload, &received.frame)) {
+        /* No frame of the bus: what can_udp_decode() refuses on the host. */
+        s_stats.link_bad++;
+    } else {
+        s_stats.link_rx_packets++;
+        received.eof_ns = plat_time_ns();
+        if (spsc_ring_push(&s_rx, &received)) {
+            s_stats.rx_delivered++;
+            delivered = true;
+        } else {
+            s_stats.rx_fifo_overruns++;
+        }
+    }
+
+    return delivered;
+}
+
 void UART1_RX_Handler(void)
 {
     cm3_link_packet_t packet;
+    bool received = false;
 
     /* THE ORDER IS A RULE: clear INTSTATUS.RX first, then read DATA while STATE.RXFULL. QEMU's
      * model (cm3_regs.h, The interrupts) offers its next byte only once DATA has been read.
@@ -187,10 +219,15 @@ void UART1_RX_Handler(void)
         const cm3_link_result_t result = cm3_link_decoder_push(&s_link_rx, byte, &packet);
         const cm3_link_verdict_t verdict = cm3_link_gate_admit(&s_gate, result, &packet);
 
-        /* Counted only: no delivered packet is acted on yet (cm3_can.h, THE LINK'S RECEIVE
-         * SIDE). */
         if (verdict == CM3_LINK_GATE_DELIVER) {
-            s_stats.link_rx_packets++;
+            if (packet.type == CM3_LINK_FRAME_IN) {
+                if (receive(&packet)) {
+                    received = true;
+                }
+            } else {
+                /* A SIM: counted only, until the controller has a fault to set. */
+                s_stats.link_rx_packets++;
+            }
         } else if (verdict == CM3_LINK_GATE_BAD) {
             s_stats.link_bad++;
         } else if (verdict == CM3_LINK_GATE_STALE) {
@@ -208,6 +245,22 @@ void UART1_RX_Handler(void)
 #ifdef FCN_CM3_FAULT_RX_CLEAR_LATE /* the rule broken: tests/target/test_link_clear_order_cm3.py */
     UART_INTSTATUS(UART1_BASE) = UART_INTSTATUS_RX;
 #endif
+
+    /* One call for all the frames of this entry, as a controller raises its receive interrupt
+     * once for a FIFO that is not empty. Before app_start() installs the ISR the frames wait in
+     * the FIFO, and the receive task finds them on its first wake-up. */
+    if (received && (s_isr != NULL)) {
+        BaseType_t woken = pdFALSE;
+
+        s_isr(s_isr_context, PLAT_CAN_IRQ_RX, &woken);
+        /* Counted, because the receive task also wakes on its own timeout and finds the frames
+         * then: without this call only the latency would show it. */
+        s_stats.rx_irqs++;
+        /* As in IRQ31_Handler: portYIELD_FROM_ISR() without its unsuffixed literal. */
+        if (woken != pdFALSE) {
+            SCB_ICSR = ICSR_PENDSVSET;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------------------ the controller */
@@ -346,8 +399,7 @@ bool plat_can_tx(const can_frame_t *frame, uint32_t handle)
 
 bool plat_can_rx(plat_can_rx_t *out)
 {
-    (void)out;
-    return false;
+    return spsc_ring_pop(&s_rx, out);
 }
 
 bool plat_can_event(plat_can_event_t *out)
@@ -383,7 +435,8 @@ void plat_can_get_status(plat_can_status_t *out)
     out->state = (uint8_t)PLAT_CAN_ERROR_ACTIVE;
     out->tec = 0U;
     out->rec = 0U;
-    out->rx_fifo_overruns = 0U;
+    /* One word, written only by UART1's receive interrupt: read whole. */
+    out->rx_fifo_overruns = s_stats.rx_fifo_overruns;
 }
 
 /* -------------------------------------------------------------------------------- start, counts */
@@ -397,6 +450,8 @@ void cm3_can_start(void)
 
     (void)spsc_ring_init(&s_events, s_event_storage, (uint32_t)sizeof(plat_can_event_t),
                          PLAT_CAN_EVENT_FIFO_DEPTH);
+    (void)spsc_ring_init(&s_rx, s_rx_storage, (uint32_t)sizeof(plat_can_rx_t),
+                         PLAT_CAN_RX_FIFO_DEPTH);
     /* The decoder and the gate before the interrupt that feeds them: bytes may be waiting the
      * moment the receiver is on (a socket keeps what the host wrote). */
     cm3_link_decoder_init(&s_link_rx);

@@ -48,6 +48,8 @@ def test_every_word_is_read_by_its_name(tmp_path):
     stats = cm3node.read_can_stats(board, _image(4 * len(words)), tmp_path / "scratch.bin")
     assert stats == dict(zip(cm3node.CAN_STATS, words))
     assert stats["link_rx_packets"] == 15 and stats["link_bad"] == 16
+    # The receive FIFO's words, appended after the link's (cm3_can.h's order).
+    assert (stats["rx_delivered"], stats["rx_fifo_overruns"], stats["rx_irqs"]) == (20, 21, 22)
     assert not (tmp_path / "scratch.bin").exists()
 
 

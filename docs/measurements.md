@@ -605,8 +605,8 @@ overflow of the target. The target's, measured on the Cortex-M3 build in QEMU
 three workloads, not a bound), are all inside their stacks: flash 1,340 of 2,048 bytes, a margin
 of 644 bytes after the 64-byte reserve, then health 924 of 2,044, process 476, sensor and can_tx
 292, can_rx and diag 260, and IDLE 196 of 1,020. can_rx, diag and flash are marked "deep paths
-not exercised: no bus": the target has no CAN bus, so their peaks are those of the paths that
-ran ([target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) below).
+not exercised: no bus": these runs give the target no bus (no bridge), so their peaks are those
+of the paths that ran ([target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) below).
 
 **Command.** `python bench/node_timing.py`; `--transport`, `--seconds`, `--downloads`,
 `--control-seconds`, `--flood-load` and `--sensor-seed` change the plan, and each is recorded in
@@ -1504,12 +1504,13 @@ bar); and each region's use as a share of its budget, with the bytes beside each
   a QEMU artefact and is left out), no WCET, latency, boot or flash duration; the console's time
   stamps are dropped from every line the result keeps. Durations only pace a run (the guest
   seconds of W1, the waits for a console line).
-- Bus timing: the CAN stand-in has no bus.
+- Bus timing: the CAN stand-in models none.
 - A worst-case stack bound. A high-water mark is the deepest point these runs reached; the deep
   paths that need a bus (reception, ISO-TP and UDS, diagnostics, a download over UDS and the
-  flash task's slot writer) do not run, because the stand-in makes the confirm's CAN conditions
-  true by construction and receives nothing. The result says so itself (`not_exercised`, and
-  the mark on can_rx, diag and flash in `stacks`), and target.png writes "(no bus)" under them.
+  flash task's slot writer) do not run, because these runs have no bridge, so the stand-in
+  receives nothing, and it makes the confirm's CAN conditions true by construction. The result
+  says so itself (`not_exercised`, and the mark on can_rx, diag and flash in `stacks`), and
+  target.png writes "(no bus)" under them.
 - The fault handler's own stack, and power cuts on the target.
 - Anything about silicon: priority bits, VTOR enforcement, XIP while programming, UART baud.
 

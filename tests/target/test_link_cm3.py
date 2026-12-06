@@ -1,11 +1,18 @@
 # SPDX-License-Identifier: MIT
 """UART1's link on the Cortex-M3 node (platform/cm3/cm3_can.c): the epoch that opens it
 (cm3_can.h, THE EPOCH) and its receive side (UART1_RX_Handler), which cuts the bytes the host
-writes into cm3_link.h's packets, puts them through the epoch gate and counts them.
+writes into cm3_link.h's packets, puts them through the epoch gate, counts them and hands the
+frame of each FRAME_IN to the node's receive FIFO, where the CAN driver takes it.
 
-The first test runs node A on a bus through the bridge (TargetBoard.bridged(), conftest.py;
-fcn_tools.canbridge): the node's stream starts with a lone delimiter and ONLINE, the bridge
-answers each ONLINE with SYNC, and the node is synced, having received nothing before it.
+The first two tests run node A on a bus through the bridge (TargetBoard.bridged(), conftest.py;
+fcn_tools.canbridge). In the first the node's stream starts with a lone delimiter and ONLINE, the
+bridge answers each ONLINE with SYNC, and the node is synced, having received nothing before it.
+In the second the test is a tester on that bus: the node answers pings with pongs and UDS
+requests over ISO-TP (fcn_tools.diag: udsoncan and can-isotp, the host's oracle), so reception,
+ISO-TP and UDS run on the target. The test times 50 requests of 22 FD 00 one after another and
+prints the round trips' minimum, median and maximum (also in round_trips.json of the run): a
+figure of the harness on the host that runs it (QEMU without -icount, the link's bytes paced by
+the host), never asserted, from which the flasher's --slow-link wait for a late answer is sized.
 
 The others share one QEMU process of node A, adopted from lib/boot's factory state, with UART1 a
 TCP client of the test's own listener (fcn_tools.qemu.uart1_socket(); no bridge): the test is the
@@ -15,9 +22,11 @@ start's and a repeat), the test writes stale packets, then SYNC with the node's 
 waits until the node is synced. Each test then reads the node's counts (cm3_can.c's s_stats,
 read out of the guest with QMP memsave, fcn_tools.cm3node.read_can_stats()) after waiting for
 them to take its packets in, with the CPU stopped over QMP, and asserts them exactly: before
-SYNC every block in rx_before_sync, after it every FRAME_IN in link_rx_packets and every bad
-block or packet of the node's own direction in link_bad, nothing twice and nothing more. The node
-acts on no delivered packet yet, so it runs on as without a link.
+SYNC every block in rx_before_sync, after it every FRAME_IN in link_rx_packets and its frame in
+rx_delivered, and every bad block, packet of the node's own direction or FRAME_IN that holds no
+frame of the bus in link_bad, nothing twice and nothing more; the driver's ISR called for the
+frames (rx_irqs) at least once and at most once per frame. The frames delivered go to the
+application as from a bus; one of them is a ping, answered with a pong that the reader takes.
 
 QEMU runs without -icount: no time here is a figure, and a wait is for an outcome, with a
 timeout far above what it needs. The console, uart1.bin and QEMU's log are in the artifacts
@@ -29,6 +38,8 @@ import json
 import os
 import re
 import socket
+import statistics
+import struct
 import threading
 import time
 from dataclasses import dataclass
@@ -38,7 +49,8 @@ from typing import Callable
 import can
 import pytest
 
-from fcn_tools import canbridge, canmirror, cm3node, elf, qemu
+from fcn_tools import bus as bus_module
+from fcn_tools import canbridge, canmirror, cm3node, diag, elf, qemu
 from fcn_tools import flash as flash_format
 from fcn_tools import image as image_format
 
@@ -57,6 +69,13 @@ ALIVE = r"I app: alive: \d+ s, "
 FRAMES = 500
 #: FRAME_IN packets written before the SYNC, which the gate must drop.
 STALE_FRAMES = 20
+#: 22 FD 00 requests timed one after another over the bus: enough for a distribution of the
+#: link's round trip on the host that runs the test, which is printed and never asserted.
+POLLS = 50
+#: How long the tester waits for a pong: far above what it needs (milliseconds); never a figure.
+#: Shorter than WAIT_S, so that a node that receives nothing fails the test well within its
+#: timeout. A UDS request waits for udsoncan's P2client, fcn_tools.diag's 1 s.
+ANSWER_S = 10.0
 
 _BOOT_START = re.compile(r"I boot: fcn_boot \S+ starting: reset cause (\w+)")
 _NODE_START = re.compile(r"I main: fcn_node \S+ starting")
@@ -241,6 +260,18 @@ def _bad_blocks() -> list[bytes]:
     ]
 
 
+def _frames_no_bus_carries() -> list[bytes]:
+    """Whole FRAME_IN packets, right CRC and length, whose 16-byte layout holds no frame of the
+    bus (cm3_link_layout_to_frame(), can_udp_decode()'s checks): the error flag (bit 29), a
+    length of 9, a base identifier above 0x7FF, a non-zero byte the layout keeps zero."""
+    def layout(can_id: int, length: int, pad: bytes = bytes(3), data: bytes = bytes(8)) -> bytes:
+        return _block(_with_crc(bytes([canmirror.FRAME_IN])
+                                + struct.pack("<IB", can_id, length) + pad + data))
+
+    return [layout(0x123 | 1 << 29, 2), layout(0x123, 9), layout(0x800, 2),
+            layout(0x123, 2, pad=b"\0\x01\0")]
+
+
 def _counts_once(node: Node, before: dict[str, int],
                  done: Callable[[dict[str, int]], bool]) -> dict[str, int]:
     """Wait until `done` holds for the counts' change since `before` (or WAIT_S passes), stop
@@ -259,12 +290,16 @@ def _counts_once(node: Node, before: dict[str, int],
     return {key: now[key] - before[key] for key in now}
 
 
-def _check_ran_without_a_reset(node: Node) -> None:
-    console = node.board.uart0()
-    path = node.work / "uart0.log"
+def _check_starts_once(console: str, work: Path) -> None:
+    """One power-on, one start of the node, no fatal error: the console of the run in `work`."""
+    path = work / "uart0.log"
     assert _BOOT_START.findall(console) == ["POWER_ON"], f"a reset; see {path}\n{_tail(console)}"
     assert len(_NODE_START.findall(console)) == 1, f"see {path}"
     assert "FATAL" not in console, f"see {path}\n{_tail(console)}"
+
+
+def _check_ran_without_a_reset(node: Node) -> None:
+    _check_starts_once(node.board.uart0(), node.work)
 
 
 def _wait_until(read: Callable[[], dict[str, int]],
@@ -315,6 +350,107 @@ def test_through_the_bridge_node_a_sends_online_and_is_synced(board, ports):
     assert (stats["rx_before_sync"], stats["link_bad"]) == (0, 0), stats
 
 
+@dataclass
+class OverTheBus:
+    """What the tester got from node A over the bus (every ping answered), and the node's counts
+    at the end."""
+    run: object
+    version: str
+    boot: diag.BootInfo
+    session: bytes
+    polls: list[diag.BootInfo]
+    round_trips_s: list[float]
+    stats: dict[str, int]
+
+
+def _over_the_bus(board, ports, image: elf.ElfFile) -> OverTheBus:
+    """One bridged run of node A, adopted from factory state: once it is synced, the pings and
+    the UDS requests of the test below, then the CPU stopped and the counts copied out."""
+    board.factory(board.image("node", "a"))
+    with board.bridged(ports) as run:
+        started = run.board.wait_for(STARTED, WAIT_S)
+        assert started.ended == "matched", f"node A did not start; see {run.path}"
+        synced = _wait_until(
+            lambda: cm3node.read_can_stats(run.board, image, run.path / "stats.bin"),
+            lambda counts: counts["link_synced"] >= 1)
+        assert synced["link_synced"] == 1, synced
+        tester = bus_module.open_bus(run.can)
+        try:
+            for length in range(9):
+                payload = bytes((0xA0 + length + i) & 0xFF for i in range(length))
+                tester.send(can.Message(arbitration_id=bus_module.ID_PING, data=payload,
+                                        is_extended_id=False))
+                pong = bus_module.wait_for(
+                    tester, lambda m, p=payload: bus_module.is_pong(m) and bytes(m.data) == p,
+                    timeout=ANSWER_S)
+                assert pong is not None, (f"ping {payload.hex() or '(empty)'} not answered in "
+                                          f"{ANSWER_S} s; see {run.path}")
+        finally:
+            tester.shutdown()
+        with diag.connect(run.can) as client:
+            version = diag.read_version(client)
+            boot = diag.read_boot_info(client)
+            client.change_session(3)
+            client.tester_present()
+            session = client.read_data_by_identifier(
+                diag.DID_ACTIVE_SESSION).service_data.values[diag.DID_ACTIVE_SESSION]
+            client.change_session(1)
+            polls, round_trips = [], []
+            for _ in range(POLLS):
+                sent = time.perf_counter()
+                polls.append(diag.read_boot_info(client))
+                round_trips.append(time.perf_counter() - sent)
+        run.board.stop()
+        stats = cm3node.read_can_stats(run.board, image, run.path / "stats.bin")
+    return OverTheBus(run, version, boot, session, polls, round_trips, stats)
+
+
+def test_through_the_bridge_node_a_answers_pings_and_uds_requests(board, ports, capsys):
+    image = elf.read(board.build["node_a.elf"])
+    got = board.repeat_on_watchdog(lambda: _over_the_bus(board, ports, image))
+    run, stats = got.run, got.stats
+    counters = json.loads((run.path / canbridge.COUNTERS_FILE).read_text())
+    console = run.board.uart0()
+    trips_ms = sorted(1000.0 * seconds for seconds in got.round_trips_s)
+    figure = (f"22 FD 00 round trip over the bridge, {len(trips_ms)} polls: min "
+              f"{trips_ms[0]:.1f} ms, median {statistics.median(trips_ms):.1f} ms, max "
+              f"{trips_ms[-1]:.1f} ms (host time with QEMU un-icounted: a harness figure of this "
+              f"host, not of the node)")
+    (run.path / "round_trips.json").write_text(json.dumps(
+        {"what": figure, "round_trips_ms": [round(1000.0 * s, 3) for s in got.round_trips_s]},
+        indent=1))
+    with capsys.disabled():   # into the job's log, passed or not
+        print(f"\n{figure}")
+    print(f"bridge {counters}; node {stats}")
+
+    _check_starts_once(console, run.path)
+    # Reception: every ping, of every length, was answered by a pong with its payload (asserted
+    # as it came, in _over_the_bus()). ISO-TP and UDS: answers of several frames (22 F1 89, and
+    # 22 FD 00: a first frame and consecutive frames, which only the tester's flow control,
+    # received by the node, releases), a session change that took (10 03, then 22 F1 86 reads
+    # it) and TesterPresent.
+    assert got.version == "1.0.0", got.version
+    assert (got.boot.handoff, got.boot.slot, got.boot.mode, got.boot.image_version) == \
+        (True, "A", "confirmed", "1.0.0"), got.boot
+    assert got.session == b"\x03", got.session
+    assert got.polls == [got.boot] * POLLS, got.polls
+    # The node: frames delivered into its receive FIFO, none lost, nothing bad, nothing before
+    # its SYNC; its own frames all went out.
+    assert stats["rx_delivered"] > 0 and stats["rx_delivered"] == stats["link_rx_packets"], stats
+    # The receive cause raised for them, once per entry of UART1's interrupt that delivered any:
+    # without it the receive task still finds the frames on its own timeout, later, so only the
+    # count shows it.
+    assert 0 < stats["rx_irqs"] <= stats["rx_delivered"], stats
+    assert (stats["rx_fifo_overruns"], stats["link_bad"], stats["rx_before_sync"]) == (0, 0, 0), \
+        stats
+    assert stats["mirror_dropped"] == 0, stats
+    # Every frame the bridge wrote to the guest is one the node delivered: each request was
+    # answered, so its frames had all been read before the test sent the next.
+    assert stats["rx_delivered"] == counters["frames_to_guest"], (stats, counters)
+    assert (counters["link_bad"], counters["transport_overflow"],
+            counters["bus_rx_overflow"]) == (0, 0, 0), counters
+
+
 def test_before_its_sync_the_node_drops_everything_and_the_sync_opens_the_gate(node):
     at_sync = node.at_sync
     print(f"node at the SYNC {at_sync}; ONLINEs read before it {len(node.uart1.onlines)}")
@@ -357,6 +493,10 @@ def test_frame_in_packets_written_to_uart1_are_each_counted_once(node):
     _check_ran_without_a_reset(node)
     assert (change["link_rx_packets"], change["link_bad"]) == (FRAMES, 0), change
     assert (change["rx_before_sync"], change["link_synced"]) == (0, 0), change
+    # Each one's frame into the receive FIFO, which holds more than FRAMES: none lost, whatever
+    # the receive task took meanwhile.
+    assert (change["rx_delivered"], change["rx_fifo_overruns"]) == (FRAMES, 0), change
+    assert 0 < change["rx_irqs"] <= FRAMES, change
 
 
 def test_bad_blocks_are_counted_as_bad_and_the_packets_after_them_still_decode(node):
@@ -364,7 +504,8 @@ def test_bad_blocks_are_counted_as_bad_and_the_packets_after_them_still_decode(n
     # The decoder's bad blocks, and whole packets of the node's own direction (an echo), which
     # the gate calls bad.
     message = can.Message(arbitration_id=0x123, data=b"\x01\x02", is_extended_id=False)
-    bad = [*_bad_blocks(), canmirror.encode_frame(message), canmirror.encode_online(node.nonce)]
+    bad = [*_bad_blocks(), canmirror.encode_frame(message), canmirror.encode_online(node.nonce),
+           *_frames_no_bus_carries()]
     good = [canmirror.encode_frame_in(frame) for frame in _frames(len(bad))]
     # Each bad block followed by a good packet: a bad block must not take the next one with it.
     # Two empty blocks (lone delimiters) at the start: neither a packet nor bad. A SYNC once the
@@ -380,3 +521,6 @@ def test_bad_blocks_are_counted_as_bad_and_the_packets_after_them_still_decode(n
     _check_ran_without_a_reset(node)
     assert (change["link_rx_packets"], change["link_bad"]) == (len(good), len(bad)), change
     assert (change["rx_before_sync"], change["link_synced"]) == (0, 0), change
+    # Only the good packets' frames reach the receive FIFO: not those no bus carries.
+    assert (change["rx_delivered"], change["rx_fifo_overruns"]) == (len(good), 0), change
+    assert 0 < change["rx_irqs"] <= len(good), change

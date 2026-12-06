@@ -63,7 +63,8 @@ STACK_FILL = 0xA5
 STACK_TOLERANCE = 64
 #: The words of cm3_can_stats_t (platform/cm3/cm3_can.h), in their order.
 CAN_STATS = ("tx_done", "tx_aborted", "tx_refused", "mirror_dropped", "link_rx_packets",
-             "link_bad", "rx_before_sync", "link_onlines", "link_synced")
+             "link_bad", "rx_before_sync", "link_onlines", "link_synced", "rx_delivered",
+             "rx_fifo_overruns", "rx_irqs")
 
 
 class NodeImageError(LookupError):

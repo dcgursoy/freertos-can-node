@@ -29,13 +29,14 @@ registers agree with each other.
 The SYNC's own bytes meet the same race: a variant that stalls before it is synced has stalled in
 a round that counted no packet (no FRAME_IN is written then), never an error. The shipped node
 must be synced at every start. Where the race falls is QEMU's and the host's, not the node's, and
-a start of QEMU can go a long way without it: on a laptop at a load average of 11-16, of 70 synced
-starts of the variant 31 stalled at the SYNC, 35 in the first round, 2 in the second and 2 in the
-third; at 16-22, before the link had its epoch (the rounds then written with no SYNC first), of
-70 starts 66 stalled in the first round, 2 in the second, 1 in the sixth, and 1 not in ten. So the
-variant gets up to STARTS starts of up to ROUNDS rounds each and must stall at its SYNC or in one
-round, counting fewer than FRAMES there. The shipped node runs all STARTS starts of ROUNDS rounds
-and must count every packet of each round. QEMU runs without -icount: no time here is a figure,
+a start of QEMU can go a long way without it: on a laptop at a load average of 11-16, before the
+node delivered the frames it received to its CAN driver, of 70 synced starts of the variant 31
+stalled at the SYNC, 35 in the first round, 2 in the second and 2 in the third; at 16-22, before
+the link had its epoch (the rounds then written with no SYNC first), of 70 starts 66 stalled in
+the first round, 2 in the second, 1 in the sixth, and 1 not in ten. So the variant gets up to
+STARTS starts of up to ROUNDS rounds each and must stall at its SYNC or in one round, counting
+fewer than FRAMES there. The shipped node runs all STARTS starts of ROUNDS rounds and must count
+every packet of each round. QEMU runs without -icount: no time here is a figure,
 and a wait is for an outcome, with a timeout far above what it needs. The consoles, uart1.bin
 files and QEMU's logs are in the artifacts directory, one directory per start.
 """
@@ -179,7 +180,9 @@ def _node(boot: Path, payload: Path, program: Path, work: Path) -> Iterator[Node
 
 
 def _frames() -> list[can.Message]:
-    """FRAMES frames of 8 bytes, zero bytes among them (COBS's work)."""
+    """FRAMES frames of 8 bytes, zero bytes among them (COBS's work). The node delivers them to
+    its CAN driver; of their identifiers it consumes only 0x6F0 (i = 48), the tester's ping, which
+    it answers on UART1 (Uart1Reader drains it); the others count as unhandled."""
     return [can.Message(arbitration_id=(i * 37) & 0x7FF, is_extended_id=False,
                         data=bytes((i + k) & 0xFF for k in range(8))) for i in range(FRAMES)]
 
