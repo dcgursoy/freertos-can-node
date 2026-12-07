@@ -193,6 +193,25 @@ add_test(NAME platform_posix_wdg COMMAND test_posix_wdg)
 set_tests_properties(platform_posix_wdg PROPERTIES
     LABELS "platform" TIMEOUT 60 ENVIRONMENT "${_fcn_sanitizer_env}")
 
+# ------------------------------------------------- the locked tick's wrapper without a scheduler
+# posix_tick.c's wrapper of the port's usleep() (test_posix_tick_plan above tests the plan it
+# carries out): the test plays the port's tick thread and the kernel, and the wrapper's clock
+# reads, sleeps and trace records go through the test's own (--wrap). The order of its reads of
+# the clock and the count, its deadlines, the spacing of a catch-up, its counters, the grid it
+# publishes when ticks are given up, its timer slack and posix_tick_check_active() are then
+# checked exactly, independent of the host's timing. One child process a case.
+add_executable(test_posix_tick test_posix_tick.c)
+# _GNU_SOURCE for usleep() and pthread_setname_np(), as the port uses them.
+target_compile_definitions(test_posix_tick PRIVATE _GNU_SOURCE)
+target_link_libraries(test_posix_tick PRIVATE fcn_platform_posix unity)
+target_link_options(test_posix_tick PRIVATE -Wl,--wrap=posix_monotonic_ns
+                    -Wl,--wrap=clock_nanosleep -Wl,--wrap=nanosleep
+                    -Wl,--wrap=posix_trace_tick_base)
+fcn_target_defaults(test_posix_tick NO_COVERAGE)
+add_test(NAME platform_posix_tick COMMAND test_posix_tick)
+set_tests_properties(platform_posix_tick PROPERTIES
+    LABELS "platform" TIMEOUT 60 ENVIRONMENT "${_fcn_sanitizer_env}")
+
 # ---------------------------------------------------------------- self-tests under FreeRTOS
 set(_dir "${CMAKE_CURRENT_BINARY_DIR}")
 
