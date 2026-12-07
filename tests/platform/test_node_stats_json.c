@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include "node_stats_json.h"
+#include "plat_can.h"
 #include "unity.h"
 
 #ifndef NODE_STATS_JSON_EXPECTED_DIR
@@ -508,6 +509,37 @@ static void test_the_tick_counters_are_their_own_members(void)
     TEST_ASSERT_TRUE(found);
 }
 
+/* The controller's error state in the "can" member, under each of its names: the expected
+ * files hold only "active" (zero.json) and "unknown" (max.json, distinct.json). */
+static void test_each_controller_state_is_named(void)
+{
+    static const char *const forms[] = {
+        "    \"state\": \"active\", \"tec\": 0, \"rec\": 0,\n",
+        "    \"state\": \"passive\", \"tec\": 0, \"rec\": 0,\n",
+        "    \"state\": \"busoff\", \"tec\": 0, \"rec\": 0,\n",
+        "    \"state\": \"unknown\", \"tec\": 0, \"rec\": 0,\n",
+    };
+    const char *absent = NULL;
+
+    TEST_ASSERT_EQUAL_UINT(PLAT_CAN_BUS_OFF + 2U, sizeof(forms) / sizeof(forms[0]));
+
+    for (size_t state = 0U; (state < (sizeof(forms) / sizeof(forms[0]))) && (absent == NULL);
+         state++) {
+        fill_input(ZERO);
+        s_in.can.state = (uint8_t)state;
+        char *text = render();
+
+        if (strstr(text, forms[state]) == NULL) {
+            absent = forms[state];
+        }
+
+        /* Freed before the verdict: a failed assertion does not return here. */
+        free(text);
+    }
+
+    TEST_ASSERT_NULL_MESSAGE(absent, absent);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -516,5 +548,6 @@ int main(void)
     RUN_TEST(test_every_member_from_its_own_value);
     RUN_TEST(test_a_missing_part_is_written_as_null_or_false);
     RUN_TEST(test_the_tick_counters_are_their_own_members);
+    RUN_TEST(test_each_controller_state_is_named);
     return UNITY_END();
 }

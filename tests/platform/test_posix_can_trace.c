@@ -20,6 +20,16 @@
 /* A reply buffer as large as simulation control gives the handler (posix_sim.c). */
 #define REPLY_BYTES 987U
 
+/* What a reply buffer is filled with before a call, and the byte kept after its end: a reply
+ * written past the end of the buffer changes it. */
+#define GUARD 0x5AU
+
+/* The text of longest_record() after its "r<number>=". */
+#define LONGEST_TEXT                                                                               \
+    "inject_tx,18446744073709551615,18446744073709551615,18446744073709551615,"                    \
+    "18446744073709551615,18446744073709551615,4294967295,255,255,65535,65535,"                    \
+    "18446744073709551615"
+
 void setUp(void)
 {
     posix_can_trace_reset();
@@ -200,6 +210,49 @@ static void test_a_reply_holds_whole_records_and_the_next_request_goes_on(void)
     TEST_ASSERT_EQUAL_STRING("reply buffer too small", reply);
 }
 
+/* At the documented minimum itself: accepted, the header and one record of the longest form,
+ * and not a byte written past the buffer. */
+static void test_the_smallest_buffer_holds_the_header_and_one_longest_record(void)
+{
+    char reply[POSIX_CAN_TRACE_REPLY_MIN + 1U]; /* the last byte is the guard */
+    const posix_can_trace_record_t longest = longest_record();
+
+    posix_can_trace_add(&longest);
+    posix_can_trace_add(&longest);
+    (void)memset(reply, (int)GUARD, sizeof(reply));
+
+    TEST_ASSERT_TRUE(posix_can_trace_format(0U, reply, POSIX_CAN_TRACE_REPLY_MIN));
+    TEST_ASSERT_EQUAL_HEX8_MESSAGE(GUARD, (uint8_t)reply[POSIX_CAN_TRACE_REPLY_MIN],
+                                   "written past the buffer");
+    TEST_ASSERT_EQUAL_STRING("oldest=0 newest=2 r0=" LONGEST_TEXT, reply);
+}
+
+/* A record whose text would end exactly at the end of the buffer leaves no room for the
+ * terminating zero: it is the first of the next request, and nothing is written past the
+ * buffer. One byte more and it fits. */
+static void test_a_record_without_room_for_the_zero_is_left_for_the_next_request(void)
+{
+    static const char both[] = "oldest=0 newest=2 r0=" LONGEST_TEXT " r1=" LONGEST_TEXT;
+    const size_t exact = sizeof(both) - 1U; /* the text of both records, without the zero */
+    char reply[sizeof(both) + 1U];          /* room for exact + 1 bytes and a guard after them */
+    const posix_can_trace_record_t longest = longest_record();
+
+    posix_can_trace_add(&longest);
+    posix_can_trace_add(&longest);
+    /* Not below the minimum, so that the buffer is not refused for its size. */
+    TEST_ASSERT_TRUE(exact >= POSIX_CAN_TRACE_REPLY_MIN);
+
+    (void)memset(reply, (int)GUARD, sizeof(reply));
+    TEST_ASSERT_TRUE(posix_can_trace_format(0U, reply, exact));
+    TEST_ASSERT_EQUAL_HEX8_MESSAGE(GUARD, (uint8_t)reply[exact], "written past the buffer");
+    TEST_ASSERT_EQUAL_STRING("oldest=0 newest=2 r0=" LONGEST_TEXT, reply);
+
+    (void)memset(reply, (int)GUARD, sizeof(reply));
+    TEST_ASSERT_TRUE(posix_can_trace_format(0U, reply, exact + 1U));
+    TEST_ASSERT_EQUAL_HEX8_MESSAGE(GUARD, (uint8_t)reply[exact + 1U], "written past the buffer");
+    TEST_ASSERT_EQUAL_STRING(both, reply);
+}
+
 static void test_the_cost_of_adding_a_record(void)
 {
     enum { ADDS = 1000000 };
@@ -229,6 +282,8 @@ int main(void)
     RUN_TEST(test_records_come_back_with_their_numbers_and_every_field);
     RUN_TEST(test_a_full_ring_keeps_the_newest_records);
     RUN_TEST(test_a_reply_holds_whole_records_and_the_next_request_goes_on);
+    RUN_TEST(test_the_smallest_buffer_holds_the_header_and_one_longest_record);
+    RUN_TEST(test_a_record_without_room_for_the_zero_is_left_for_the_next_request);
     RUN_TEST(test_the_cost_of_adding_a_record);
     return UNITY_END();
 }
