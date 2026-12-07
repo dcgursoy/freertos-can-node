@@ -2,13 +2,16 @@
 /*
  * Self-tests of the hardware watchdog model (plat_wdg.h, posix_wdg.c), the retained-RAM cell
  * across real resets of a FreeRTOS program (plat_retained.h, posix_retained.c, plat_reset()),
- * and the hang of the sensor front end under the scheduler (posix_sensor.c, "sensor.hang").
- * CTest runs them through run_selftest.sh (tests/platform/CMakeLists.txt).
+ * the hang of the sensor front end under the scheduler (posix_sensor.c, "sensor.hang"), and the
+ * ends of a run (posix_lifecycle.c). CTest runs them through run_selftest.sh
+ * (tests/platform/CMakeLists.txt).
  *
  * A reset ends the process, so a test that wants to see one plays the bench: the process
  * forks, the child runs the FreeRTOS program, and the parent, which never starts the platform,
  * watches how and when the child ends and what it reported on a pipe. Every report is written
- * with write(), which takes no lock, from a task.
+ * with write(), which takes no lock, from a task or from a thread outside the scheduler (the
+ * end tests report from the thread that holds the first end, and from the child's main thread
+ * once the scheduler has ended).
  *
  *   expire <timeout_ms> [<path>]    a watchdog kicked six times and then no more resets the
  *                                   child with status 11 (PLAT_RESET_WATCHDOG), never earlier
@@ -42,6 +45,18 @@
  *   hang <on|spin>                  sensor.hang under the scheduler: with "on" the reading task
  *                                   is blocked and a task below it runs on; with "spin" that
  *                                   task does not run at all until the hang ends
+ *
+ * The ends of a run (posix_lifecycle.c; THE ENDS OF A RUN below):
+ *   end-race <resets|guard-first|reset-first> <path>
+ *                                   two ends at once, in a fixed order: only the first is
+ *                                   recorded in the cell and exited with, the second waits
+ *                                   (status 75 if the host never ran the second end)
+ *   reset-stops-tasks               a reset from a task stops the other tasks where they are
+ *   end-handover <timeout_ms>       the orderly end stops the watchdog and arms the shutdown
+ *                                   guard, which ends a stop that never completes (status 70);
+ *                                   a watchdog reset is status 75 only if the host held the
+ *                                   task back for a whole timeout between the watchdog's start
+ *                                   and the end, and a failure otherwise
  *
  * Exit status: 0 passed, 1 failed, 2 usage, 75 (EX_TEMPFAIL) a timing tolerance was missed
  * although the mechanism itself worked; 4 if a thread outside the scheduler entered a FreeRTOS
@@ -118,7 +133,9 @@ void __wrap_vPortEnterCritical(void)
 typedef enum {
     REPORT_KICK = 1, /* value: CLOCK_MONOTONIC just before a kick (or the start) */
     REPORT_OK,       /* the child's own checks passed */
-    REPORT_FAIL      /* they did not; the child said why on stderr */
+    REPORT_FAIL,     /* they did not; the child said why on stderr */
+    REPORT_STOPPED,  /* value: CLOCK_MONOTONIC once posix_platform_run() returned */
+    REPORT_RACED     /* the second of two ends reached its wait while the first was held */
 } report_kind_t;
 
 typedef struct {
@@ -145,7 +162,9 @@ typedef struct {
     uint64_t longest_gap; /* the longest time between two consecutive kicks */
     uint32_t oks;
     uint32_t fails;
-    long counted_ms; /* the model's count in its "FATAL watchdog" line on stderr, or -1 */
+    uint32_t raced;      /* REPORT_RACED received */
+    uint64_t stopped_ns; /* REPORT_STOPPED's time, or 0 */
+    long counted_ms;     /* the model's count in its "FATAL watchdog" line on stderr, or -1 */
 } child_result_t;
 
 /* The child's stderr went to `file`: copy it to this process's stderr, where run_selftest.sh
@@ -246,6 +265,10 @@ static child_result_t run_child(child_fn fn, void *arg, uint32_t limit_ms)
                 result.kicks++;
             } else if (r.kind == (uint64_t)REPORT_OK) {
                 result.oks++;
+            } else if (r.kind == (uint64_t)REPORT_STOPPED) {
+                result.stopped_ns = r.value;
+            } else if (r.kind == (uint64_t)REPORT_RACED) {
+                result.raced++;
             } else {
                 result.fails++;
             }
@@ -964,6 +987,368 @@ static int cmd_hang(bool spin)
     return atomic_load(&s_hang_status);
 }
 
+/* ------------------------------------------------------------------- the ends of a run */
+
+/*
+ * THE ENDS OF A RUN (posix_lifecycle.c). One context ends the process: of two ends at once, the
+ * first is recorded in the cell and exited with, and the second waits in claim_the_end()'s
+ * pause() for that exit. A race test makes the two ends meet in a fixed order, without timing:
+ * the first end is held at a point of its own, inside a wrapped function (-Wl,--wrap), which
+ * starts the second end and lets the first go on only once the second waits in pause(), which
+ * comes here as well. A second end that does not reach its wait within END_WAIT_MS was not
+ * raced at all (status 75); a wrong record or status is a failure whatever the host's timing.
+ *
+ *   resets       an assertion, held in its log drain after its claim and its record, and a
+ *                watchdog reset from another thread
+ *   guard-first  the shutdown guard's end (status 70), held in its release of the cell's lock,
+ *                and a watchdog reset
+ *   reset-first  a requested reset, held in its log drain, and the shutdown guard's end
+ *
+ * reset-stops-tasks holds a task's reset in its log drain as well, and checks there that the
+ * reset stopped the image: the tick's and the interrupts' signals are blocked on the task's
+ * thread, and a task of higher priority that runs once a tick does not run while it is held.
+ */
+#define END_WAIT_MS 5000U /* the second end reaches its wait within this, on any host */
+#define END_HOLD_MS 100U  /* reset-stops-tasks: about a hundred ticks */
+
+typedef enum {
+    RACE_NONE = 0,
+    RACE_RESETS,
+    RACE_GUARD_FIRST,
+    RACE_RESET_FIRST,
+    RACE_TASK_RESET
+} race_t;
+
+static race_t s_race;              /* set before the fork: the child's wrappers read it */
+static atomic_bool s_second_waits; /* a thread waits in claim_the_end()'s pause() */
+static atomic_flag s_release_held = ATOMIC_FLAG_INIT; /* guard-first: the first release held */
+static _Thread_local bool t_first_end; /* this thread runs the first end, held in its drain */
+static atomic_ulong s_witness_passes;
+
+int __real_pause(void);
+int __wrap_pause(void);
+
+/* Only claim_the_end() calls pause() in this program: the end that lost the claim. */
+int __wrap_pause(void)
+{
+    atomic_store(&s_second_waits, true);
+    return __real_pause();
+}
+
+/* A reset from a thread outside the scheduler, as the watchdog's thread makes it. */
+typedef struct {
+    plat_reset_reason_t reason;
+    bool first; /* the first end, held in its log drain */
+} end_plan_t;
+
+static end_plan_t s_first_assert = {PLAT_RESET_ASSERT, true};
+static end_plan_t s_first_requested = {PLAT_RESET_REQUESTED, true};
+static end_plan_t s_second_watchdog = {PLAT_RESET_WATCHDOG, false};
+
+/* The main thread of a child whose run another thread ends. */
+static _Noreturn void sleep_forever(void)
+{
+    for (;;) {
+        sleep_ms(1000U);
+    }
+}
+
+static void *reset_thread_main(void *arg)
+{
+    const end_plan_t *plan = arg;
+
+    posix_external_thread_setup("end");
+    t_first_end = plan->first;
+    plat_reset(plan->reason);
+}
+
+static void start_reset_thread(end_plan_t *plan)
+{
+    pthread_t thread;
+
+    if (pthread_create(&thread, NULL, reset_thread_main, plan) != 0) {
+        (void)fprintf(stderr, "end-race: cannot start the thread of a reset\n");
+        report(REPORT_FAIL, 0U);
+    }
+}
+
+/* The first end, held: wait until the second waits in pause(). */
+static void wait_for_second_end(void)
+{
+    for (uint32_t i = 0U; (i < END_WAIT_MS) && !atomic_load(&s_second_waits); i++) {
+        sleep_ms(1U);
+    }
+
+    if (atomic_load(&s_second_waits)) {
+        report(REPORT_RACED, 0U);
+    } else {
+        (void)fprintf(stderr, "end-race: the second end did not wait within %u ms\n",
+                      (unsigned int)END_WAIT_MS);
+    }
+}
+
+/* reset-stops-tasks, on the resetting task's thread inside plat_reset(). */
+static void check_image_stopped(void)
+{
+    const unsigned long passes = atomic_load(&s_witness_passes);
+    const uint64_t until = posix_monotonic_ns() + ((uint64_t)END_HOLD_MS * NS_PER_MS);
+    sigset_t mask;
+    bool ok = true;
+
+    /* The port's critical section blocks every signal but SIGINT on the task's thread. */
+    if ((pthread_sigmask(SIG_BLOCK, NULL, &mask) != 0) || (sigismember(&mask, SIGALRM) != 1) ||
+        (sigismember(&mask, SIGUSR2) != 1)) {
+        (void)fprintf(stderr, "reset-stops-tasks: the tick or the interrupts are not blocked\n");
+        ok = false;
+    }
+
+    while (posix_monotonic_ns() < until) {
+        sleep_ms(1U);
+    }
+
+    const unsigned long ran = atomic_load(&s_witness_passes) - passes;
+
+    if (ran != 0UL) {
+        (void)fprintf(stderr, "reset-stops-tasks: a task ran %lu times during the reset\n", ran);
+        ok = false;
+    }
+
+    report(ok ? REPORT_OK : REPORT_FAIL, 0U);
+}
+
+void __real_posix_log_drain(void);
+void __wrap_posix_log_drain(void);
+
+/* plat_reset() drains the log after its claim and its record in the cell. */
+void __wrap_posix_log_drain(void)
+{
+    if (t_first_end) {
+        t_first_end = false;
+
+        if (s_race == RACE_RESETS) {
+            start_reset_thread(&s_second_watchdog);
+            wait_for_second_end();
+        } else if (s_race == RACE_RESET_FIRST) {
+            posix_shutdown_guard_arm(1U); /* the logger thread ends the run in a moment */
+            wait_for_second_end();
+        } else if (s_race == RACE_TASK_RESET) {
+            check_image_stopped();
+        } else {
+            /* not held */
+        }
+    }
+
+    __real_posix_log_drain();
+}
+
+void __real_posix_retained_unlock(void);
+void __wrap_posix_retained_unlock(void);
+
+/* release_and_exit() releases the cell's lock; in guard-first the first release is the guard's,
+ * on the logger thread: nothing else ends that run. */
+void __wrap_posix_retained_unlock(void)
+{
+    if ((s_race == RACE_GUARD_FIRST) && !atomic_flag_test_and_set(&s_release_held)) {
+        start_reset_thread(&s_second_watchdog);
+        wait_for_second_end();
+    }
+
+    __real_posix_retained_unlock();
+}
+
+typedef struct {
+    const char *path; /* the retained cell */
+} race_plan_t;
+
+static int child_end_race(void *arg)
+{
+    const race_plan_t *plan = arg;
+    char error[512];
+
+    if (!posix_retained_open(plan->path, error, sizeof(error))) {
+        (void)fprintf(stderr, "%s\n", error);
+        return 3;
+    }
+
+    posix_log_start(NULL); /* the logger thread, which is also the shutdown guard */
+
+    if (s_race == RACE_GUARD_FIRST) {
+        posix_shutdown_guard_arm(1U);
+    } else {
+        start_reset_thread((s_race == RACE_RESETS) ? &s_first_assert : &s_first_requested);
+    }
+
+    sleep_forever(); /* the run ends from the other threads */
+}
+
+static int cmd_end_race(race_t race, const char *path)
+{
+    plat_reset_reason_t want_reason = PLAT_RESET_POWER_ON;
+    uint32_t want_resets = 0U;
+    int want_status = POSIX_EXIT_SHUTDOWN_TIMEOUT;
+    plat_retained_cell_t cell = {0};
+    int status = EXIT_SUCCESS;
+
+    if (race == RACE_RESETS) {
+        want_reason = PLAT_RESET_ASSERT;
+        want_resets = 1U;
+        want_status = (int)PLAT_RESET_ASSERT;
+    } else if (race == RACE_RESET_FIRST) {
+        want_reason = PLAT_RESET_REQUESTED;
+        want_resets = 1U;
+        want_status = (int)PLAT_RESET_REQUESTED;
+    } else {
+        /* guard-first: the guard's end records nothing; the fresh cell says power-on */
+    }
+
+    (void)unlink(path);
+    s_race = race;
+
+    race_plan_t plan = {.path = path};
+    const child_result_t r = run_child(child_end_race, &plan, 2U * END_WAIT_MS);
+    const bool have_cell = read_cell(path, &cell);
+
+    (void)printf("{\"test\": \"end-race\", \"status\": %d, \"expected\": %d, \"raced\": %u, "
+                 "\"reason\": \"%s\", \"resets\": %u, \"crc_ok\": %s}\n",
+                 r.status, want_status, (unsigned int)r.raced,
+                 posix_reset_reason_name((plat_reset_reason_t)cell.reset_reason),
+                 (unsigned int)cell.resets,
+                 (cell.crc == posix_retained_crc(&cell)) ? "true" : "false");
+
+    if ((r.status != want_status) || (r.fails != 0U) || !have_cell ||
+        (cell.reset_reason != (uint32_t)want_reason) || (cell.resets != want_resets) ||
+        (cell.crc != posix_retained_crc(&cell))) {
+        (void)fprintf(stderr, "end-race: expected status %d and a cell with %s, %u resets\n",
+                      want_status, posix_reset_reason_name(want_reason), (unsigned int)want_resets);
+        status = EXIT_FAILURE;
+    } else if (r.raced != 1U) {
+        status = TIMING_MISSED; /* the host did not run the second end: no race took place */
+    } else {
+        /* one end, recorded and exited with */
+    }
+
+    (void)unlink(path);
+    return status;
+}
+
+static void witness_task(void *arg)
+{
+    (void)arg;
+
+    for (;;) {
+        (void)atomic_fetch_add(&s_witness_passes, 1UL);
+        vTaskDelay(1U);
+    }
+}
+
+static void resetting_task(void *arg)
+{
+    (void)arg;
+
+    /* The witness, above this task, has run: it would run again at the next tick. */
+    for (uint32_t i = 0U; (i < 5000U) && (atomic_load(&s_witness_passes) < 5UL); i++) {
+        vTaskDelay(1U);
+    }
+
+    t_first_end = true;
+    plat_reset(PLAT_RESET_REQUESTED); /* as the ECU reset of the application does, from a task */
+}
+
+static int child_reset_stops_tasks(void *arg)
+{
+    (void)arg;
+    init_platform();
+    create_task(witness_task, "witness", 4U, NULL);
+    create_task(resetting_task, "resetting", 3U, NULL);
+    run_scheduler();
+    return EXIT_FAILURE; /* the reset never returns */
+}
+
+static int cmd_reset_stops_tasks(void)
+{
+    s_race = RACE_TASK_RESET;
+
+    const child_result_t r = run_child(child_reset_stops_tasks, NULL, 10000U);
+
+    (void)printf("{\"test\": \"reset-stops-tasks\", \"status\": %d, \"checks\": \"%s\"}\n",
+                 r.status, ((r.oks == 1U) && (r.fails == 0U)) ? "ok" : "failed");
+    return ((r.status == (int)PLAT_RESET_REQUESTED) && (r.oks == 1U) && (r.fails == 0U))
+               ? EXIT_SUCCESS
+               : EXIT_FAILURE;
+}
+
+/* end-handover: the only task starts the watchdog and ends the scheduler at once. */
+static void handover_task(void *arg)
+{
+    const uint32_t *timeout_ms = arg;
+
+    report(REPORT_KICK, posix_monotonic_ns());
+
+    if (!plat_wdg_start(*timeout_ms)) {
+        (void)fprintf(stderr, "plat_wdg_start(%u) refused\n", (unsigned int)*timeout_ms);
+        report(REPORT_FAIL, 0U);
+    }
+
+    plat_end_scheduler();
+    idle_forever();
+}
+
+static int child_end_handover(void *arg)
+{
+    init_platform();
+    create_task(handover_task, "handover", 3U, arg);
+    posix_platform_run();
+    report(REPORT_STOPPED, posix_monotonic_ns());
+
+    /* A step of the orderly stop that never completes: posix_platform_shutdown(), which would
+     * stop the watchdog's thread and disarm the guard, is never reached. Only the guard armed
+     * by plat_end_scheduler() can end this run, and only a watchdog still counting could
+     * reset it. */
+    sleep_forever();
+}
+
+static int cmd_end_handover(uint32_t timeout_ms)
+{
+    const child_result_t r =
+        run_child(child_end_handover, &timeout_ms, POSIX_SHUTDOWN_TIMEOUT_MS + 10000U);
+    const uint64_t timeout_ns = (uint64_t)timeout_ms * NS_PER_MS;
+    const uint64_t stop_ms =
+        (r.stopped_ns > r.kick_ns[1]) ? ((r.stopped_ns - r.kick_ns[1]) / NS_PER_MS) : 0U;
+    int status = EXIT_SUCCESS;
+
+    (void)printf("{\"test\": \"end-handover\", \"timeout_ms\": %u, \"status\": %d, "
+                 "\"stopped\": %s, \"start_to_stop_ms\": %llu}\n",
+                 (unsigned int)timeout_ms, r.status, (r.stopped_ns != 0U) ? "true" : "false",
+                 (unsigned long long)stop_ms);
+
+    if ((r.status == POSIX_EXIT_SHUTDOWN_TIMEOUT) && (r.kicks == 1U) && (r.stopped_ns != 0U) &&
+        (r.fails == 0U)) {
+        /* the watchdog stopped counting, and the guard ended the stuck stop */
+    } else if (r.status == (int)PLAT_RESET_WATCHDOG) {
+        /* The count stops before the scheduler ends, so the watchdog can reset only if the
+         * host held the task back for a whole timeout between the start and the stop. */
+        const bool held_back =
+            (r.stopped_ns == 0U) || ((r.stopped_ns - r.kick_ns[1]) >= timeout_ns);
+
+        if (r.stopped_ns == 0U) {
+            (void)fprintf(stderr, "end-handover: a watchdog reset before the orderly end: the "
+                                  "host held the task back for a whole timeout\n");
+        } else if (held_back) {
+            (void)fprintf(stderr, "end-handover: a watchdog reset after the orderly end, which "
+                                  "came a whole timeout after the start\n");
+        } else {
+            (void)fprintf(stderr, "end-handover: a watchdog reset after the orderly end\n");
+        }
+        status = held_back ? TIMING_MISSED : EXIT_FAILURE;
+    } else {
+        (void)fprintf(stderr, "end-handover: the child ended with %d, not %d\n", r.status,
+                      POSIX_EXIT_SHUTDOWN_TIMEOUT);
+        status = EXIT_FAILURE;
+    }
+
+    return status;
+}
+
 /* --------------------------------------------------------------------------------- main */
 
 static int usage(void)
@@ -973,7 +1358,9 @@ static int usage(void)
                           "       wdg_selftest start-rules | kick-cost <kicks>\n"
                           "       wdg_selftest retained <path>\n"
                           "       wdg_selftest watchdog-cause <timeout_ms> <path>\n"
-                          "       wdg_selftest hang on|spin\n");
+                          "       wdg_selftest hang on|spin\n"
+                          "       wdg_selftest end-race resets|guard-first|reset-first <path>\n"
+                          "       wdg_selftest reset-stops-tasks | end-handover <timeout_ms>\n");
     return 2;
 }
 
@@ -1017,6 +1404,28 @@ int main(int argc, char **argv)
     if ((strcmp(command, "hang") == 0) && (argc == 3) &&
         ((strcmp(argv[2], "on") == 0) || (strcmp(argv[2], "spin") == 0))) {
         return cmd_hang(strcmp(argv[2], "spin") == 0);
+    }
+
+    if ((strcmp(command, "end-race") == 0) && (argc == 4)) {
+        if (strcmp(argv[2], "resets") == 0) {
+            return cmd_end_race(RACE_RESETS, argv[3]);
+        }
+
+        if (strcmp(argv[2], "guard-first") == 0) {
+            return cmd_end_race(RACE_GUARD_FIRST, argv[3]);
+        }
+
+        if (strcmp(argv[2], "reset-first") == 0) {
+            return cmd_end_race(RACE_RESET_FIRST, argv[3]);
+        }
+    }
+
+    if (strcmp(command, "reset-stops-tasks") == 0) {
+        return cmd_reset_stops_tasks();
+    }
+
+    if ((strcmp(command, "end-handover") == 0) && (argc == 3)) {
+        return cmd_end_handover(number(argv[2]));
     }
 
     return usage();

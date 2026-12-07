@@ -16,17 +16,21 @@ set(_fcn_sanitizer_env
     "ASAN_OPTIONS=detect_stack_use_after_return=1:strict_string_checks=1:detect_leaks=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
 set(_fcn_run_selftest "${CMAKE_CURRENT_SOURCE_DIR}/run_selftest.sh")
 
-# The self-tests of the hardware watchdog, the retained cell across resets and the sensor's
-# hang under the scheduler (wdg_selftest.c), a program of their own. map_keeper.c is the
-# process that keeps a child's descriptors and mappings of its files alive past the child's end,
-# for this program, flash_selftest and the two Unity tests of the files' locks.
+# The self-tests of the hardware watchdog, the retained cell across resets, the sensor's hang
+# under the scheduler and the ends of a run (wdg_selftest.c), a program of their own.
+# map_keeper.c is the process that keeps a child's descriptors and mappings of its files alive
+# past the child's end, for this program, flash_selftest and the two Unity tests of the files'
+# locks.
 add_executable(wdg_selftest wdg_selftest.c map_keeper.c)
 target_compile_definitions(wdg_selftest PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(wdg_selftest PRIVATE fcn_platform_posix)
 # Every critical section the platform or the kernel enters goes through wdg_selftest.c's own,
 # which ends a child that enters one from a thread outside the scheduler, as the watchdog's
-# thread would in plat_reset().
-target_link_options(wdg_selftest PRIVATE -Wl,--wrap=vPortEnterCritical)
+# thread would in plat_reset(). The ends of a run (posix_lifecycle.c) go through its own pause(),
+# log drain and release of the cell's lock as well, where its end tests hold the first of two
+# ends until the second waits (THE ENDS OF A RUN in wdg_selftest.c); elsewhere they pass on.
+target_link_options(wdg_selftest PRIVATE -Wl,--wrap=vPortEnterCritical -Wl,--wrap=pause
+                    -Wl,--wrap=posix_log_drain -Wl,--wrap=posix_retained_unlock)
 fcn_target_defaults(wdg_selftest NO_COVERAGE)
 
 # The self-tests of the host's flash that need real time or the scheduler (flash_selftest.c).
@@ -303,6 +307,27 @@ fcn_add_platform_test(retained_resets STATUS 0 LABELS platform PROGRAM wdg_selft
 fcn_add_platform_test(retained_watchdog STATUS 0 LABELS platform PROGRAM wdg_selftest
                       STDERR "${_fatal_wdg} \\(timeout 100 ms\\) after 0 kicks$"
                       ARGS watchdog-cause 100 "${_dir}/selftest_retained_wdg.bin")
+# The ends of a run (posix_lifecycle.c). Two ends at once, made to meet in a fixed order: only
+# the first is recorded in the cell and exited with (an assertion before a watchdog reset; the
+# shutdown guard before a watchdog reset; a requested reset before the guard). A reset from a
+# task stops the other tasks. The orderly end stops the watchdog and arms the shutdown guard,
+# which ends a stop that never completes after POSIX_SHUTDOWN_TIMEOUT_MS (5 s): a watchdog
+# reset instead is a failure, unless the host held the task back for the whole watchdog timeout
+# (1 s) between the watchdog's start and the stop (75), and so is a run the guard never ends
+# (the child is killed 15 s after its start). A race test exits with 75 if the host never ran
+# its second end within 5 s, so all four are labelled "timing" and a 75 is repeated once.
+set(_fatal_guard "^FATAL the scheduler did not stop in time$")
+fcn_add_platform_test(end_race_resets STATUS 0 LABELS platform timing PROGRAM wdg_selftest
+                      ARGS end-race resets "${_dir}/selftest_end_race_resets.bin")
+fcn_add_platform_test(end_race_guard_first STATUS 0 LABELS platform timing PROGRAM wdg_selftest
+                      STDERR "${_fatal_guard}"
+                      ARGS end-race guard-first "${_dir}/selftest_end_race_guard_first.bin")
+fcn_add_platform_test(end_race_reset_first STATUS 0 LABELS platform timing PROGRAM wdg_selftest
+                      ARGS end-race reset-first "${_dir}/selftest_end_race_reset_first.bin")
+fcn_add_platform_test(reset_stops_tasks STATUS 0 LABELS platform PROGRAM wdg_selftest
+                      ARGS reset-stops-tasks)
+fcn_add_platform_test(end_handover STATUS 0 LABELS platform timing PROGRAM wdg_selftest TIMEOUT 40
+                      STDERR "${_fatal_guard}" ARGS end-handover 1000)
 # sensor.hang under the scheduler: "on" blocks the reading task, "spin" starves the ones below.
 fcn_add_platform_test(sensor_hang_on STATUS 0 LABELS platform PROGRAM wdg_selftest
                       ARGS hang on)
