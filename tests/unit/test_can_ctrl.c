@@ -1325,6 +1325,41 @@ static void test_injected_receive_errors_destroy_one_frame_each(void)
 }
 
 /*
+ * The receive error that makes a node error passive is reported at the end of frame of the frame
+ * it destroys, when it is counted, not at that frame's start. 128 injected receive errors and 128
+ * frames 0x000, frame k arriving on a free bus at a + 100 k, on [a + 100 k - 50, a + 100 k].
+ * Frames 0 to 126 take REC to 127 (rule 1) without a change; frame 127 takes it to 128.
+ */
+static void test_the_receive_error_that_makes_a_node_error_passive_is_reported_at_its_end(void)
+{
+    can_ctrl_t ctrl;
+    const can_frame_t frame = frame_000();
+    const uint64_t a = 1000000U;
+    const uint64_t last = a + bt(12700U);
+
+    init_ctrl(&ctrl, BITRATE, 0U);
+    can_ctrl_inject_rx_errors(&ctrl, 128U);
+
+    for (uint32_t k = 0U; k < 127U; k++) {
+        TEST_ASSERT_TRUE(can_ctrl_wire_rx(&ctrl, &frame, a + bt(100U * k)));
+        EXPECT_NO_ACTION(&ctrl, a + bt(100U * k));
+    }
+
+    EXPECT_STATE(&ctrl, CAN_FC_ERROR_ACTIVE, 0U, 127U);
+    TEST_ASSERT_TRUE(can_ctrl_wire_rx(&ctrl, &frame, last));
+
+    const can_ctrl_action_t change =
+        EXPECT_ACTION(&ctrl, last, CAN_CTRL_ACTION_STATE_CHANGED, last);
+
+    EXPECT_CHANGE(&change, CAN_FC_ERROR_ACTIVE, CAN_FC_ERROR_PASSIVE);
+    TEST_ASSERT_EQUAL_UINT16(0U, change.tec);
+    TEST_ASSERT_EQUAL_UINT16(128U, change.rec);
+    EXPECT_NO_ACTION(&ctrl, last + bt(1000U)); /* the frame was destroyed: nothing delivered */
+    TEST_ASSERT_EQUAL_UINT64(128U, can_ctrl_stats(&ctrl)->rx_errors);
+    TEST_ASSERT_EQUAL_UINT64(0U, can_ctrl_stats(&ctrl)->rx_frames);
+}
+
+/*
  * A short set during a good frame [0, 50] takes effect after its intermission (53): that frame
  * is transmitted, the next one [53, 68] is not (TEC 0 - 1 stays 0, then 16). The short removed
  * during that attempt ends at 71: [71, 121] goes through, TEC 15.
@@ -1356,6 +1391,66 @@ static void test_a_fault_set_or_removed_during_a_frame_takes_effect_from_the_nex
     TEST_ASSERT_EQUAL_UINT32(2U, done.handle);
     TEST_ASSERT_EQUAL_UINT64(t0 + bt(71U), done.start_ns);
     TEST_ASSERT_EQUAL_UINT16(15U, done.tec);
+}
+
+/*
+ * A fault change withdrawn before it takes effect never takes effect. 0x000 (1) is on the wire
+ * [0, 50]; a short set at 10 would take effect at 53, but the fault is set back to none at 20:
+ * 0x000 (2), submitted then, goes through on [53, 103] and no attempt fails.
+ */
+static void test_a_short_withdrawn_before_it_takes_effect_never_takes_effect(void)
+{
+    can_ctrl_t ctrl;
+    const can_frame_t frame = frame_000();
+    const uint64_t t0 = 1000000U;
+
+    init_ctrl(&ctrl, BITRATE, 0U);
+    TEST_ASSERT_TRUE(can_ctrl_tx_submit(&ctrl, &frame, 1U, t0));
+    EXPECT_NO_ACTION(&ctrl, t0);
+    can_ctrl_set_fault(&ctrl, CAN_BUS_FAULT_SHORT, t0 + bt(10U));
+    TEST_ASSERT_EQUAL_INT(CAN_BUS_FAULT_SHORT, can_ctrl_fault(&ctrl));
+    can_ctrl_set_fault(&ctrl, CAN_BUS_FAULT_NONE, t0 + bt(20U));
+    TEST_ASSERT_EQUAL_INT(CAN_BUS_FAULT_NONE, can_ctrl_fault(&ctrl));
+    TEST_ASSERT_TRUE(can_ctrl_tx_submit(&ctrl, &frame, 2U, t0 + bt(20U)));
+
+    can_ctrl_action_t done =
+        EXPECT_ACTION(&ctrl, t0 + bt(50U), CAN_CTRL_ACTION_TX_COMPLETE, t0 + bt(50U));
+
+    TEST_ASSERT_EQUAL_UINT32(1U, done.handle);
+    EXPECT_SILENT_STEP(&ctrl, t0 + bt(53U));
+    done = EXPECT_ACTION(&ctrl, t0 + bt(103U), CAN_CTRL_ACTION_TX_COMPLETE, t0 + bt(103U));
+    TEST_ASSERT_EQUAL_UINT32(2U, done.handle);
+    TEST_ASSERT_EQUAL_UINT64(t0 + bt(53U), done.start_ns);
+    TEST_ASSERT_EQUAL_UINT16(0U, done.tec);
+    TEST_ASSERT_EQUAL_UINT64(0U, can_ctrl_stats(&ctrl)->tx_attempts_failed);
+    EXPECT_WAKEUP(&ctrl, CAN_CTRL_NO_WAKEUP); /* no fault change is pending */
+}
+
+/*
+ * The same for a bus held dominant, which would also drop the received frames that have not
+ * started. Two 0x000 arrive at a: [a - 50, a] and [a + 3, a + 53]. Held dominant at a, the bus
+ * would be from a + 3, after the first one's intermission; withdrawn at a + 2, it never is: both
+ * frames are delivered and no counter moves.
+ */
+static void test_a_dominant_bus_withdrawn_before_it_takes_effect_drops_no_frame(void)
+{
+    can_ctrl_t ctrl;
+    const can_frame_t frame = frame_000();
+    const uint64_t a = 1000000U;
+
+    init_ctrl(&ctrl, BITRATE, 0U);
+    TEST_ASSERT_TRUE(can_ctrl_wire_rx(&ctrl, &frame, a));
+    TEST_ASSERT_TRUE(can_ctrl_wire_rx(&ctrl, &frame, a));
+    can_ctrl_set_fault(&ctrl, CAN_BUS_FAULT_STUCK_DOMINANT, a);
+    can_ctrl_set_fault(&ctrl, CAN_BUS_FAULT_NONE, a + bt(2U));
+    TEST_ASSERT_EQUAL_INT(CAN_BUS_FAULT_NONE, can_ctrl_fault(&ctrl));
+    run_until(&ctrl, a + bt(1000U), &s_log);
+
+    TEST_ASSERT_EQUAL_UINT32(2U, s_log.count);
+    EXPECT_LOGGED(0U, CAN_CTRL_ACTION_RX_DELIVER, a - bt(50U), a);
+    EXPECT_LOGGED(1U, CAN_CTRL_ACTION_RX_DELIVER, a + bt(3U), a + bt(53U));
+    EXPECT_STATE(&ctrl, CAN_FC_ERROR_ACTIVE, 0U, 0U);
+    TEST_ASSERT_EQUAL_UINT64(0U, can_ctrl_stats(&ctrl)->rx_lost_fault);
 }
 
 /*
@@ -1852,6 +1947,37 @@ static void test_each_frame_passing_during_recovery_counts_as_one_occurrence(voi
 }
 
 /*
+ * A frame that passes while the restart is requested, with its ACK delimiter before the request
+ * and its end of frame at or after it, gives no occurrence: the count starts at the request.
+ * Request at q; a 0x000 refused at q is on the bus [q - 50, q] (ACK delimiter q - 8), one
+ * refused at q + 5 on [q - 45, q + 5] (ACK delimiter q - 3). Either way the recovery takes the
+ * 1408 bit times of an idle bus from the request. posix_can.c meets this when it serves a
+ * restart and then hands in the frames read in the same pass.
+ */
+static void test_a_frame_passing_as_the_restart_is_requested_does_not_shorten_the_recovery(void)
+{
+    const can_frame_t frame = frame_000();
+    const uint32_t arrival_bits[2] = {0U, 5U};
+
+    for (uint32_t i = 0U; i < 2U; i++) {
+        can_ctrl_t ctrl;
+        const uint64_t off = bus_off_node(&ctrl, 1000000U, true);
+        const uint64_t q = off + 1000000U;
+
+        can_ctrl_request_restart(&ctrl, q);
+        TEST_ASSERT_FALSE(can_ctrl_wire_rx(&ctrl, &frame, q + bt(arrival_bits[i])));
+        EXPECT_NO_ACTION(&ctrl, q + bt(1408U) - 1U);
+        EXPECT_WAKEUP(&ctrl, q + bt(1408U));
+
+        const can_ctrl_action_t change =
+            EXPECT_ACTION(&ctrl, q + bt(1408U), CAN_CTRL_ACTION_STATE_CHANGED, q + bt(1408U));
+
+        EXPECT_CHANGE(&change, CAN_FC_BUS_OFF, CAN_FC_ERROR_ACTIVE);
+        TEST_ASSERT_EQUAL_UINT64(1U, can_ctrl_stats(&ctrl)->rx_lost_fault);
+    }
+}
+
+/*
  * A burst handed in during recovery: 11 frames 0x000 at q + 1350, while the node is bus off.
  * They queue back to back: frame k on [1300 + 53 k, 1350 + 53 k] after the request q.
  *   Idle from q to the first start of frame at 1300: 118 occurrences (1298 <= 1300).
@@ -1890,6 +2016,65 @@ static void test_a_recovery_completed_by_a_burst_of_frames_ends_at_a_start_of_fr
     TEST_ASSERT_EQUAL_UINT64(q + bt(1883U), done.start_ns);
     TEST_ASSERT_EQUAL_UINT64(11U, can_ctrl_stats(&ctrl)->rx_lost_fault); /* once each */
     TEST_ASSERT_EQUAL_UINT64(0U, can_ctrl_stats(&ctrl)->rx_frames);
+}
+
+/*
+ * As above, the 128th occurrence ends exactly at a start of frame, but of a frame already placed
+ * on the timeline, not of one waiting for the bus: the recovery is complete there and reported
+ * there. Only a full action queue holding the model up leaves a placed frame that has yet to
+ * start (see "Inputs while the action queue is full" in can_ctrl.c).
+ *   13 frames 0x000 arrive at a and are delivered but not taken; 32 injected errors on this
+ *   node's 0x000, submitted at a + 1000, take it error passive and then bus off (as in
+ *   test_a_frame_that_ends_after_the_node_went_bus_off_is_lost). 15 actions wait: the model is
+ *   held. Polls every 10 bit times keep the attempts on time (no late-caller rule).
+ *   Restart requested at q, the model polled at q + 1510: it stays held before the recovery due
+ *   at q + 1408. Two 0x000 handed in then, dated q + 1450, are refused and placed on
+ *   [1400, 1450] and [1453, 1503] after q.
+ *   Once the actions are taken: 127 idle occurrences by the first start of frame (1397 <= 1400);
+ *   the first frame starts a run at its ACK delimiter, 1442, whose first occurrence ends at 1453,
+ *   the second frame's start of frame. That is the 128th: the recovery is reported at q + 1453.
+ */
+static void test_a_recovery_ending_at_the_start_of_a_frame_placed_while_held_up_is_reported(void)
+{
+    can_ctrl_t ctrl;
+    const can_frame_t frame = frame_000();
+    const uint64_t a = 1000000U;
+    const uint64_t q = a + bt(10000U);
+
+    init_ctrl(&ctrl, BITRATE, 0U);
+
+    for (uint32_t i = 0U; i < 13U; i++) {
+        TEST_ASSERT_TRUE(can_ctrl_wire_rx(&ctrl, &frame, a));
+    }
+
+    can_ctrl_inject_tx_errors(&ctrl, 32U);
+    TEST_ASSERT_TRUE(can_ctrl_tx_submit(&ctrl, &frame, 1U, a + bt(1000U)));
+
+    for (uint32_t bits = 1000U; bits < 10000U; bits += 10U) {
+        (void)can_ctrl_poll(&ctrl, a + bt(bits), NULL);
+    }
+
+    EXPECT_STATE(&ctrl, CAN_FC_BUS_OFF, 256U, 0U);
+    TEST_ASSERT_EQUAL_UINT32(1U, can_ctrl_tx_abort_all(&ctrl, NULL, 0U));
+    can_ctrl_request_restart(&ctrl, q);
+    TEST_ASSERT_TRUE(can_ctrl_poll(&ctrl, q + bt(1510U), NULL));
+    TEST_ASSERT_EQUAL_INT(CAN_FC_BUS_OFF, can_ctrl_state(&ctrl)); /* held before the recovery */
+    TEST_ASSERT_FALSE(can_ctrl_wire_rx(&ctrl, &frame, q + bt(1450U)));
+    TEST_ASSERT_FALSE(can_ctrl_wire_rx(&ctrl, &frame, q + bt(1450U)));
+    run_until(&ctrl, q + bt(5000U), &s_log);
+
+    TEST_ASSERT_EQUAL_UINT32(16U, s_log.count);
+
+    for (uint32_t k = 0U; k < 13U; k++) {
+        EXPECT_LOGGED(k, CAN_CTRL_ACTION_RX_DELIVER, a + bt(53U * k) - bt(50U), a + bt(53U * k));
+    }
+
+    EXPECT_CHANGE(&s_log.action[13], CAN_FC_ERROR_ACTIVE, CAN_FC_ERROR_PASSIVE);
+    EXPECT_CHANGE(&s_log.action[14], CAN_FC_ERROR_PASSIVE, CAN_FC_BUS_OFF);
+    EXPECT_CHANGE(&s_log.action[15], CAN_FC_BUS_OFF, CAN_FC_ERROR_ACTIVE);
+    TEST_ASSERT_EQUAL_UINT64(q + bt(1453U), s_log.action[15].time_ns);
+    EXPECT_STATE(&ctrl, CAN_FC_ERROR_ACTIVE, 0U, 0U);
+    TEST_ASSERT_EQUAL_UINT64(2U, can_ctrl_stats(&ctrl)->rx_lost_fault);
 }
 
 /* The 128 occurrences were counted on an idle bus up to the moment of recovery, so a frame
@@ -1936,6 +2121,41 @@ static void test_frames_refused_while_bus_off_are_counted_once_even_if_a_short_d
     EXPECT_WAKEUP(&ctrl, CAN_CTRL_NO_WAKEUP);
     TEST_ASSERT_EQUAL_UINT64(3U, can_ctrl_stats(&ctrl)->rx_lost_fault);
     TEST_ASSERT_EQUAL_UINT64(busy_before + bt(100U), can_ctrl_stats(&ctrl)->busy_ns);
+}
+
+/*
+ * A frame refused while the node is bus off and the wire queue is full is counted but not
+ * modelled: it neither passes on the bus nor disturbs the frames that do. 65 frames 0x000 are
+ * refused at q, then the restart is requested at q. The first 64 pass back to back, frame k on
+ * [53 k - 50, 53 k] after q. Frame 0 ends at the request and gives nothing; frames 1 to 62 give
+ * one occurrence each, ending at the next one's start of frame; after frame 63's ACK delimiter
+ * at 3331 the bus is idle and 66 more are needed: 3331 + 726 = 4057.
+ */
+static void test_a_frame_refused_while_bus_off_beyond_the_wire_queue_is_not_modelled(void)
+{
+    can_ctrl_t ctrl;
+    const can_frame_t frame = frame_000();
+    const uint64_t off = bus_off_node(&ctrl, 1000000U, true);
+    const uint64_t q = off + 1000000U;
+    const uint64_t busy_before = can_ctrl_stats(&ctrl)->busy_ns;
+
+    for (uint32_t k = 0U; k <= CAN_CTRL_WIRE_QUEUE; k++) {
+        TEST_ASSERT_FALSE(can_ctrl_wire_rx(&ctrl, &frame, q));
+    }
+
+    TEST_ASSERT_EQUAL_UINT64(CAN_CTRL_WIRE_QUEUE + 1U, can_ctrl_stats(&ctrl)->rx_lost_fault);
+    can_ctrl_request_restart(&ctrl, q);
+    run_until(&ctrl, q + bt(4057U) - 1U, &s_log);
+    TEST_ASSERT_EQUAL_UINT32(0U, s_log.count);
+    EXPECT_WAKEUP(&ctrl, q + bt(4057U));
+
+    const can_ctrl_action_t change =
+        EXPECT_ACTION(&ctrl, q + bt(4057U), CAN_CTRL_ACTION_STATE_CHANGED, q + bt(4057U));
+
+    EXPECT_CHANGE(&change, CAN_FC_BUS_OFF, CAN_FC_ERROR_ACTIVE);
+    TEST_ASSERT_EQUAL_UINT64(busy_before + bt(CAN_CTRL_WIRE_QUEUE * LEN_000),
+                             can_ctrl_stats(&ctrl)->busy_ns);
+    TEST_ASSERT_EQUAL_UINT64(CAN_CTRL_WIRE_QUEUE + 1U, can_ctrl_stats(&ctrl)->rx_lost_fault);
 }
 
 /*
@@ -2975,7 +3195,10 @@ int main(void)
     RUN_TEST(test_an_injected_error_waits_while_a_short_destroys_the_attempt_first);
     RUN_TEST(test_an_injected_error_strikes_before_a_missing_acknowledgment);
     RUN_TEST(test_injected_receive_errors_destroy_one_frame_each);
+    RUN_TEST(test_the_receive_error_that_makes_a_node_error_passive_is_reported_at_its_end);
     RUN_TEST(test_a_fault_set_or_removed_during_a_frame_takes_effect_from_the_next_frame);
+    RUN_TEST(test_a_short_withdrawn_before_it_takes_effect_never_takes_effect);
+    RUN_TEST(test_a_dominant_bus_withdrawn_before_it_takes_effect_drops_no_frame);
     RUN_TEST(test_a_dominant_fault_set_during_a_reception_starts_after_it_and_drops_the_rest);
     RUN_TEST(test_a_dominant_fault_set_during_the_last_queued_frame_waits_for_its_intermission);
     RUN_TEST(test_a_frame_handed_in_is_judged_by_the_fault_last_set_before_it_takes_effect);
@@ -2992,9 +3215,12 @@ int main(void)
     RUN_TEST(test_recovery_starts_only_on_request_and_takes_1408_bit_times_on_an_idle_bus);
     RUN_TEST(test_a_restart_requested_before_bus_off_is_not_remembered);
     RUN_TEST(test_each_frame_passing_during_recovery_counts_as_one_occurrence);
+    RUN_TEST(test_a_frame_passing_as_the_restart_is_requested_does_not_shorten_the_recovery);
     RUN_TEST(test_a_recovery_completed_by_a_burst_of_frames_ends_at_a_start_of_frame);
+    RUN_TEST(test_a_recovery_ending_at_the_start_of_a_frame_placed_while_held_up_is_reported);
     RUN_TEST(test_a_frame_arriving_just_after_a_recovery_is_placed_after_it);
     RUN_TEST(test_frames_refused_while_bus_off_are_counted_once_even_if_a_short_drops_them);
+    RUN_TEST(test_a_frame_refused_while_bus_off_beyond_the_wire_queue_is_not_modelled);
     RUN_TEST(test_a_bus_held_dominant_holds_the_recovery_until_it_is_released);
     RUN_TEST(test_a_node_on_a_bus_still_shorted_recovers_and_goes_bus_off_again);
     RUN_TEST(test_a_frame_that_ends_after_the_node_went_bus_off_is_lost);
