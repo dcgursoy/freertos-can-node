@@ -97,6 +97,84 @@ def test_stage_refuses_what_lib_boot_refuses(tmp_path):
         "confirmed", "trial"]
 
 
+def test_the_number_options_take_their_largest_values_and_no_chunk_of_zero(tmp_path):
+    """--address takes 0 to 0xFFFFFFFF and --chunk 1 to 1048576 (the usage text). One past
+    either largest value, and a chunk of 0 (which is not the default chunk), are usage errors
+    (1) that leave the flash alone; the largest values are taken: lib/boot refuses the address,
+    where no slot starts, and the largest chunk writes the image in one write."""
+    flash = tmp_path / "flash.bin"
+    assert run("factory", "--flash-file", flash, "--no-wait", image(tmp_path, "a")).returncode == 0
+    before = flash.read_bytes()
+    b = image(tmp_path, "b", version="1.1.0")
+
+    for option, value, message in (("--chunk", "0", "invalid --chunk: 0 (1 to 1048576)"),
+                                   ("--chunk", "1048577", "invalid --chunk: 1048577 (1 to"),
+                                   ("--address", "0x100000000", "invalid --address: 0x100000000")):
+        refused = run("stage", "--flash-file", flash, "--no-wait", option, value, b)
+        assert (refused.returncode, refused.stdout) == (1, ""), refused.stderr
+        assert message in refused.stderr
+    assert flash.read_bytes() == before
+
+    top = run("stage", "--flash-file", flash, "--no-wait", "--address", "0xFFFFFFFF", b)
+    assert top.returncode == 2, top.stderr
+    assert json.loads(top.stdout)["detail"] == "argument at address 0xffffffff, writer idle"
+    assert flash.read_bytes() == before
+
+    # Last: once a trial is pending, lib/boot refuses any stage on its state first.
+    whole = run("stage", "--flash-file", flash, "--no-wait", "--chunk", "1048576", b)
+    assert whole.returncode == 0, whole.stderr
+    staged = json.loads(whole.stdout)
+    assert (staged["slot"], staged["chunk"], staged["writes"]) == ("B", 1048576, 1)
+
+
+def test_an_image_that_fills_its_slot_is_taken_and_one_byte_more_is_refused(tmp_path):
+    """The largest image lib/image allows: a payload of the slot size - 256 bytes (check 9 of
+    image.h), so the file is exactly one slot and its last byte the slot's last byte. factory
+    and stage take it; the in-memory validation reads up to that byte. A file one byte larger
+    is refused before a flash file is made."""
+    full_payload = image_format.HOST_SLOT_SIZE - image_format.HEADER_SIZE
+    full = image(tmp_path, "a", size=full_payload)
+    assert full.stat().st_size == image_format.HOST_SLOT_SIZE
+    flash = tmp_path / "flash.bin"
+
+    done = run("factory", "--flash-file", flash, "--no-wait", full)
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert (out["status"], out["slot"], out["event"], out["image_size"]) == (
+        "ok", "A", "adopt", image_format.HOST_SLOT_SIZE)
+    staged = run("stage", "--flash-file", flash, "--no-wait",
+                 image(tmp_path, "b", size=full_payload, version="1.1.0"))
+    assert staged.returncode == 0, staged.stderr
+    out = json.loads(staged.stdout)
+    assert (out["slot"], out["address"], out["image_size"]) == (
+        "B", 0x102000, image_format.HOST_SLOT_SIZE)
+    assert [slot["state"] for slot in flash_decoder.describe(flash.read_bytes())["slots"]] == [
+        "confirmed", "trial"]
+
+    larger = tmp_path / "larger.img"
+    larger.write_bytes(full.read_bytes() + b"\xff")
+    other = tmp_path / "other.bin"
+    refused = run("factory", "--flash-file", other, "--no-wait", larger)
+    assert refused.returncode == 1
+    assert f"{larger} is larger than a slot (1048576 bytes)" in refused.stderr
+    assert not other.exists()
+
+
+def test_stage_on_a_flash_without_a_record_names_slot_b(tmp_path):
+    """Without --address, stage names the slot that is not CONFIRMED. A flash without a record
+    has no CONFIRMED slot, and stage then names slot B, the slot of an update, as it does after
+    a factory. lib/boot begins no write without a record, so the slot shows only in the refusal,
+    and the flash is left alone."""
+    flash = tmp_path / "flash.bin"
+    flash.write_bytes(b"\xff" * flash_decoder.SIZE)
+    refused = run("stage", "--flash-file", flash, "--no-wait", image(tmp_path, "b"))
+    assert refused.returncode == 2, refused.stderr
+    out = json.loads(refused.stdout)
+    assert (out["reason"], out["detail"]) == ("lib/boot's slot writer refused or failed",
+                                              "state at address 0x102000, writer idle")
+    assert flash.read_bytes() == b"\xff" * flash_decoder.SIZE
+
+
 def test_usage_errors_and_a_missing_flash(tmp_path):
     assert run().returncode == 1
     assert run("nonsense").returncode == 1

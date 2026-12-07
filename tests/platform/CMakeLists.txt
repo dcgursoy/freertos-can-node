@@ -123,8 +123,10 @@ set_tests_properties(platform_posix_flash PROPERTIES
     LABELS "platform" TIMEOUT 120 ENVIRONMENT "${_fcn_sanitizer_env}")
 
 # What fcn_boot and fcn_flash share (boot_host.h) on the host's layout: its target is the host's,
-# and the host's names are platform/common's functions.
+# the host's names are platform/common's functions, and the log is appended to its file
+# (mkstemp() needs _POSIX_C_SOURCE).
 add_executable(test_boot_host test_boot_host.c)
+target_compile_definitions(test_boot_host PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(test_boot_host PRIVATE fcn_boot_host unity)
 fcn_target_defaults(test_boot_host NO_COVERAGE)
 add_test(NAME platform_boot_host COMMAND test_boot_host)

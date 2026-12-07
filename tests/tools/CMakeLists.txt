@@ -57,6 +57,18 @@ target_link_options(fcn_boot_taken PRIVATE -Wl,--wrap=fexecve)
 set_target_properties(fcn_boot_taken PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 fcn_target_defaults(fcn_boot_taken NO_COVERAGE)
 
+# fcn_boot_changed: the bootloader (the same boot_main.c as fcn_boot) whose jump first changes
+# one byte of the flash file, as another process can between the validation and the copy
+# (boot_changed.c, by -Wl,--wrap=memfd_create), for tests/python/test_boot_jump.py: the copy's
+# digest no longer matches the header, and nothing is started.
+add_executable(fcn_boot_changed "${CMAKE_SOURCE_DIR}/platform/posix/boot_main.c" boot_changed.c)
+target_compile_definitions(fcn_boot_changed PRIVATE _GNU_SOURCE FCN_VERSION="${PROJECT_VERSION}")
+target_link_libraries(fcn_boot_changed PRIVATE fcn_boot_host fcn_build_id)
+target_link_options(fcn_boot_changed PRIVATE -Wl,--wrap=memfd_create)
+set_target_properties(fcn_boot_changed PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+fcn_target_defaults(fcn_boot_changed NO_COVERAGE)
+
 # Everything below is a held program (fcn_boot_held, fcn_flash_held, fcn_node_held,
 # fcn_payload_crash_held). The system tests run them from the release and asan builds only
 # (scripts/test-system.sh, its first two runs: tests/system/test_boot.py and test_held_ends.py);
