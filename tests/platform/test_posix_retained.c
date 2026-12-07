@@ -873,9 +873,22 @@ static void test_a_mapping_keeps_the_lock_after_its_descriptor_is_closed(void)
     TEST_ASSERT_EQUAL_INT(LOCKED, lock_from_another_process());
 }
 
+/* The lowest descriptor not open: the one the next open() gets, as POSIX gives an open the
+ * lowest number free. A call that leaves a descriptor open changes it; this test has one thread,
+ * so nothing else does. */
+static int lowest_free_descriptor(void)
+{
+    const int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+
+    TEST_ASSERT_TRUE(fd >= 0);
+    TEST_ASSERT_EQUAL_INT(0, close(fd));
+    return fd;
+}
+
 /* The description the cell is mapped through (posix_file.h): a second one of the same file, not
  * the locked one, so that the lock of the first conflicts with a lock on it; and none once the
- * path names another file (one renamed over it since the locked open) or nothing. */
+ * path names another file (one renamed over it since the locked open) or nothing, nor once the
+ * locked descriptor cannot be inspected; a description opened on the way is closed again. */
 static void test_the_mapping_goes_through_a_second_description_of_the_same_file_only(void)
 {
     const plat_retained_cell_t cell = make_cell((uint32_t)PLAT_RESET_POWER_ON, 0U);
@@ -903,9 +916,19 @@ static void test_the_mapping_goes_through_a_second_description_of_the_same_file_
     TEST_ASSERT_TRUE(new_file >= 0);
     TEST_ASSERT_EQUAL_INT(0, close(new_file));
     TEST_ASSERT_EQUAL_INT(0, rename(other, s_path));
+
+    const int free_fd = lowest_free_descriptor();
+
     errno = 0;
     TEST_ASSERT_EQUAL_INT(-1, posix_file_open_for_mapping(s_path, locked));
     TEST_ASSERT_EQUAL_INT(ESTALE, errno);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(free_fd, lowest_free_descriptor(), "ESTALE left one open");
+
+    /* The locked descriptor cannot be inspected: the path's file was opened, and is closed. */
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT(-1, posix_file_open_for_mapping(s_path, -1));
+    TEST_ASSERT_EQUAL_INT(EBADF, errno);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(free_fd, lowest_free_descriptor(), "EBADF left one open");
 
     /* No file at the path. */
     TEST_ASSERT_EQUAL_INT(0, unlink(s_path));

@@ -117,6 +117,13 @@ target_sources(test_posix_retained PRIVATE map_keeper.c)
 add_executable(test_posix_flash test_posix_flash.c flash_script.c map_keeper.c)
 target_compile_definitions(test_posix_flash PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(test_posix_flash PRIVATE fcn_host_io unity Threads::Threads)
+# The model's calls from posix_flash.c and the status read's hold point go through the test's
+# own, which do what another thread could do at that moment: read the status inside an
+# operation, store a newer request while an operation takes one, take a request between the
+# status read's two loads. Unarmed, each only calls the real function.
+target_link_options(test_posix_flash PRIVATE -Wl,--wrap=nor_read -Wl,--wrap=nor_program
+                    -Wl,--wrap=nor_erase -Wl,--wrap=nor_arm_cut -Wl,--wrap=nor_disarm_cut
+                    -Wl,--wrap=posix_flash_test_hold_in_get_info)
 fcn_target_defaults(test_posix_flash NO_COVERAGE)
 add_test(NAME platform_posix_flash COMMAND test_posix_flash)
 set_tests_properties(platform_posix_flash PROPERTIES

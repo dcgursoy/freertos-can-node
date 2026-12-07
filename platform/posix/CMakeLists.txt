@@ -20,6 +20,7 @@ add_library(fcn_host_io STATIC
     posix_can_trace.c
     posix_file.c
     posix_flash.c
+    posix_flash_hold.c
     posix_job.c
     posix_report_limit.c
     posix_retained.c

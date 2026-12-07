@@ -832,6 +832,10 @@ void posix_flash_get_info(posix_flash_info_t *out)
      * it was cleared (see THE REQUEST WORD). A request not yet taken is what the next operation
      * will arm. */
     const uint64_t request = atomic_load(&s_request);
+
+    /* Where an operation can take the request between the loads (posix_flash.h). */
+    posix_flash_test_hold_in_get_info();
+
     const uint64_t cut = atomic_load(&s_published);
     const uint64_t word = ((request & REQUEST_PRESENT) != 0ULL) ? request : cut;
 

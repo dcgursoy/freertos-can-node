@@ -11,7 +11,10 @@
  * lib/flash's model gives for its seed on a copy, takes the retained cell with it, and leaves
  * both files free for the next process while copies of its descriptors and mappings outlive the
  * one that ended; a process killed with both files open, which leaves them free while its
- * mappings outlive it; and the commands served by another thread while operations run (also run
+ * mappings outlive it; the request word's promises at the moments where another thread can
+ * come in (a status read inside an operation, a newer request stored while an operation takes
+ * one, a request taken between the status read's two loads), each made to come exactly then by
+ * link-time wraps; and the commands served by another thread while operations run (also run
  * under ThreadSanitizer).
  *
  * A test that needs a process to end plays the bench: it forks, the child opens the flash and
@@ -72,6 +75,17 @@ static uint8_t s_file[DEVICE_SIZE];
 static uint8_t s_expect[DEVICE_SIZE];
 static uint8_t s_before[DEVICE_SIZE];
 static atomic_uint s_power_losses; /* calls of the test's power-loss function */
+
+/* The link-time wraps' orders and what they did (in the middle of an operation, below). */
+static atomic_bool s_snapshot_armed; /* read the status in the next call of the model */
+static atomic_uint s_snapshots;
+static posix_flash_info_t s_snapshot;
+static atomic_bool s_inject_armed; /* store s_inject in the next arm or disarm of the model */
+static posix_flash_cut_t s_inject;
+static atomic_uint s_injections;
+static atomic_bool s_take_armed; /* run a read at the next hold point of the status read */
+static atomic_uint s_takes;
+static flash_status_t s_take_status;
 
 static const char *at(const char *what, long value)
 {
@@ -134,6 +148,12 @@ void setUp(void)
     (void)unlink(s_cell);
     (void)unlink(s_stderr);
     atomic_store(&s_power_losses, 0U);
+    atomic_store(&s_snapshot_armed, false);
+    atomic_store(&s_snapshots, 0U);
+    atomic_store(&s_inject_armed, false);
+    atomic_store(&s_injections, 0U);
+    atomic_store(&s_take_armed, false);
+    atomic_store(&s_takes, 0U);
     posix_flash_set_wait(NULL);
     posix_flash_set_power_loss(survive_power_loss);
 }
@@ -574,6 +594,40 @@ static void test_the_close_frees_the_file_while_another_process_still_maps_it(vo
     TEST_ASSERT_EQUAL_INT(pid, waitpid(pid, &status, 0));
 }
 
+/* The lowest descriptor not open: the one the next open() gets, as POSIX gives an open the
+ * lowest number free. A call that leaves a descriptor open changes it; this test has one thread
+ * here, so nothing else does. */
+static int lowest_free_descriptor(void)
+{
+    const int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+
+    TEST_ASSERT_TRUE(fd >= 0);
+    TEST_ASSERT_EQUAL_INT(0, close(fd));
+    return fd;
+}
+
+/* A file refused for its size leaves nothing open (posix_flash.h): no descriptor, and no lock.
+ * A lock left behind would keep another process out, and this one too once the file has the
+ * right size: the open would find the file "in use". */
+static void test_a_file_refused_for_its_size_is_left_closed_and_unlocked(void)
+{
+    (void)memset(s_before, 0x5A, 4096U);
+    write_file(s_path, s_before, 4096U);
+
+    const int free_fd = lowest_free_descriptor();
+
+    TEST_ASSERT_FALSE(posix_flash_open(s_path, &FAST, s_error, sizeof(s_error)));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(s_error, " has 4096 bytes"), s_error);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(free_fd, lowest_free_descriptor(), "a descriptor was left open");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, lock_from_another_process(s_path), "the lock was kept");
+
+    /* The same file, grown to the right size, opens. */
+    TEST_ASSERT_EQUAL_INT(0, truncate(s_path, (off_t)DEVICE_SIZE));
+    open_flash(&FAST);
+    TEST_ASSERT_NOT_NULL(plat_flash_device());
+    TEST_ASSERT_FALSE(flash_info().created);
+}
+
 /* ------------------------------------------------------------------------- the cut syntax */
 
 static void test_a_cut_is_written_n_or_n_colon_seed(void)
@@ -669,6 +723,38 @@ static void test_the_device_follows_flash_h_and_counts_what_it_did(void)
     TEST_ASSERT_EQUAL_UINT32(2U, counted.max_sector_erases);
     read_file();
     TEST_ASSERT_EACH_EQUAL_HEX8(0xFFU, s_file, DEVICE_SIZE);
+}
+
+/* Each area counts the erases of its own sectors: those on both sides of each boundary of the
+ * table, the first and the last sector of every area, once each. */
+static void test_each_area_counts_the_erases_of_its_first_and_last_sector(void)
+{
+    const plat_flash_layout_t *layout = plat_flash_layout();
+    const plat_flash_area_t areas[] = {layout->meta, layout->slot[0], layout->slot[1]};
+
+    open_flash(&FAST);
+
+    const flash_dev_t *dev = plat_flash_device();
+
+    for (uint32_t i = 0U; i < 3U; i++) {
+        const uint32_t first = areas[i].offset;
+        const uint32_t last = (areas[i].offset + areas[i].size) - 4096U;
+
+        TEST_ASSERT_EQUAL_INT_MESSAGE(FLASH_OK, dev->erase(dev->ctx, first),
+                                      at("sector", (long)first));
+        TEST_ASSERT_EQUAL_INT_MESSAGE(FLASH_OK, dev->erase(dev->ctx, last),
+                                      at("sector", (long)last));
+    }
+
+    const posix_flash_info_t counted = flash_info();
+
+    TEST_ASSERT_EQUAL_UINT64(6U, counted.erases);
+    TEST_ASSERT_EQUAL_UINT32(2U, counted.erases_meta);
+    TEST_ASSERT_EQUAL_UINT32(2U, counted.erases_slot[0]);
+    TEST_ASSERT_EQUAL_UINT32(2U, counted.erases_slot[1]);
+    TEST_ASSERT_EQUAL_UINT32(1U, counted.max_sector_erases);
+    TEST_ASSERT_NOT_NULL(
+        strstr(exchange("k1 flash.status"), " erases_meta=2 erases_slot_a=2 erases_slot_b=2 "));
 }
 
 /* The wait function, set as the node sets one: called until the time has passed. */
@@ -798,6 +884,43 @@ static void test_flash_cut_arms_a_cut_and_the_status_counts_it_down(void)
         strstr(exchange("c10 flash.status"), " cut=armed cut_in=2147483646 cut_seed=4294967295"));
 }
 
+/* A cut armed but not yet taken by an operation when the flash is closed is not armed in the
+ * next run, with a file or without: posix_flash.h counts a cut, and the status, from
+ * posix_flash_open(). Left armed, it would cut an operation of a run that never asked for it. */
+static void test_a_cut_not_taken_before_the_close_is_not_armed_in_the_next_run(void)
+{
+    const posix_flash_cut_t cut = {1U, 5U};
+
+    open_flash(&FAST);
+    EXPECT_TIMED_OK("j1 flash.cut 3:9", "j1 ok cut=armed cut_in=3 cut_seed=9");
+    posix_flash_close();
+
+    open_flash(&FAST);
+
+    const flash_dev_t *dev = plat_flash_device();
+
+    TEST_ASSERT_EQUAL_UINT32(0U, flash_info().cut_in);
+    TEST_ASSERT_NOT_NULL(strstr(exchange("j2 flash.status"), " cut=none cut_in=0 cut_seed=0"));
+
+    for (uint32_t i = 0U; i < 4U; i++) {
+        TEST_ASSERT_EQUAL_INT(FLASH_OK, dev->erase(dev->ctx, 0U));
+    }
+
+    TEST_ASSERT_EQUAL_UINT32(0U, atomic_load(&s_power_losses));
+    TEST_ASSERT_EQUAL_UINT32(0U, flash_info().cut_in);
+
+    /* Armed by the function, then a run without a file, then one with it again. */
+    posix_flash_arm_cut(&cut);
+    posix_flash_close();
+    TEST_ASSERT_TRUE(posix_flash_open(NULL, NULL, s_error, sizeof(s_error)));
+    TEST_ASSERT_EQUAL_UINT32(0U, flash_info().cut_in);
+    TEST_ASSERT_EQUAL_UINT32(0U, flash_info().cut_seed);
+    posix_flash_close();
+    open_flash(&FAST);
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, plat_flash_device()->erase(NULL, 0U));
+    TEST_ASSERT_EQUAL_UINT32(0U, atomic_load(&s_power_losses));
+}
+
 static void test_a_wrong_flash_command_is_refused_with_its_usage(void)
 {
     open_flash(&FAST);
@@ -811,6 +934,14 @@ static void test_a_wrong_flash_command_is_refused_with_its_usage(void)
                  "not 'on' (usage: flash.cut N[:SEED] | flash.cut off)");
     EXPECT_REPLY("d5 flash.cut 1234567890123456789012345678901234567890",
                  "d5 err usage: flash.cut N[:SEED] | flash.cut off");
+    /* The longest word the command takes, 31 characters, reaches the parser whole; one of 32,
+     * the size of its buffer, is refused for its length although it would parse. */
+    EXPECT_REPLY("d5a flash.cut 1234567890123456789012345678901",
+                 "d5a err a cut is N[:SEED], N from 1 to 2147483647 and SEED from 0 to 4294967295, "
+                 "not '1234567890123456789012345678901' (usage: flash.cut N[:SEED] | flash.cut "
+                 "off)");
+    EXPECT_REPLY("d5b flash.cut 00000000000000000000000000000003",
+                 "d5b err usage: flash.cut N[:SEED] | flash.cut off");
     EXPECT_REPLY("d6 flash.status now", "d6 err usage: flash.status");
     EXPECT_REPLY("d7 flash.erase", "d7 err unknown command 'flash.erase' (flash.status, flash.cut "
                                    "N[:SEED]|off)");
@@ -1068,6 +1199,219 @@ static void test_a_killed_process_leaves_both_files_free_while_mappings_of_them_
     TEST_ASSERT_TRUE(map_keeper_end(&keeper));
 }
 
+/* --------------------------------------------------------- in the middle of an operation */
+
+/* The calls of the model from posix_flash.c, and the status read's hold point
+ * (posix_flash_test_hold_in_get_info()), come here by -Wl,--wrap (the linker's convention fixes
+ * the names). Armed, each does once what another thread can do at that moment: the thread that
+ * serves simulation control reads the status or stores a request, the operating thread takes a
+ * request. Done here, on this thread, it comes exactly there and without chance. Unarmed, each
+ * only calls the real function. The hold point is reached from the serving thread of the
+ * threaded test as well, so the orders are atomics. */
+flash_status_t __real_nor_read(nor_t *nor, uint32_t addr, uint8_t *dst, uint32_t len);
+flash_status_t __wrap_nor_read(nor_t *nor, uint32_t addr, uint8_t *dst, uint32_t len);
+flash_status_t __real_nor_program(nor_t *nor, uint32_t addr, const uint8_t *src, uint32_t len);
+flash_status_t __wrap_nor_program(nor_t *nor, uint32_t addr, const uint8_t *src, uint32_t len);
+flash_status_t __real_nor_erase(nor_t *nor, uint32_t addr);
+flash_status_t __wrap_nor_erase(nor_t *nor, uint32_t addr);
+void __real_nor_arm_cut(nor_t *nor, uint32_t operation, uint32_t position, uint32_t seed);
+void __wrap_nor_arm_cut(nor_t *nor, uint32_t operation, uint32_t position, uint32_t seed);
+void __real_nor_disarm_cut(nor_t *nor);
+void __wrap_nor_disarm_cut(nor_t *nor);
+void __real_posix_flash_test_hold_in_get_info(void);
+void __wrap_posix_flash_test_hold_in_get_info(void);
+
+/* Inside an operation, after it took the request and before it published its counters. */
+static void snapshot_if_armed(void)
+{
+    if (atomic_exchange(&s_snapshot_armed, false)) {
+        posix_flash_get_info(&s_snapshot);
+        (void)atomic_fetch_add(&s_snapshots, 1U);
+    }
+}
+
+flash_status_t __wrap_nor_read(nor_t *nor, uint32_t addr, uint8_t *dst, uint32_t len)
+{
+    snapshot_if_armed();
+    return __real_nor_read(nor, addr, dst, len);
+}
+
+flash_status_t __wrap_nor_program(nor_t *nor, uint32_t addr, const uint8_t *src, uint32_t len)
+{
+    snapshot_if_armed();
+    return __real_nor_program(nor, addr, src, len);
+}
+
+flash_status_t __wrap_nor_erase(nor_t *nor, uint32_t addr)
+{
+    snapshot_if_armed();
+    return __real_nor_erase(nor, addr);
+}
+
+/* Inside the take of a request, after the operation read the word and before it cleared it. */
+static void inject_if_armed(void)
+{
+    if (atomic_exchange(&s_inject_armed, false)) {
+        posix_flash_arm_cut(&s_inject);
+        (void)atomic_fetch_add(&s_injections, 1U);
+    }
+}
+
+void __wrap_nor_arm_cut(nor_t *nor, uint32_t operation, uint32_t position, uint32_t seed)
+{
+    __real_nor_arm_cut(nor, operation, position, seed);
+    inject_if_armed();
+}
+
+void __wrap_nor_disarm_cut(nor_t *nor)
+{
+    __real_nor_disarm_cut(nor);
+    inject_if_armed();
+}
+
+/* Between the status read's load of the request and its load of the published cut. */
+void __wrap_posix_flash_test_hold_in_get_info(void)
+{
+    if (atomic_exchange(&s_take_armed, false)) {
+        const flash_dev_t *dev = plat_flash_device();
+        uint8_t unit[8];
+
+        s_take_status = (dev != NULL) ? dev->read(dev->ctx, 0U, unit, sizeof(unit)) : FLASH_E_RANGE;
+        (void)atomic_fetch_add(&s_takes, 1U);
+    }
+
+    __real_posix_flash_test_hold_in_get_info();
+}
+
+/* What the status read inside the operation saw: the `n`-th such read, and its cut. */
+static void expect_snapshot(uint32_t n, uint32_t cut_in, uint32_t cut_seed)
+{
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(n, atomic_load(&s_snapshots), at("snapshot", (long)n));
+    TEST_ASSERT_TRUE_MESSAGE(s_snapshot.open, at("snapshot", (long)n));
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(cut_in, s_snapshot.cut_in, at("snapshot", (long)n));
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(cut_seed, s_snapshot.cut_seed, at("snapshot", (long)n));
+    TEST_ASSERT_FALSE_MESSAGE(s_snapshot.cut_fired, at("snapshot", (long)n));
+}
+
+/* THE REQUEST WORD (posix_flash.c): a status read sees a request either still in the word or
+ * already published, never neither. Here it comes inside each kind of operation, after the
+ * operation took the request and before the operation published its counters, as a status read
+ * of the serving thread can: it sees the cut just armed and not yet counted down, and after
+ * "flash.cut off" none. */
+static void test_a_status_read_inside_an_operation_sees_the_cut_it_took(void)
+{
+    uint8_t unit[8] = {0U};
+
+    open_flash(&FAST);
+
+    const flash_dev_t *dev = plat_flash_device();
+
+    EXPECT_TIMED_OK("g1 flash.cut 3:9", "g1 ok cut=armed cut_in=3 cut_seed=9");
+    atomic_store(&s_snapshot_armed, true);
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, dev->read(dev->ctx, 0U, unit, sizeof(unit)));
+    expect_snapshot(1U, 3U, 9U);
+
+    EXPECT_TIMED_OK("g2 flash.cut 5:1", "g2 ok cut=armed cut_in=5 cut_seed=1");
+    atomic_store(&s_snapshot_armed, true);
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, dev->program(dev->ctx, 0U, unit, sizeof(unit)));
+    expect_snapshot(2U, 5U, 1U);
+
+    EXPECT_TIMED_OK("g3 flash.cut 4:2", "g3 ok cut=armed cut_in=4 cut_seed=2");
+    atomic_store(&s_snapshot_armed, true);
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, dev->erase(dev->ctx, 0x1000U));
+    expect_snapshot(3U, 4U, 2U);
+
+    EXPECT_TIMED_OK("g4 flash.cut off", "g4 ok cut=none");
+    atomic_store(&s_snapshot_armed, true);
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, dev->erase(dev->ctx, 0x1000U));
+    expect_snapshot(4U, 0U, 0U);
+    TEST_ASSERT_EQUAL_UINT32(0U, atomic_load(&s_power_losses));
+}
+
+/* The newest request wins (THE REQUEST WORD): one stored while an operation takes an older one,
+ * after the operation read the word and before it cleared it, as the serving thread can, stays
+ * for the next operation. Here it is stored inside the model's disarm, and then inside its arm:
+ * the status shows the newer request, and the newer cut is the one that fires. */
+static void test_a_cut_armed_while_an_operation_takes_an_older_one_wins(void)
+{
+    const posix_flash_cut_t older = {5U, 1U};
+    uint8_t unit[8] = {0U};
+
+    open_flash(&FAST);
+
+    const flash_dev_t *dev = plat_flash_device();
+
+    /* A cut stored while the operation takes "off". */
+    EXPECT_TIMED_OK("h1 flash.cut off", "h1 ok cut=none");
+    s_inject = (posix_flash_cut_t){2U, 6U};
+    atomic_store(&s_inject_armed, true);
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, dev->read(dev->ctx, 0U, unit, sizeof(unit)));
+    TEST_ASSERT_EQUAL_UINT32(1U, atomic_load(&s_injections));
+    TEST_ASSERT_EQUAL_UINT32(2U, flash_info().cut_in);
+    TEST_ASSERT_NOT_NULL(strstr(exchange("h2 flash.status"), " cut=armed cut_in=2 cut_seed=6"));
+
+    EXPECT_TIMED_OK("h3 flash.cut off", "h3 ok cut=none");
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, dev->read(dev->ctx, 0U, unit, sizeof(unit)));
+    TEST_ASSERT_EQUAL_UINT32(0U, flash_info().cut_in);
+
+    /* A cut stored while the operation takes an older cut. */
+    posix_flash_arm_cut(&older);
+    s_inject = (posix_flash_cut_t){3U, 7U};
+    atomic_store(&s_inject_armed, true);
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, dev->read(dev->ctx, 0U, unit, sizeof(unit)));
+    TEST_ASSERT_EQUAL_UINT32(2U, atomic_load(&s_injections));
+    TEST_ASSERT_EQUAL_UINT32(3U, flash_info().cut_in);
+    TEST_ASSERT_EQUAL_UINT32(7U, flash_info().cut_seed);
+    TEST_ASSERT_NOT_NULL(strstr(exchange("h4 flash.status"), " cut=armed cut_in=3 cut_seed=7"));
+
+    /* The newer cut fires: in the third program, not the fifth. */
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, dev->program(dev->ctx, 0x2000U, unit, sizeof(unit)));
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, dev->program(dev->ctx, 0x2008U, unit, sizeof(unit)));
+    TEST_ASSERT_EQUAL_UINT32(0U, atomic_load(&s_power_losses));
+    TEST_ASSERT_EQUAL_INT(FLASH_E_POWER_LOST, dev->program(dev->ctx, 0x2010U, unit, sizeof(unit)));
+    TEST_ASSERT_EQUAL_UINT32(1U, atomic_load(&s_power_losses));
+}
+
+/* The status read's half of THE REQUEST WORD: it loads the request before the published cut, so
+ * a request that an operation takes between the two loads, as the operating thread can at any
+ * moment, is seen in its published form. Here an operation takes it exactly there: a cut armed
+ * over none, a cut armed over another, and "off" over an armed cut, the last in the reply to
+ * flash.status. Each time the read ran (it counts) and so took the request. */
+static void test_a_status_read_while_an_operation_takes_the_request_sees_it(void)
+{
+    const posix_flash_cut_t first = {7U, 3U};
+    const posix_flash_cut_t second = {11U, 5U};
+
+    open_flash(&FAST);
+
+    posix_flash_arm_cut(&first);
+    atomic_store(&s_take_armed, true);
+    posix_flash_info_t seen = flash_info();
+
+    TEST_ASSERT_EQUAL_UINT32(1U, atomic_load(&s_takes));
+    TEST_ASSERT_EQUAL_INT(FLASH_OK, s_take_status);
+    TEST_ASSERT_EQUAL_UINT64(1U, flash_info().reads);
+    TEST_ASSERT_EQUAL_UINT32(7U, seen.cut_in);
+    TEST_ASSERT_EQUAL_UINT32(3U, seen.cut_seed);
+
+    posix_flash_arm_cut(&second);
+    atomic_store(&s_take_armed, true);
+    seen = flash_info();
+    TEST_ASSERT_EQUAL_UINT32(2U, atomic_load(&s_takes));
+    TEST_ASSERT_EQUAL_UINT64(2U, flash_info().reads);
+    TEST_ASSERT_EQUAL_UINT32(11U, seen.cut_in);
+    TEST_ASSERT_EQUAL_UINT32(5U, seen.cut_seed);
+
+    EXPECT_TIMED_OK("i1 flash.cut off", "i1 ok cut=none");
+    atomic_store(&s_take_armed, true);
+
+    const char *reply = exchange("i2 flash.status");
+
+    TEST_ASSERT_EQUAL_UINT32(3U, atomic_load(&s_takes));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(reply, " reads=3 "), reply);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(reply, " cut=none cut_in=0 cut_seed=0"), reply);
+}
+
 /* ------------------------------------------------------------------ from another thread */
 
 static atomic_bool s_serving;
@@ -1186,16 +1530,22 @@ int main(void)
     RUN_TEST(test_a_lock_released_while_the_file_stays_open_lets_another_process_take_it);
     RUN_TEST(test_nothing_stored_after_the_file_is_given_up_reaches_the_file);
     RUN_TEST(test_the_close_frees_the_file_while_another_process_still_maps_it);
+    RUN_TEST(test_a_file_refused_for_its_size_is_left_closed_and_unlocked);
     RUN_TEST(test_a_cut_is_written_n_or_n_colon_seed);
     RUN_TEST(test_the_device_follows_flash_h_and_counts_what_it_did);
+    RUN_TEST(test_each_area_counts_the_erases_of_its_first_and_last_sector);
     RUN_TEST(test_an_operation_waits_through_the_wait_function_until_its_time_has_passed);
     RUN_TEST(test_flash_status_names_every_count);
     RUN_TEST(test_flash_cut_arms_a_cut_and_the_status_counts_it_down);
+    RUN_TEST(test_a_cut_not_taken_before_the_close_is_not_armed_in_the_next_run);
     RUN_TEST(test_a_wrong_flash_command_is_refused_with_its_usage);
     RUN_TEST(test_a_cut_from_simulation_control_tears_what_the_model_tears);
     RUN_TEST(test_a_cut_ends_the_process_as_a_power_loss_with_the_models_tear);
     RUN_TEST(test_a_cut_leaves_both_files_free_while_mappings_of_them_outlive_the_process);
     RUN_TEST(test_a_killed_process_leaves_both_files_free_while_mappings_of_them_outlive_it);
+    RUN_TEST(test_a_status_read_inside_an_operation_sees_the_cut_it_took);
+    RUN_TEST(test_a_cut_armed_while_an_operation_takes_an_older_one_wins);
+    RUN_TEST(test_a_status_read_while_an_operation_takes_the_request_sees_it);
     RUN_TEST(test_commands_from_another_thread_reach_the_operations);
 
     const int status = UNITY_END();

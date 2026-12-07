@@ -205,4 +205,16 @@ void posix_flash_unlock(void);
 /** What the flash counted so far. Any thread. */
 void posix_flash_get_info(posix_flash_info_t *out);
 
+/**
+ * Test-only hold point of posix_flash_get_info(); it does nothing. The status read calls it
+ * between its two loads of the cut: after the load of a request not yet taken, before the load
+ * of the published cut. A test program links with
+ * -Wl,--wrap=posix_flash_test_hold_in_get_info to run an operation exactly there, one that takes
+ * the request and publishes it, which another thread can do at that moment
+ * (tests/platform/test_posix_flash.c). It is defined in a file of its own (posix_flash_hold.c)
+ * because the linker redirects only calls from one object file to another, never a call within
+ * posix_flash.c.
+ */
+void posix_flash_test_hold_in_get_info(void);
+
 #endif /* FCN_POSIX_FLASH_H */
