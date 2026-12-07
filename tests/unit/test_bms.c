@@ -1067,6 +1067,50 @@ static void test_the_lowest_and_highest_cell_come_with_their_index(void)
     TEST_ASSERT_EQUAL_UINT8(0U, s_pack.max_cell);
 }
 
+/* 0 mV is a plausible reading, so the summary must not take a 0 for "no cell yet": a dead cell
+ * would drop out of the lowest, and an invalid cell 0 could be named the highest. */
+static void test_a_valid_cell_at_0_mv_counts_in_the_lowest_and_highest(void)
+{
+    const bms_config_t direct = {.cell_shift = 0U, .temp_shift = 0U, .current_shift = 0U};
+    bms_sample_t s;
+
+    TEST_ASSERT_TRUE(bms_cell_plausible(0U));
+
+    /* A dead cell in the middle is the lowest; the cells after it do not replace it. */
+    bms_init(&s_pack);
+    s = sample(ALL_GROUPS);
+    s.cell_mv[2] = 0U;
+    PROCESS_WITH(&direct, &s);
+    TEST_ASSERT_EQUAL_HEX8(0xFFU, s_pack.cell_valid);
+    TEST_ASSERT_EQUAL_UINT16(0U, s_pack.min_cell_mv);
+    TEST_ASSERT_EQUAL_UINT8(2U, s_pack.min_cell);
+    TEST_ASSERT_EQUAL_UINT16(3670U, s_pack.max_cell_mv);
+    TEST_ASSERT_EQUAL_UINT8(7U, s_pack.max_cell);
+    TEST_ASSERT_EQUAL_UINT32(29080U - 3620U, s_pack.pack_mv);
+
+    /* Every valid cell at 0 mV with cell 0 invalid: both extremes are cell 1, the lowest valid
+     * index of equal cells, never the invalid cell 0 and never the last cell. */
+    s = sample(BMS_SAMPLE_CELLS);
+    for (uint32_t i = 0U; i < BMS_CELLS; i++) {
+        s.cell_mv[i] = 0U;
+    }
+    s.cell_invalid = 0x01U;
+    PROCESS_WITH(&direct, &s);
+    TEST_ASSERT_EQUAL_HEX8(0xFEU, s_pack.cell_valid);
+    TEST_ASSERT_EQUAL_UINT16(0U, s_pack.min_cell_mv);
+    TEST_ASSERT_EQUAL_UINT8(1U, s_pack.min_cell);
+    TEST_ASSERT_EQUAL_UINT16(0U, s_pack.max_cell_mv);
+    TEST_ASSERT_EQUAL_UINT8(1U, s_pack.max_cell);
+
+    /* The same with cells 0 to 2 invalid: cell 3. */
+    s.sequence = s_sequence++;
+    s.cell_invalid = 0x07U;
+    PROCESS_WITH(&direct, &s);
+    TEST_ASSERT_EQUAL_HEX8(0xF8U, s_pack.cell_valid);
+    TEST_ASSERT_EQUAL_UINT8(3U, s_pack.min_cell);
+    TEST_ASSERT_EQUAL_UINT8(3U, s_pack.max_cell);
+}
+
 static void test_the_fault_ends_when_every_channel_is_valid_again(void)
 {
     bms_sample_t s;
@@ -1394,6 +1438,7 @@ int main(void)
     RUN_TEST(test_each_group_is_filtered_with_its_own_shift);
     RUN_TEST(test_the_pack_voltage_is_the_sum_of_the_valid_cells);
     RUN_TEST(test_the_lowest_and_highest_cell_come_with_their_index);
+    RUN_TEST(test_a_valid_cell_at_0_mv_counts_in_the_lowest_and_highest);
     RUN_TEST(test_the_fault_ends_when_every_channel_is_valid_again);
     RUN_TEST(test_lost_samples_are_counted_from_gaps_in_the_sequence);
     RUN_TEST(test_updates_and_stamp_follow_every_sample);
