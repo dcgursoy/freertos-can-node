@@ -153,6 +153,11 @@ bool posix_can_set_start_fault(const char *name);
 /** Stop the hardware thread and close the transport. Call after the scheduler has ended. */
 void posix_can_stop(void);
 
+/** Most frames the hardware thread takes from the transport in one pass, so that a sender
+ *  flooding the transport cannot keep it reading: the model advances once per pass whatever
+ *  arrives. What is left stays in the socket for the next pass, which follows at once. */
+#define POSIX_CAN_TRANSPORT_READS_PER_PASS 256U
+
 /** Exit status of a node whose CAN transport went away while it ran (the SocketCAN interface
  *  was deleted): the node stopped in an orderly way and wrote its statistics. An interface
  *  that only went down does not stop the node. */

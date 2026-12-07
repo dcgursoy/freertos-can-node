@@ -105,11 +105,6 @@
 /* State events fill the event FIFO only up to here; the rest is kept for transmit outcomes. */
 #define STATE_EVENT_LIMIT (EVENT_RING_ENTRIES - PLAT_CAN_TX_MAILBOXES)
 
-/* Most frames taken from the transport in one pass of the hardware thread, so that a sender
- * flooding the transport cannot keep the thread reading: the model advances once per pass
- * whatever arrives. What is left stays in the socket for the next pass, which follows at once. */
-#define TRANSPORT_READS_PER_PASS 256U
-
 /* After the first transport failure is logged, the next report waits at least this long. */
 #define TRANSPORT_REPORT_INTERVAL_NS 1000000000ULL
 
@@ -167,7 +162,7 @@ static posix_report_limit_t s_failure_reports;
 /* Hardware thread only: the frames read from the transport at the start of the current pass,
  * before its time was read, and whether the last read failed. The model gets them later in the
  * pass, with the pass's time (hardware_main). */
-static can_frame_t s_received[TRANSPORT_READS_PER_PASS];
+static can_frame_t s_received[POSIX_CAN_TRANSPORT_READS_PER_PASS];
 static uint32_t s_received_count;
 static bool s_receive_failed;
 
@@ -610,14 +605,15 @@ static void serve_driver(uint32_t commands, uint64_t now_ns)
     }
 }
 
-/* Take what the transport has into s_received, up to TRANSPORT_READS_PER_PASS frames. */
+/* Take what the transport has into s_received, up to POSIX_CAN_TRANSPORT_READS_PER_PASS frames
+ * (posix_platform.h). */
 static void read_transport(void)
 {
     int result = 0;
 
     s_received_count = 0U;
 
-    while (s_received_count < TRANSPORT_READS_PER_PASS) {
+    while (s_received_count < POSIX_CAN_TRANSPORT_READS_PER_PASS) {
         result = s_backend.recv(&s_backend, &s_received[s_received_count]);
 
         if (result != 1) {

@@ -91,6 +91,12 @@ logs: the first with a count of 1, then at least one more, each with more than o
   (`transport_error`), prints `fcn_node: the CAN transport <spec> went away: <reason>`, and
   exits with status 74.
 
+The system test that deletes the interface accepts either error, whichever the kernel reports
+first. [test_posix_can.c](../tests/platform/test_posix_can.c) is linked with `-Wl,--wrap=sendto`
+and `-Wl,--wrap=recvfrom` and makes the controller's transport fail with each error in turn:
+ENETDOWN on a send is counted and the next send works, ENXIO on a send and ENODEV on a receive
+each stop the node (the program blocks SIGTERM and takes the signal itself).
+
 ## The controller model
 
 A socket delivers a frame instantly and intact. A 500 kbit/s bus carries one frame at a
@@ -290,7 +296,9 @@ different times, the second the latest, so that the mean and the largest lag dif
 largest is set by a later sample and kept when a smaller one follows. A pass that starts
 before its deadline is late for nothing; the thread has to ask to sleep from the end of its
 pass until its deadline, and not at all when the pass ended after it (`-Wl,--wrap=ppoll`;
-`test_the_wake_up_lag_is_exactly_how_late_the_test_made_the_thread`).
+`test_the_wake_up_lag_is_exactly_how_late_the_test_made_the_thread`). A pass that starts
+exactly at its deadline serves it, with a lag of 0
+(`test_a_pass_that_starts_exactly_at_its_deadline_serves_it_with_no_lag`).
 
 A stall of the node's tasks for more than 6 ticks at a stretch shows in the tick. The tick code
 ([posix_tick.c](../platform/posix/posix_tick.c)) makes up a lag of up to 6 ticks and gives up

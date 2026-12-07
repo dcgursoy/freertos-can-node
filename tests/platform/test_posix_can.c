@@ -24,15 +24,23 @@
  * own calls are not redirected, nor the trace's clock; neither is read by what is checked.)
  * It is the real clock unless a test holds it; then the test alone decides what each of those
  * readings is, which makes the host's lateness figures exact. The test's own waits always use
- * the real clock. The thread's sleep (--wrap=ppoll) is seen by the test as well.
+ * the real clock. The thread's sleep (--wrap=ppoll) is seen by the test as well, and so are the
+ * transport's sends and receives (--wrap=sendto, --wrap=recvfrom), which a test can make fail.
+ *
+ * A transport that is gone stops the node with a SIGTERM to the process. The program blocks
+ * SIGTERM in every thread (main(), before the first thread starts), so that the signal stays
+ * pending for the test to take instead of ending the program.
  */
+#include <errno.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 
 #include "can/can_bits.h"
@@ -79,6 +87,12 @@ static _Atomic uint64_t s_pass_run_ns;
  * stop the controller, and tearDown() starts it afresh. */
 static _Thread_local bool s_pass_begun;
 
+/* Per thread, on the real clock as on the held one: whether its next reading of the clock is the
+ * first since its last ppoll(), which in the hardware thread is the time of its next pass. */
+static _Thread_local bool s_pass_time_next;
+
+static void at_the_time_of_a_pass(uint64_t pass_ns);
+
 uint64_t __wrap_posix_monotonic_ns(void)
 {
     uint64_t now_ns;
@@ -90,6 +104,11 @@ uint64_t __wrap_posix_monotonic_ns(void)
         now_ns = atomic_load(&s_clock_ns);
     } else {
         now_ns = atomic_load(&s_clock_ns) + atomic_load(&s_pass_run_ns);
+    }
+
+    if (s_pass_time_next) {
+        s_pass_time_next = false;
+        at_the_time_of_a_pass(now_ns);
     }
 
     return now_ns;
@@ -136,6 +155,7 @@ static void note_sleep(const struct timespec *timeout)
     /* The next reading of the clock by this thread starts its next pass. Set before the count,
      * so that a test that has seen the count also finds the next pass starting afresh. */
     s_pass_begun = false;
+    s_pass_time_next = true;
     (void)atomic_fetch_add(&s_sleeps, 1U);
 }
 
@@ -153,10 +173,110 @@ int __wrap___ppoll_chk(struct pollfd *fds, nfds_t nfds, const struct timespec *t
     return __real___ppoll_chk(fds, nfds, timeout, sigmask, fds_len);
 }
 
+/* The transport's sends and receives. The program is also linked with --wrap=sendto and
+ * --wrap=recvfrom: the UDP transport of every participant and simulation control use them. A
+ * test makes the controller's transport fail with an error of its choice: every send while
+ * s_send_error is set (a frame goes to every other slot of the bus, one sendto() each), the next
+ * receive after s_recv_error is set. The controller's transport is the one socket of the program
+ * that is none of the test's own and not simulation control's. The sockets are only looked at
+ * while an error is set: a test sets it after setUp() opened them, and clears it before
+ * tearDown() closes them. */
+ssize_t __real_sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *to,
+                      socklen_t to_len);
+ssize_t __wrap_sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *to,
+                      socklen_t to_len);
+ssize_t __real_recvfrom(int fd, void *buf, size_t len, int flags, struct sockaddr *from,
+                        socklen_t *from_len);
+ssize_t __wrap_recvfrom(int fd, void *buf, size_t len, int flags, struct sockaddr *from,
+                        socklen_t *from_len);
+ssize_t __real___recvfrom_chk(int fd, void *buf, size_t len, size_t buf_len, int flags,
+                              struct sockaddr *from, socklen_t *from_len);
+ssize_t __wrap___recvfrom_chk(int fd, void *buf, size_t len, size_t buf_len, int flags,
+                              struct sockaddr *from, socklen_t *from_len);
+
+static atomic_int s_send_error;
+static atomic_int s_recv_error;
+static _Atomic uint32_t s_sends_failed; /* the sends made to fail so far */
+
+static bool is_the_controllers_transport(int fd)
+{
+    return (fd != s_peer.fd) && (!s_witness_open || (fd != s_witness.fd)) && (fd != s_sim_client) &&
+           (fd != posix_sim_fd());
+}
+
+ssize_t __wrap_sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *to,
+                      socklen_t to_len)
+{
+    const int error = atomic_load(&s_send_error);
+
+    if ((error != 0) && is_the_controllers_transport(fd)) {
+        (void)atomic_fetch_add(&s_sends_failed, 1U);
+        errno = error;
+        return -1;
+    }
+
+    return __real_sendto(fd, buf, len, flags, to, to_len);
+}
+
+/* True, with errno set, if this receive is the one a test made fail. */
+static bool receive_made_to_fail(int fd)
+{
+    bool failed = false;
+
+    if ((atomic_load(&s_recv_error) != 0) && is_the_controllers_transport(fd)) {
+        errno = atomic_exchange(&s_recv_error, 0);
+        failed = true;
+    }
+
+    return failed;
+}
+
+ssize_t __wrap_recvfrom(int fd, void *buf, size_t len, int flags, struct sockaddr *from,
+                        socklen_t *from_len)
+{
+    return receive_made_to_fail(fd) ? -1 : __real_recvfrom(fd, buf, len, flags, from, from_len);
+}
+
+/* With _FORTIFY_SOURCE, GCC may call recvfrom by glibc's checking name (the asan build here
+ * does), as it does ppoll. */
+ssize_t __wrap___recvfrom_chk(int fd, void *buf, size_t len, size_t buf_len, int flags,
+                              struct sockaddr *from, socklen_t *from_len)
+{
+    return receive_made_to_fail(fd)
+               ? -1
+               : __real___recvfrom_chk(fd, buf, len, buf_len, flags, from, from_len);
+}
+
 /* The hold point's states: the test moves OFF -> ARMED and HELD -> RELEASED, the hardware
  * thread ARMED -> HELD and, if the test never releases it, HELD -> EXPIRED. */
 enum { HOLD_OFF, HOLD_ARMED, HOLD_HELD, HOLD_RELEASED, HOLD_EXPIRED };
 static atomic_int s_hold;
+
+/* The send at the time of a pass (at_the_time_of_a_pass()): the test moves OFF -> ARMED, the
+ * hardware thread ARMED -> SENDING -> SENT. The rest is written before SENT and read after it. */
+enum { PASS_SEND_OFF, PASS_SEND_ARMED, PASS_SEND_SENDING, PASS_SEND_SENT };
+static atomic_int s_pass_send;
+static uint64_t s_pass_send_ns; /* the real time right before the send, after the pass's time */
+static bool s_pass_send_heard;  /* whether the witness, and so the controller, has the frame */
+
+/* Take the SIGTERM pending for the process, waiting up to `timeout_ms` for it; false if none
+ * came. Every thread blocks the signal (main()), so it waits here until it is taken. */
+static bool sigterm_arrives(uint32_t timeout_ms)
+{
+    const struct timespec timeout = {(time_t)(timeout_ms / 1000U),
+                                     (long)(timeout_ms % 1000U) * 1000000L};
+    sigset_t set;
+    int taken;
+
+    (void)sigemptyset(&set);
+    (void)sigaddset(&set, SIGTERM);
+
+    do {
+        taken = sigtimedwait(&set, NULL, &timeout);
+    } while ((taken < 0) && (errno == EINTR));
+
+    return taken == SIGTERM;
+}
 
 void setUp(void)
 {
@@ -174,14 +294,26 @@ void setUp(void)
 
 void tearDown(void)
 {
-    /* A test that failed while the thread was held lets it go, or the stop would wait. */
+    /* A test that failed while the thread was held lets it go, or the stop would wait. Nor may
+     * the thread send at the time of a pass, or fail a send or a receive, once the test is over:
+     * the sockets it would use are closed below. */
     atomic_store(&s_hold, HOLD_OFF);
+    atomic_store(&s_pass_send, PASS_SEND_OFF);
+    atomic_store(&s_send_error, 0);
+    atomic_store(&s_recv_error, 0);
+    atomic_store(&s_sends_failed, 0U);
+    plat_can_set_isr(NULL, NULL);
+    posix_irq_set_enabled(false);
     /* The thread reads the clock until it has been stopped: only then is it let go. The next
      * start reads the real clock again and begins a model of its own. */
     posix_can_stop();
     atomic_store(&s_clock_held, false);
     atomic_store(&s_pass_run_ns, 0U);
     s_pass_begun = false;
+
+    /* A SIGTERM that a stopped node sent and a failed test did not take (a standard signal is
+     * pending once at most, however often it was sent). */
+    (void)sigterm_arrives(0U);
 
     if (s_peer_open) {
         s_peer.close(&s_peer);
@@ -268,22 +400,44 @@ static int peer_hears(can_frame_t *frame, int timeout_ms)
     return hears(&s_peer, frame, timeout_ms);
 }
 
-/* One simulation control command; fails the test unless the reply is "ok" (`ok` true) or
- * "err" (`ok` false). Returns the reply. */
-static const char *sim_expect(const char *command, bool ok)
+/* The frame the peer sends at the time of a pass. */
+static const can_frame_t s_pass_send_frame = {
+    .id = 0x2C2U, .flags = 0U, .dlc = 4U, .data = {0x31U, 0x32U, 0x33U, 0x34U}};
+
+/* Called by the clock of the test in the hardware thread, right after the thread read the time
+ * of a pass (`pass_ns`) and before the pass does anything with it. Armed (s_pass_send), it has
+ * the peer send a frame once the real time is past that time, and returns when the witness has
+ * the frame: the peer sends to the slots of the bus in order, the controller's before the
+ * witness's, so the frame is then in the controller's socket. */
+static void at_the_time_of_a_pass(uint64_t pass_ns)
 {
-    static char reply[POSIX_SIM_MAX_DATAGRAM + 1U];
+    int armed = PASS_SEND_ARMED;
+
+    if (atomic_compare_exchange_strong(&s_pass_send, &armed, PASS_SEND_SENDING)) {
+        can_frame_t heard;
+        uint64_t sent_ns = real_ns();
+
+        while (sent_ns <= pass_ns) {
+            sent_ns = real_ns();
+        }
+
+        s_pass_send_ns = sent_ns;
+        s_pass_send_heard = s_peer.send(&s_peer, &s_pass_send_frame) &&
+                            (hears(&s_witness, &heard, (int)WAIT_MS) == 1);
+        atomic_store(&s_pass_send, PASS_SEND_SENT);
+    }
+}
+
+/* Send a simulation control command and return its serial, without waiting for the reply. */
+static unsigned int sim_send(const char *command)
+{
     static unsigned int serial;
-    struct pollfd fd = {.fd = s_sim_client, .events = POLLIN, .revents = 0};
     struct sockaddr_in to;
     char request[128];
-    char expected[32];
-    ssize_t received;
     int length;
 
     serial++;
     length = snprintf(request, sizeof(request), "t%u %s", serial, command);
-    (void)snprintf(expected, sizeof(expected), "t%u %s", serial, ok ? "ok" : "err");
     TEST_ASSERT_TRUE((length > 0) && ((size_t)length < sizeof(request)));
 
     (void)memset(&to, 0, sizeof(to));
@@ -292,12 +446,32 @@ static const char *sim_expect(const char *command, bool ok)
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     TEST_ASSERT_EQUAL_INT(length, (int)sendto(s_sim_client, request, (size_t)length, 0,
                                               (const struct sockaddr *)&to, sizeof(to)));
+    return serial;
+}
+
+/* The reply to the command sim_send() returned `serial` for; fails the test unless it is "ok"
+ * (`ok` true) or "err" (`ok` false). */
+static const char *sim_reply(unsigned int serial, bool ok)
+{
+    static char reply[POSIX_SIM_MAX_DATAGRAM + 1U];
+    struct pollfd fd = {.fd = s_sim_client, .events = POLLIN, .revents = 0};
+    char expected[32];
+    ssize_t received;
+
+    (void)snprintf(expected, sizeof(expected), "t%u %s", serial, ok ? "ok" : "err");
     TEST_ASSERT_TRUE_MESSAGE(poll(&fd, 1U, (int)WAIT_MS) > 0, "simulation control did not answer");
     received = recv(s_sim_client, reply, sizeof(reply) - 1U, 0);
     TEST_ASSERT_TRUE(received > 0);
     reply[received] = '\0';
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, strncmp(reply, expected, strlen(expected)), reply);
     return reply;
+}
+
+/* One simulation control command; fails the test unless the reply is "ok" (`ok` true) or
+ * "err" (`ok` false). Returns the reply. */
+static const char *sim_expect(const char *command, bool ok)
+{
+    return sim_reply(sim_send(command), ok);
 }
 
 static const char *sim(const char *command)
@@ -593,6 +767,48 @@ static void test_frames_leave_by_priority_at_bus_speed_and_each_is_confirmed_onc
     assert_nothing_was_lost_on_the_way_to_the_driver();
 }
 
+/* Every mailbox takes part in arbitration from the pass that found its request on. The test
+ * above cannot tell: it judges arbitration by the times of submission in the events, which a
+ * request loaded a pass late moves as well. Here all eight requests are in the transmit ring
+ * before a pass loads any (the thread is held at its hold point while the driver makes them),
+ * so that one pass has to load them all, and the one with the highest priority, made last,
+ * has to go first. */
+static void test_eight_requests_made_together_are_loaded_together_and_go_by_priority(void)
+{
+    can_frame_t frames[PLAT_CAN_TX_MAILBOXES];
+    plat_can_event_t done[PLAT_CAN_TX_MAILBOXES];
+    can_frame_t heard;
+
+    hold_the_thread();
+
+    for (uint32_t i = 0U; i < PLAT_CAN_TX_MAILBOXES; i++) {
+        const uint32_t id = (i < (PLAT_CAN_TX_MAILBOXES - 1U)) ? (0x700U + i) : 0x001U;
+
+        frames[i] = make_frame(id, 0U, 1U, (uint8_t)i);
+        TEST_ASSERT_TRUE(plat_can_tx(&frames[i], 200U + i));
+    }
+
+    release_the_thread();
+
+    for (uint32_t n = 0U; n < PLAT_CAN_TX_MAILBOXES; n++) {
+        done[n] = next_outcome();
+        TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_DONE, done[n].kind);
+        TEST_ASSERT_EQUAL_INT(1, peer_hears(&heard, (int)WAIT_MS));
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(done[0].submit_ns, done[n].submit_ns,
+                                         "a request was loaded in a later pass");
+    }
+
+    /* The highest priority first, although it was made last; then the others by identifier. */
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(200U + PLAT_CAN_TX_MAILBOXES - 1U, done[0].handle,
+                                     "the highest priority did not go first");
+
+    for (uint32_t n = 1U; n < PLAT_CAN_TX_MAILBOXES; n++) {
+        TEST_ASSERT_EQUAL_UINT32(200U + n - 1U, done[n].handle);
+    }
+
+    assert_nothing_was_lost_on_the_way_to_the_driver();
+}
+
 static void test_a_frame_that_is_not_a_can_frame_comes_back_aborted(void)
 {
     can_frame_t bad = make_frame(0x123U, 0U, 8U, 0x01U);
@@ -700,6 +916,48 @@ static void test_a_frame_sent_in_the_middle_of_a_pass_does_not_end_before_it_was
     assert_nothing_was_lost_on_the_way_to_the_driver();
 }
 
+/* The same bug the other way round. The hold point comes after both the read of the transport
+ * and the read of the time, so the test above sees only a read of the transport that comes
+ * after the hold point (bug-log 014's), not one between the time and the hold point. Here the
+ * frame is sent right after the pass read its time, before the pass does anything else (the
+ * clock of the test calls at_the_time_of_a_pass() there). A pass that read the transport before
+ * its time leaves the frame to the next pass, whose time is later than the send; one that reads
+ * it after its time gives the frame that time, from before it was sent. */
+static void test_a_frame_sent_right_after_a_pass_read_its_time_waits_for_the_next_pass(void)
+{
+    const uint64_t entered_ns = posix_monotonic_ns();
+    uint64_t deadline;
+    can_bits_info_t bits;
+    plat_can_rx_t received;
+
+    /* On a bus free for longer than the frame, as in the test above. */
+    TEST_ASSERT_TRUE(can_bits_exact(&s_pass_send_frame, &bits));
+
+    while (posix_monotonic_ns() <= (entered_ns + can_bits_to_ns(bits.frame_bits, BITRATE))) {
+        nap();
+    }
+
+    TEST_ASSERT_TRUE_MESSAGE(
+        can_backend_udp_open(&s_witness, s_peer.udp_base_port, s_error, sizeof(s_error)), s_error);
+    s_witness_open = true;
+
+    atomic_store(&s_pass_send, PASS_SEND_ARMED);
+    deadline = deadline_ns();
+
+    while ((atomic_load(&s_pass_send) != PASS_SEND_SENT) && (real_ns() < deadline)) {
+        nap();
+    }
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(PASS_SEND_SENT, atomic_load(&s_pass_send), "no pass began");
+    TEST_ASSERT_TRUE_MESSAGE(s_pass_send_heard, "never sent");
+
+    received = next_rx();
+    assert_frames_equal(&s_pass_send_frame, &received.frame);
+    TEST_ASSERT_TRUE_MESSAGE(received.eof_ns >= s_pass_send_ns, "it ended before it was sent");
+    TEST_ASSERT_TRUE(received.eof_ns <= posix_monotonic_ns());
+    assert_nothing_was_lost_on_the_way_to_the_driver();
+}
+
 static void test_a_receive_fifo_that_is_not_drained_overruns_and_keeps_the_oldest_frames(void)
 {
     enum { SENT = (int)PLAT_CAN_RX_FIFO_DEPTH + 88, BURST = 16 };
@@ -756,6 +1014,62 @@ static void test_a_receive_fifo_that_is_not_drained_overruns_and_keeps_the_oldes
         received = next_rx();
         TEST_ASSERT_EQUAL_UINT32(0xBEEFU, frame_number(&received.frame));
     }
+}
+
+/* A pass reads at most POSIX_CAN_TRANSPORT_READS_PER_PASS frames from the transport, into an
+ * array of that many, and leaves the rest to the next pass. One frame more than that waits in
+ * the socket while the thread is held at its hold point (the witness, with a later slot of the
+ * bus, has each frame once the controller's socket has it). A status request sent while the
+ * thread is still held is served by the next pass, right after that pass read the transport. */
+static void test_a_backlog_longer_than_a_pass_reads_is_read_over_two_passes(void)
+{
+    enum { BACKLOG = (int)POSIX_CAN_TRANSPORT_READS_PER_PASS + 1 };
+    const char *reply = sim("can.status");
+    const uint64_t transport_before = sim_number(reply, "transport_rx");
+    const uint64_t rx_before = sim_number(reply, "rx") + sim_number(reply, "wire_overruns");
+    uint64_t deadline;
+    unsigned int serial;
+    can_frame_t heard;
+
+    TEST_ASSERT_TRUE_MESSAGE(
+        can_backend_udp_open(&s_witness, s_peer.udp_base_port, s_error, sizeof(s_error)), s_error);
+    s_witness_open = true;
+
+    hold_the_thread();
+
+    for (uint32_t n = 0U; n < (uint32_t)BACKLOG; n++) {
+        const can_frame_t frame = numbered_frame(0x300U, n);
+
+        TEST_ASSERT_TRUE(s_peer.send(&s_peer, &frame));
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, hears(&s_witness, &heard, (int)WAIT_MS), "never sent");
+    }
+
+    serial = sim_send("can.status");
+    release_the_thread();
+    reply = sim_reply(serial, true);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(0U, sim_number(reply, "transport_overflow"),
+                                     "the socket dropped frames of the backlog");
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(POSIX_CAN_TRANSPORT_READS_PER_PASS,
+                                     sim_number(reply, "transport_rx") - transport_before,
+                                     "the pass did not read exactly its share");
+
+    /* The next pass reads the rest, and the model has every frame: received or overrun on the
+     * wire, none lost. (A frame the model received is counted at its end on the modelled bus,
+     * so the count may lag behind the transport's for a while.) */
+    deadline = deadline_ns();
+
+    while (((sim_number(reply, "rx") + sim_number(reply, "wire_overruns") - rx_before) <
+            (uint64_t)BACKLOG) &&
+           (real_ns() < deadline)) {
+        nap();
+        reply = sim("can.status");
+    }
+
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)BACKLOG,
+                             sim_number(reply, "transport_rx") - transport_before);
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)BACKLOG, sim_number(reply, "rx") +
+                                                    sim_number(reply, "wire_overruns") - rx_before);
+    TEST_ASSERT_EQUAL_UINT64(0U, sim_number(reply, "rx_lost_fault"));
 }
 
 static void test_a_frame_nobody_acknowledges_stays_until_the_driver_aborts_it(void)
@@ -1368,6 +1682,46 @@ static void test_an_injection_needs_a_kind_and_a_count_above_zero(void)
     TEST_ASSERT_EQUAL_UINT64(0U, sim_number(reply, "tec"));
 }
 
+/* An injection only arms errors for frames still to come: the trace records it with its kind
+ * and count, and the counters as they were. */
+static void test_each_injection_is_recorded_in_the_trace_by_its_kind(void)
+{
+    trace_entry_t trace[TRACE_ENTRIES];
+
+    (void)memset(trace, 0, sizeof(trace));
+    TEST_ASSERT_NOT_NULL(strstr(sim("can.trace"), "oldest=0 newest=0"));
+    TEST_ASSERT_NOT_NULL(strstr(sim("can.inject tx 2"), "tx_errors=2"));
+    TEST_ASSERT_NOT_NULL(strstr(sim("can.inject rx 3"), "rx_errors=3"));
+
+    TEST_ASSERT_EQUAL_UINT32(2U, read_trace(trace));
+    TEST_ASSERT_EQUAL_STRING("inject_tx", trace[0].kind);
+    TEST_ASSERT_EQUAL_UINT(2U, trace[0].value);
+    TEST_ASSERT_EQUAL_STRING("inject_rx", trace[1].kind);
+    TEST_ASSERT_EQUAL_UINT(3U, trace[1].value);
+
+    for (uint32_t i = 0U; i < 2U; i++) {
+        TEST_ASSERT_EQUAL_UINT(0U, trace[i].tec);
+        TEST_ASSERT_EQUAL_UINT(0U, trace[i].rec);
+    }
+}
+
+/* "can.trace [<from>]": the start is a decimal number of 32 bits and nothing else after it. */
+static void test_a_trace_request_with_a_malformed_start_is_refused(void)
+{
+    static const char *const refused[] = {"can.trace 5x", "can.trace 5 junk",
+                                          "can.trace 0 ", "can.trace x",
+                                          "can.trace -1", "can.trace 4294967296"};
+    const char *reply;
+
+    for (size_t i = 0U; i < (sizeof(refused) / sizeof(refused[0])); i++) {
+        reply = sim_expect(refused[i], false);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(reply, "usage: can.trace [<from>]"), refused[i]);
+    }
+
+    TEST_ASSERT_NOT_NULL(strstr(sim("can.trace 4294967295"), " oldest="));
+    TEST_ASSERT_NOT_NULL(strstr(sim("can.trace 0"), " oldest=0 newest=0"));
+}
+
 static void test_the_status_reports_the_transport_and_the_host_lateness_in_full(void)
 {
     const can_frame_t frame = make_frame(0x2B0U, 0U, 8U, 0x80U);
@@ -1574,12 +1928,199 @@ static void test_the_wake_up_lag_is_exactly_how_late_the_test_made_the_thread(vo
     assert_nothing_was_lost_on_the_way_to_the_driver();
 }
 
+/* The edge of the test above, which serves its deadlines late only: a pass that starts exactly
+ * at the deadline the thread slept until serves it, with a lag of 0. */
+static void test_a_pass_that_starts_exactly_at_its_deadline_serves_it_with_no_lag(void)
+{
+    const uint64_t pass_ns = 1000U;
+    const can_frame_t frame = make_frame(0x2C1U, 0U, 8U, 0x91U);
+    posix_can_stats_t stats;
+    can_bits_info_t bits;
+    plat_can_event_t done;
+    can_frame_t heard;
+    uint64_t start_ns;
+    uint64_t eof_ns;
+
+    TEST_ASSERT_TRUE(can_bits_exact(&frame, &bits));
+
+    posix_can_stop();
+    start_ns = real_ns();
+    hold_clock(start_ns);
+    TEST_ASSERT_TRUE_MESSAGE(posix_can_start(s_spec, BITRATE, s_error, sizeof(s_error)), s_error);
+    atomic_store(&s_pass_run_ns, pass_ns);
+    eof_ns = start_ns + can_bits_to_ns(bits.frame_bits, BITRATE);
+
+    submit_and_let_the_thread_sleep_on_it(&frame, 73U);
+    posix_can_get_stats(&stats);
+    TEST_ASSERT_EQUAL_UINT64(0U, stats.wakeups);
+
+    hold_clock(eof_ns);
+    done = next_outcome();
+    TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_DONE, done.kind);
+    TEST_ASSERT_EQUAL_UINT64(start_ns, done.start_ns);
+    TEST_ASSERT_EQUAL_UINT64(eof_ns, done.eof_ns);
+    TEST_ASSERT_EQUAL_INT(1, peer_hears(&heard, (int)WAIT_MS));
+    assert_frames_equal(&frame, &heard);
+
+    posix_can_get_stats(&stats);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(1U, stats.wakeups,
+                                     "a pass that started at its deadline did not serve it");
+    TEST_ASSERT_EQUAL_UINT64(0U, stats.wakeup_lag_max_ns);
+    TEST_ASSERT_EQUAL_UINT64(0U, stats.wakeup_lag_mean_ns);
+    TEST_ASSERT_EQUAL_UINT64(1U, stats.frames_paced);
+    TEST_ASSERT_EQUAL_UINT64(pass_ns, stats.pacing_lag_max_ns);
+    assert_nothing_was_lost_on_the_way_to_the_driver();
+}
+
+/* A transport failure is a failure like any other, counted and reported, unless it means that
+ * the interface is gone (posix_can.c, "Transport failures"). ENETDOWN, an interface that is
+ * only down, is one like any other: the frame was still transmitted on the modelled bus, and
+ * the next send works again. ENXIO, a send on a socket the kernel unbound when its interface
+ * was deleted, stops the node: posix_can_transport_error() says why, and the process has a
+ * SIGTERM. Every sendto() of the frame fails, so the peer never hears it. */
+static void test_a_send_to_an_interface_that_is_down_is_a_failure_and_one_that_is_gone_stops(void)
+{
+    const can_frame_t lost = make_frame(0x2D0U, 0U, 2U, 0xA0U);
+    const can_frame_t fresh = make_frame(0x2D1U, 0U, 2U, 0xB0U);
+    plat_can_event_t event;
+    can_frame_t heard;
+
+    atomic_store(&s_send_error, ENETDOWN);
+    TEST_ASSERT_TRUE(plat_can_tx(&lost, 90U));
+    event = next_outcome();
+    atomic_store(&s_send_error, 0);
+    TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_DONE, event.kind);
+    TEST_ASSERT_TRUE_MESSAGE(atomic_load(&s_sends_failed) > 0U, "the controller sent nothing");
+    TEST_ASSERT_EQUAL_UINT64(1U, sim_number(sim("can.status"), "transport_tx_failed"));
+    TEST_ASSERT_EQUAL_INT(0, posix_can_transport_error());
+    TEST_ASSERT_FALSE_MESSAGE(sigterm_arrives(0U), "an interface that is down stopped the node");
+
+    TEST_ASSERT_TRUE(plat_can_tx(&fresh, 91U));
+    TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_DONE, next_outcome().kind);
+    TEST_ASSERT_EQUAL_INT(1, peer_hears(&heard, (int)WAIT_MS));
+    assert_frames_equal(&fresh, &heard);
+
+    /* The outcome is pushed after the send has failed and the stop has been made. */
+    atomic_store(&s_send_error, ENXIO);
+    TEST_ASSERT_TRUE(plat_can_tx(&lost, 92U));
+    event = next_outcome();
+    atomic_store(&s_send_error, 0);
+    TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_DONE, event.kind);
+    TEST_ASSERT_EQUAL_UINT64(2U, sim_number(sim("can.status"), "transport_tx_failed"));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ENXIO, posix_can_transport_error(),
+                                  "a send on an unbound socket did not count as gone");
+    TEST_ASSERT_TRUE_MESSAGE(sigterm_arrives(WAIT_MS), "the node was not stopped");
+}
+
+/* ENODEV, the error of a receive once the interface has been deleted, stops the node too. */
+static void test_a_receive_from_an_interface_that_is_gone_stops_the_node(void)
+{
+    const uint64_t deadline = deadline_ns();
+
+    atomic_store(&s_recv_error, ENODEV);
+
+    while ((posix_can_transport_error() == 0) && (real_ns() < deadline)) {
+        nap();
+    }
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ENODEV, posix_can_transport_error(),
+                                  "a receive from a deleted interface did not count as gone");
+    TEST_ASSERT_TRUE_MESSAGE(sigterm_arrives(WAIT_MS), "the node was not stopped");
+    TEST_ASSERT_EQUAL_UINT64(1U, sim_number(sim("can.status"), "transport_rx_failed"));
+}
+
+/* The causes the ISR is called with (record_isr()), and how often it was called. */
+static _Atomic uint32_t s_isr_causes;
+static _Atomic uint32_t s_isr_calls;
+
+static void record_isr(void *context, uint32_t causes, BaseType_t *woken)
+{
+    (void)context;
+    *woken = pdFALSE; /* nothing to wake: the test polls the FIFOs */
+    (void)atomic_fetch_or(&s_isr_causes, causes);
+    (void)atomic_fetch_add(&s_isr_calls, 1U);
+}
+
+/* Wait until the hardware thread has raised the interrupt `count` times in all. */
+static void wait_for_raised(uint64_t count)
+{
+    const uint64_t deadline = deadline_ns();
+    posix_irq_stats_t irq;
+
+    posix_irq_get_stats(&irq);
+
+    while ((irq.raised < count) && (real_ns() < deadline)) {
+        nap();
+        posix_irq_get_stats(&irq);
+    }
+
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(count, irq.raised, "the interrupt was not raised");
+}
+
+/* The causes raised before the interrupt is served add up: the ISR, called once, gets them all,
+ * whichever came first. The program runs the interrupt lines in poll mode (main()), where a
+ * raise only latches the line, and this thread serves it when it calls the tick hook's poll:
+ * the two raises are both made before the ISR runs, in every run. */
+static void test_causes_raised_before_the_interrupt_is_served_all_reach_the_isr(void)
+{
+    const can_frame_t frame = make_frame(0x2E0U, 0U, 1U, 0xC0U);
+    posix_irq_stats_t irq;
+    plat_can_rx_t received;
+    can_frame_t heard;
+
+    /* Whatever earlier tests latched is served to no ISR first. */
+    posix_irq_set_enabled(true);
+    posix_irq_poll_from_tick();
+    plat_can_set_isr(record_isr, NULL);
+
+    for (uint32_t order = 0U; order < 2U; order++) {
+        atomic_store(&s_isr_causes, 0U);
+        atomic_store(&s_isr_calls, 0U);
+        posix_irq_get_stats(&irq);
+
+        for (uint32_t step = 0U; step < 2U; step++) {
+            if (step == order) {
+                TEST_ASSERT_TRUE(plat_can_tx(&frame, 95U + order)); /* an outcome: EVENT */
+            } else {
+                TEST_ASSERT_TRUE(s_peer.send(&s_peer, &frame)); /* a received frame: RX */
+            }
+
+            wait_for_raised(irq.raised + step + 1U);
+        }
+
+        TEST_ASSERT_EQUAL_UINT32(0U, atomic_load(&s_isr_calls));
+        posix_irq_poll_from_tick();
+        TEST_ASSERT_EQUAL_UINT32(1U, atomic_load(&s_isr_calls));
+        TEST_ASSERT_EQUAL_HEX32(PLAT_CAN_IRQ_RX | PLAT_CAN_IRQ_EVENT, atomic_load(&s_isr_causes));
+
+        TEST_ASSERT_EQUAL_INT(PLAT_CAN_EVENT_TX_DONE, next_outcome().kind);
+        TEST_ASSERT_EQUAL_INT(1, peer_hears(&heard, (int)WAIT_MS));
+        received = next_rx();
+        assert_frames_equal(&frame, &received.frame);
+    }
+
+    plat_can_set_isr(NULL, NULL);
+    posix_irq_set_enabled(false);
+}
+
 int main(void)
 {
     struct sockaddr_in any;
     socklen_t len = sizeof(any);
+    sigset_t terminate;
     int probe;
     int failures;
+
+    /* Before the first thread starts, so that every thread inherits the mask: the SIGTERM of a
+     * node whose transport is gone stays pending for the test (sigterm_arrives()). */
+    (void)sigemptyset(&terminate);
+    (void)sigaddset(&terminate, SIGTERM);
+    (void)pthread_sigmask(SIG_BLOCK, &terminate, NULL);
+
+    /* The interrupt lines in poll mode: a raise only latches a line, and only a call of the tick
+     * hook's poll serves it, on the thread that makes it. No signal is ever sent; delivery is off
+     * except while a test turns it on. */
+    posix_irq_init(POSIX_IRQ_POLL);
 
     UNITY_BEGIN();
 
@@ -1606,10 +2147,13 @@ int main(void)
     s_sim_client = socket(AF_INET, SOCK_DGRAM, 0);
 
     RUN_TEST(test_frames_leave_by_priority_at_bus_speed_and_each_is_confirmed_once);
+    RUN_TEST(test_eight_requests_made_together_are_loaded_together_and_go_by_priority);
     RUN_TEST(test_a_frame_that_is_not_a_can_frame_comes_back_aborted);
     RUN_TEST(test_received_frames_reach_the_driver_in_order_with_their_bus_time);
     RUN_TEST(test_a_frame_sent_in_the_middle_of_a_pass_does_not_end_before_it_was_sent);
+    RUN_TEST(test_a_frame_sent_right_after_a_pass_read_its_time_waits_for_the_next_pass);
     RUN_TEST(test_a_receive_fifo_that_is_not_drained_overruns_and_keeps_the_oldest_frames);
+    RUN_TEST(test_a_backlog_longer_than_a_pass_reads_is_read_over_two_passes);
     RUN_TEST(test_a_frame_nobody_acknowledges_stays_until_the_driver_aborts_it);
     RUN_TEST(test_a_shorted_bus_ends_in_bus_off_and_recovery_waits_for_the_request);
     RUN_TEST(test_the_trace_records_the_way_into_bus_off_and_out_with_both_times);
@@ -1618,8 +2162,14 @@ int main(void)
     RUN_TEST(test_an_abort_takes_back_the_frames_loaded_before_it_and_no_other);
     RUN_TEST(test_a_frame_loaded_after_an_abort_in_the_middle_of_a_pass_is_not_aborted);
     RUN_TEST(test_an_injection_needs_a_kind_and_a_count_above_zero);
+    RUN_TEST(test_each_injection_is_recorded_in_the_trace_by_its_kind);
+    RUN_TEST(test_a_trace_request_with_a_malformed_start_is_refused);
     RUN_TEST(test_the_status_reports_the_transport_and_the_host_lateness_in_full);
     RUN_TEST(test_the_wake_up_lag_is_exactly_how_late_the_test_made_the_thread);
+    RUN_TEST(test_a_pass_that_starts_exactly_at_its_deadline_serves_it_with_no_lag);
+    RUN_TEST(test_a_send_to_an_interface_that_is_down_is_a_failure_and_one_that_is_gone_stops);
+    RUN_TEST(test_a_receive_from_an_interface_that_is_gone_stops_the_node);
+    RUN_TEST(test_causes_raised_before_the_interrupt_is_served_all_reach_the_isr);
 
     failures = UNITY_END();
     (void)close(s_sim_client);
