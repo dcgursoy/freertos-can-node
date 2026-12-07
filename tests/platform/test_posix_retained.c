@@ -17,12 +17,14 @@
  * flash are mapped through, posix_file_open_for_mapping() (posix_file.h), is shown to give a
  * second open file description of the same file, never locked, and none once the path names
  * another file or nothing; that both files are mapped through it is shown by the killed-process
- * test of tests/platform/test_posix_flash.c.
+ * test of tests/platform/test_posix_flash.c. That an open cell holds one descriptor, and that a
+ * close and a refused open leave none, is counted in /proc/self/fd.
  *
  * What a real reset of the node does to the cell (plat_reset() from a task, and from the
  * hardware watchdog's thread) is tested by tests/platform/wdg_selftest.c, and a cell written by
  * Python from its own CRC by tests/system/test_retained.py.
  */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdbool.h>
@@ -118,6 +120,28 @@ static plat_retained_cell_t make_cell(uint32_t reason, uint32_t resets)
     cell.reserved[3] = 0x44444444U;
     cell.crc = expected_crc(&cell);
     return cell;
+}
+
+/* The number of descriptors this process has open, from /proc/self/fd. The directory's own
+ * descriptor is among them, one at every count, so that two counts compare. */
+static int open_descriptors(void)
+{
+    DIR *const dir = opendir("/proc/self/fd");
+    int count = 0;
+
+    if (dir == NULL) {
+        TEST_FAIL_MESSAGE("cannot list /proc/self/fd");
+    } else {
+        for (const struct dirent *entry = readdir(dir); entry != NULL; entry = readdir(dir)) {
+            if (entry->d_name[0] != '.') {
+                count++;
+            }
+        }
+
+        TEST_ASSERT_EQUAL_INT(0, closedir(dir));
+    }
+
+    return count;
 }
 
 /* A cell as after power-on: header, reason POWER_ON (0), every other word 0, CRC right. */
@@ -503,6 +527,52 @@ static void test_a_file_that_cannot_be_used_is_an_error_with_a_reason(void)
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(s_error, s_dir), s_error);
 }
 
+/* A file that is not a regular file is refused with that reason, and the refusal leaves
+ * nothing behind ("nothing is changed then", posix_retained.h). A FIFO gets through the open
+ * and the lock (on Linux an open of a FIFO for reading and writing does not wait for a peer,
+ * fifo(7)), unlike the directory above, so it is refused only once it is locked: the descriptor
+ * and its lock have to go with the refusal. Another process can then lock the file, and a
+ * second try is refused for the same reason, not as a file in use. */
+static void test_a_file_that_is_not_a_regular_file_is_refused_and_left_as_it_was(void)
+{
+    char expected[400];
+    struct stat info;
+    const int before = open_descriptors();
+
+    TEST_ASSERT_EQUAL_INT(0, mkfifo(s_path, 0600));
+    (void)snprintf(expected, sizeof(expected), "cannot use (not a regular file) --retained-file %s",
+                   s_path);
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+        TEST_ASSERT_FALSE(posix_retained_open(s_path, s_error, sizeof(s_error)));
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(s_error, expected), s_error);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(before, open_descriptors(), "a descriptor is left open");
+        TEST_ASSERT_EQUAL_INT_MESSAGE(LOCKED, lock_from_another_process(), "the lock is left");
+    }
+
+    TEST_ASSERT_EQUAL_INT(0, stat(s_path, &info));
+    TEST_ASSERT_TRUE(S_ISFIFO(info.st_mode));
+}
+
+/* An open cell holds one descriptor, the locked one: the descriptor the cell is mapped through
+ * is closed once the cell is mapped (posix_file.h), and the close leaves none, so that a run of
+ * opens and closes does not pile them up. The image's open and the bootloader's. */
+static void test_an_open_cell_holds_one_descriptor_and_its_close_none(void)
+{
+    const int before = open_descriptors();
+
+    for (int boot = 0; boot < 2; boot++) {
+        const bool opened = (boot == 0)
+                                ? posix_retained_open(s_path, s_error, sizeof(s_error))
+                                : posix_retained_open_boot(s_path, s_error, sizeof(s_error));
+
+        TEST_ASSERT_TRUE_MESSAGE(opened, s_error);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(before + 1, open_descriptors(), "while the cell is open");
+        posix_retained_close();
+        TEST_ASSERT_EQUAL_INT_MESSAGE(before, open_descriptors(), "after the close");
+    }
+}
+
 static void test_the_reasons_and_their_names(void)
 {
     static const struct {
@@ -623,6 +693,79 @@ static void test_the_image_takes_the_hand_off_once_and_zeroes_its_words(void)
     }
 
     TEST_ASSERT_FALSE(plat_boot_handoff(NULL));
+}
+
+/* plat_boot_handoff() with a NULL `out` returns false (plat_retained.h) also while a hand-off is
+ * held, and the hand-off is still there to be taken. The call is made in a child, so that a
+ * store through NULL fails this test and not the whole run. */
+static void test_a_null_out_returns_false_while_a_hand_off_is_held(void)
+{
+    uint32_t words[4];
+    plat_boot_handoff_t got;
+    int status = -1;
+
+    handoff_words(words, 1U, 2U, 2U, 0U, 0x01020003U, 0xFFU, 0U);
+    const plat_retained_cell_t before = cell_with_words((uint32_t)PLAT_RESET_WATCHDOG, words);
+
+    write_bytes(&before, sizeof(before));
+    TEST_ASSERT_TRUE(start().have_handoff);
+
+    const pid_t pid = fork();
+
+    TEST_ASSERT_TRUE(pid >= 0);
+
+    if (pid == 0) {
+        const bool refused = !plat_boot_handoff(NULL);
+        const bool kept = plat_boot_handoff(&got) && (got.slot == 1U);
+
+        _exit((refused && kept) ? 0 : 1);
+    }
+
+    TEST_ASSERT_EQUAL_INT(pid, waitpid(pid, &status, 0));
+    TEST_ASSERT_TRUE_MESSAGE(WIFEXITED(status), "plat_boot_handoff(NULL) ended the process");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, WEXITSTATUS(status), "plat_boot_handoff(NULL) returned true");
+    TEST_ASSERT_TRUE(plat_boot_handoff(&got));
+    TEST_ASSERT_EQUAL_UINT8(1U, got.slot);
+}
+
+/* A start without a file after one with a cell (in one process, as this test plays the starts)
+ * finds nothing of that cell: no cell, a power-on and no hand-off ("with `path` NULL run without
+ * one (every start is a power-on)", posix_retained.h), at the image's open and the bootloader's.
+ * What the cell's start found is still reported after its close, so the open without a file is
+ * what has to forget it. */
+static void test_a_start_without_a_file_after_one_with_a_cell_finds_nothing_of_it(void)
+{
+    uint32_t words[4];
+    plat_boot_handoff_t got;
+    posix_retained_info_t info;
+
+    handoff_words(words, 1U, 2U, 2U, 0U, 0x01020003U, 0xFFU, 0U);
+
+    for (int boot = 0; boot < 2; boot++) {
+        const plat_retained_cell_t before = cell_with_words((uint32_t)PLAT_RESET_WATCHDOG, words);
+
+        write_bytes(&before, sizeof(before));
+        info = start();
+        ASSERT_START("WATCHDOG", "reset", 2U, info);
+        TEST_ASSERT_TRUE(info.have_handoff);
+        posix_retained_close();
+        TEST_ASSERT_EQUAL_INT((int)PLAT_RESET_WATCHDOG, (int)plat_reset_cause());
+
+        const bool opened = (boot == 0) ? posix_retained_open(NULL, s_error, sizeof(s_error))
+                                        : posix_retained_open_boot(NULL, s_error, sizeof(s_error));
+
+        TEST_ASSERT_TRUE(opened);
+        posix_retained_get_info(&info);
+        TEST_ASSERT_FALSE(info.open);
+        TEST_ASSERT_EQUAL_STRING("no cell", info.verdict);
+        TEST_ASSERT_EQUAL_INT((int)PLAT_RESET_POWER_ON, (int)info.cause);
+        TEST_ASSERT_EQUAL_UINT32(0U, info.resets);
+        TEST_ASSERT_EQUAL_STRING("none", info.handoff_verdict);
+        TEST_ASSERT_FALSE(info.have_handoff);
+        TEST_ASSERT_EQUAL_INT((int)PLAT_RESET_POWER_ON, (int)plat_reset_cause());
+        TEST_ASSERT_FALSE(plat_boot_handoff(&got));
+        posix_retained_close();
+    }
 }
 
 /* Each rule of THE HAND-OFF broken on its own: no hand-off ("invalid"), and the words zeroed,
@@ -1141,9 +1284,13 @@ int main(void)
     RUN_TEST(test_a_removed_file_is_a_power_on);
     RUN_TEST(test_the_cell_is_locked_while_it_is_open);
     RUN_TEST(test_a_file_that_cannot_be_used_is_an_error_with_a_reason);
+    RUN_TEST(test_a_file_that_is_not_a_regular_file_is_refused_and_left_as_it_was);
+    RUN_TEST(test_an_open_cell_holds_one_descriptor_and_its_close_none);
     RUN_TEST(test_the_reasons_and_their_names);
     RUN_TEST(test_the_crc_is_crc32_over_the_bytes_before_it);
     RUN_TEST(test_the_image_takes_the_hand_off_once_and_zeroes_its_words);
+    RUN_TEST(test_a_null_out_returns_false_while_a_hand_off_is_held);
+    RUN_TEST(test_a_start_without_a_file_after_one_with_a_cell_finds_nothing_of_it);
     RUN_TEST(test_a_hand_off_that_breaks_a_rule_is_none);
     RUN_TEST(test_the_bootloader_keeps_the_reason_and_hands_over);
     RUN_TEST(test_a_hand_off_that_cannot_be_written_changes_nothing);
