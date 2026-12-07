@@ -816,10 +816,11 @@ The services the node does not have are answered with serviceNotSupported (0x11)
 ## How it is tested
 
 **Unit tests** (Unity, on a fake clock, deterministic; under ASan and UBSan and for coverage):
-- [test_isotp.c](../tests/unit/test_isotp.c) (43 tests: every frame byte by byte, every check of
+- [test_isotp.c](../tests/unit/test_isotp.c) (44 tests: every frame byte by byte, every check of
   received frames, every row of the unexpected-PDU table), [test_isotp_flow.c](../tests/unit/test_isotp_flow.c)
-  (41: each timer at its deadline and 1 µs before, BS, STmin, WAIT at both sides, OVFLW,
-  confirmations and the pipeline), [test_isotp_pair.c](../tests/unit/test_isotp_pair.c) (two
+  (45: each timer at its deadline and 1 µs before, BS, STmin, WAIT at both sides, OVFLW,
+  confirmations, the pipeline, frames given up together and the N_Br of each CTS),
+  [test_isotp_pair.c](../tests/unit/test_isotp_pair.c) (two
   executables: two instances over a simulated bus with an independent wire checker, every length
   from 0 to 4095 with five BS/STmin pairs, 100 random rounds with every FC received twice; and
   600 random rounds with lost and repeated frames of every kind, without the checker, whose

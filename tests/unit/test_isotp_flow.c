@@ -285,6 +285,40 @@ static void test_a_frame_at_the_moment_its_timer_runs_out_is_too_late(void)
     tb_check(&s_node);
 }
 
+/* A send at the very microsecond the transmission in progress runs out is taken: the old one
+ * ends first (N_Bs, then N_As), and the new message goes out in the same call. One microsecond
+ * earlier the old one is still in progress and the send is refused. */
+static void test_a_send_at_the_moment_the_transmission_runs_out_is_taken(void)
+{
+    const uint8_t sf[8] = {0x05U, s_data[0], s_data[1], s_data[2], s_data[3], s_data[4], CC, CC};
+
+    distinct_timers();
+    start();
+    tx_begin(20U); /* the FF confirmed at T0: N_Bs runs */
+    tb_now_us = T0 + N_BS - 1U;
+    TEST_ASSERT_EQUAL(ISOTP_E_BUSY, isotp_send(&s_node.tp, s_data, 5U, tb_now_us));
+    TEST_ASSERT_EQUAL_UINT32(0U, s_node.conf_count);
+    tb_now_us = T0 + N_BS;
+    TEST_ASSERT_EQUAL(ISOTP_OK, isotp_send(&s_node.tp, s_data, 5U, tb_now_us));
+    TEST_ASSERT_EQUAL_UINT32(1U, s_node.conf_count);
+    expect_conf(ISOTP_RESULT_TIMEOUT_BS);
+    TEST_ASSERT_TRUE(isotp_tx_busy(&s_node.tp));
+    tb_take_expect(&s_node, sf);
+    const uint64_t t1 = tb_now_us; /* the SF out, never confirmed: N_As runs */
+
+    tb_now_us = t1 + N_AS - 1U;
+    TEST_ASSERT_EQUAL(ISOTP_E_BUSY, isotp_send(&s_node.tp, s_data, 5U, tb_now_us));
+    tb_now_us = t1 + N_AS;
+    TEST_ASSERT_EQUAL(ISOTP_OK, isotp_send(&s_node.tp, s_data, 5U, tb_now_us));
+    TEST_ASSERT_EQUAL_UINT32(2U, s_node.conf_count);
+    expect_conf(ISOTP_RESULT_TIMEOUT_A);
+    tb_take_expect(&s_node, sf);
+    TEST_ASSERT_TRUE(tb_confirm(&s_node));
+    expect_conf(ISOTP_RESULT_OK);
+    TEST_ASSERT_EQUAL_UINT32(3U, stats()->tx_requests);
+    tb_check(&s_node);
+}
+
 /* ------------------------------------------------------------------------------------------
  * Flow control
  * ---------------------------------------------------------------------------------------- */
@@ -510,6 +544,43 @@ static void test_the_receiver_sends_n_wftmax_waits_and_not_one_more(void)
     tb_check(&s_node);
 }
 
+/* N_WFTmax limits the WAITs of one reception: a WAIT that an earlier message used does not count
+ * against the next one. rx_wft_max 1: each of two messages gets its one WAIT. */
+static void test_n_wftmax_counts_the_waits_of_each_message(void)
+{
+    distinct_timers();
+    s_cfg.rx_wft_max = 1U;
+    start();
+    keep_the_buffer();
+    TEST_ASSERT_TRUE(ff_in(20U));
+    poll_at(T0 + N_BR);
+    expect_fc(1U, 0U, 0U);
+    TEST_ASSERT_TRUE(tb_confirm(&s_node));
+    TEST_ASSERT_TRUE(isotp_rx_release(&s_node.tp, tb_now_us));
+    expect_fc(0U, 0U, 0U);
+    TEST_ASSERT_TRUE(tb_confirm(&s_node));
+    TEST_ASSERT_TRUE(cf_in(20U, 1U));
+    TEST_ASSERT_TRUE(cf_in(20U, 2U));
+    expect_ind(ISOTP_RESULT_OK, 20U);
+
+    keep_the_buffer();
+    const uint32_t indications = s_node.ind_count;
+    const uint64_t t1 = tb_now_us;
+    TEST_ASSERT_TRUE(ff_in(20U));
+    poll_at(t1 + N_BR);
+    TEST_ASSERT_EQUAL_UINT32(indications, s_node.ind_count); /* no WFT_OVRN */
+    TEST_ASSERT_TRUE(isotp_rx_busy(&s_node.tp));
+    expect_fc(1U, 0U, 0U); /* the second message's own WAIT */
+    TEST_ASSERT_EQUAL_UINT32(2U, stats()->frames_out[ISOTP_FRAME_FC_WAIT]);
+    tb_now_us += 200U;
+    TEST_ASSERT_TRUE(tb_confirm(&s_node));
+    poll_at(tb_now_us + N_BR); /* its one WAIT is used up: now the reception ends */
+    expect_ind(ISOTP_RESULT_WFT_OVRN, 20U);
+    TEST_ASSERT_EQUAL_UINT32(1U, stats()->rx_results[ISOTP_RESULT_WFT_OVRN]);
+    TEST_ASSERT_EQUAL_UINT32(0U, tb_waiting(&s_node));
+    tb_check(&s_node);
+}
+
 static void test_with_n_wftmax_0_a_kept_buffer_ends_the_reception_after_n_br(void)
 {
     distinct_timers();
@@ -696,6 +767,46 @@ static void test_a_later_frame_can_be_given_up_before_an_earlier_one(void)
     TEST_ASSERT_EQUAL_UINT32(1U, stats()->outstanding);
     TEST_ASSERT_TRUE(tb_confirm(&s_node));
     expect_conf(ISOTP_RESULT_OK);
+    tb_check(&s_node);
+}
+
+/* Frames next to each other in the order of hand-out that run out at the same moment are all
+ * given up in that one call, and a confirmation in that call goes to the oldest frame that is
+ * left. The standard's timers: N_As and N_Ar are equal. */
+static void test_adjacent_frames_that_run_out_together_are_all_given_up(void)
+{
+    start();
+    send(20U);                    /* FF out at T0, never confirmed */
+    TEST_ASSERT_TRUE(ff_in(20U)); /* CTS out at T0, never confirmed */
+    TEST_ASSERT_EQUAL_UINT32(2U, stats()->outstanding);
+    poll_at(T0 + ISOTP_TIMEOUT_US);
+    expect_conf(ISOTP_RESULT_TIMEOUT_A);
+    expect_ind(ISOTP_RESULT_TIMEOUT_A, 20U);
+    TEST_ASSERT_EQUAL_UINT32(0U, stats()->outstanding);
+    TEST_ASSERT_EQUAL_UINT32(2U, stats()->unconfirmed);
+    TEST_ASSERT_EQUAL_UINT64(ISOTP_NO_DEADLINE, deadline());
+    tb_check(&s_node);
+
+    /* The FF (proven by the FC) and CF 1 out at t1, the CTS out 100 us later: the confirmation
+     * at t1 + N_As comes after the first two have run out, so it is the CTS's. */
+    start();
+    const uint64_t t1 = tb_now_us;
+    send(20U);
+    TEST_ASSERT_TRUE(fc_in(0U, 0U, 0U));
+    tb_now_us = t1 + 100U;
+    TEST_ASSERT_TRUE(ff_in(20U));
+    TEST_ASSERT_EQUAL_UINT32(3U, stats()->outstanding);
+    tb_now_us = t1 + ISOTP_TIMEOUT_US;
+    TEST_ASSERT_TRUE(tb_confirm(&s_node));
+    expect_conf(ISOTP_RESULT_TIMEOUT_A);
+    TEST_ASSERT_FALSE(isotp_tx_busy(&s_node.tp));
+    TEST_ASSERT_EQUAL_UINT32(0U, stats()->outstanding);
+    TEST_ASSERT_EQUAL_UINT32(2U, stats()->unconfirmed);
+    TEST_ASSERT_EQUAL_UINT64(tb_now_us + ISOTP_TIMEOUT_US, deadline()); /* N_Cr: CTS confirmed */
+    TEST_ASSERT_TRUE(cf_in(20U, 1U));
+    TEST_ASSERT_TRUE(cf_in(20U, 2U));
+    expect_ind(ISOTP_RESULT_OK, 20U);
+    expect_message(20U);
     tb_check(&s_node);
 }
 
@@ -970,6 +1081,36 @@ static void test_n_br_is_measured_and_late_fcs_are_counted(void)
     tb_check(&s_node);
 }
 
+/* N_Br of the CTS after a block runs from the CF that ended the block, not from the FF: a CTS
+ * that goes out with that CF is on time however long ago the FF was, and one that has to wait
+ * for room in the pipeline is late by the time since that CF. */
+static void test_n_br_of_a_cts_after_a_block_runs_from_its_last_cf(void)
+{
+    s_cfg.rx_bs = 1U;
+    s_cfg.n_br_us = 1000U;
+    start();
+    rx_begin(30U);
+    tb_now_us = T0 + 5000U;
+    TEST_ASSERT_TRUE(cf_in(30U, 1U)); /* ends a block of 1: the CTS goes out at once */
+    expect_fc(0U, 1U, 0U);
+    TEST_ASSERT_TRUE(tb_confirm(&s_node));
+    TEST_ASSERT_EQUAL_UINT32(0U, stats()->n_br_late);
+    TEST_ASSERT_EQUAL_UINT32(0U, stats()->n_br_max_us);
+
+    fill_the_pipeline();
+    const uint64_t t2 = tb_now_us + 2000U;
+    tb_now_us = t2;
+    TEST_ASSERT_TRUE(cf_in(30U, 2U)); /* ends a block: the CTS is due, no room */
+    TEST_ASSERT_EQUAL_UINT32(4U, tb_waiting(&s_node));
+    tb_now_us = t2 + 1500U;
+    (void)tb_take_confirm(&s_node); /* the FF: room, and the CTS takes it */
+    TEST_ASSERT_EQUAL_UINT32(4U, tb_waiting(&s_node));
+    TEST_ASSERT_EQUAL_HEX8(0x30U, s_node.out[(s_node.out_head + 3U) % TB_QUEUE].frame.data[0]);
+    TEST_ASSERT_EQUAL_UINT32(1U, stats()->n_br_late);
+    TEST_ASSERT_EQUAL_UINT32(1500U, stats()->n_br_max_us);
+    tb_check(&s_node);
+}
+
 static void test_the_names(void)
 {
     const char *const results[] = {"OK",           "TIMEOUT_A",  "TIMEOUT_BS", "TIMEOUT_CR",
@@ -1042,6 +1183,7 @@ int main(void)
     RUN_TEST(test_n_bs_restarts_with_every_wait);
     RUN_TEST(test_n_cr_runs_out_after_the_cts_and_between_cfs);
     RUN_TEST(test_a_frame_at_the_moment_its_timer_runs_out_is_too_late);
+    RUN_TEST(test_a_send_at_the_moment_the_transmission_runs_out_is_taken);
     RUN_TEST(test_the_block_size_of_every_cts);
     RUN_TEST(test_the_receiver_sends_a_cts_after_every_block);
     RUN_TEST(test_stmin_in_milliseconds);
@@ -1052,6 +1194,7 @@ int main(void)
     RUN_TEST(test_the_sender_accepts_tx_wft_max_waits_and_not_one_more);
     RUN_TEST(test_with_tx_wft_max_0_the_first_wait_ends_the_transmission);
     RUN_TEST(test_the_receiver_sends_n_wftmax_waits_and_not_one_more);
+    RUN_TEST(test_n_wftmax_counts_the_waits_of_each_message);
     RUN_TEST(test_with_n_wftmax_0_a_kept_buffer_ends_the_reception_after_n_br);
     RUN_TEST(test_a_release_sends_the_cts);
     RUN_TEST(test_a_single_frame_is_dropped_while_the_buffer_is_kept);
@@ -1061,6 +1204,7 @@ int main(void)
     RUN_TEST(test_an_fc_before_the_confirmation_of_the_ff_counts_as_it);
     RUN_TEST(test_a_cf_before_the_confirmation_of_the_cts_counts_as_it);
     RUN_TEST(test_a_later_frame_can_be_given_up_before_an_earlier_one);
+    RUN_TEST(test_adjacent_frames_that_run_out_together_are_all_given_up);
     RUN_TEST(test_a_full_pipeline_makes_frames_wait);
     RUN_TEST(test_a_proven_frame_that_is_never_confirmed_is_given_up_silently);
     RUN_TEST(test_a_proven_ff_is_given_up_silently_while_the_sender_waits);
@@ -1071,6 +1215,7 @@ int main(void)
     RUN_TEST(test_the_indication_keeps_or_gives_back_the_buffer);
     RUN_TEST(test_n_cs_is_measured_and_late_cfs_are_counted);
     RUN_TEST(test_n_br_is_measured_and_late_fcs_are_counted);
+    RUN_TEST(test_n_br_of_a_cts_after_a_block_runs_from_its_last_cf);
     RUN_TEST(test_the_names);
     RUN_TEST(test_timers_near_the_end_of_the_clock);
     RUN_TEST(test_a_clock_read_out_of_order_fires_nothing_early);

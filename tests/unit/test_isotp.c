@@ -982,6 +982,38 @@ static void test_table_fc_during_a_transmission_that_does_not_wait_for_one_is_ig
     tb_check(&s_node);
 }
 
+/* The last CF of the message ends a block too when the message has a multiple of BS CFs, but no
+ * FC comes after it: an FC (a stray one, or a copy) while it is out and not confirmed is ignored,
+ * whatever its FS, and the message still ends with OK and nothing more on the bus. 20 bytes: CF 2
+ * is the last, with BS 1 and with BS 2. */
+static void test_table_fc_while_the_last_cf_of_the_message_is_out_is_ignored(void)
+{
+    for (uint8_t bs = 1U; bs <= 2U; bs++) {
+        for (uint8_t fs = 0U; fs <= 2U; fs++) {
+            const char *const shape = at_value("BS * 10 + FS", (bs * 10UL) + fs);
+
+            start();
+            tx_begin(20U);
+            TEST_ASSERT_TRUE(fc_in(0U, bs, 0U));
+            expect_cf(20U, 1U);
+            if (bs == 1U) {
+                TEST_ASSERT_TRUE(fc_in(0U, 1U, 0U)); /* the FC after the block of CF 1 */
+            }
+            (void)tb_take(&s_node); /* CF 2, the last: out, not confirmed */
+            TEST_ASSERT_FALSE_MESSAGE(fc_in(fs, 1U, 0U), shape);
+            expect_ignored(ISOTP_IGNORED_UNEXPECTED_FC, 1U);
+            TEST_ASSERT_TRUE_MESSAGE(tb_confirm(&s_node), shape);
+            TEST_ASSERT_EQUAL_UINT32_MESSAGE(1U, s_node.conf_count, shape);
+            expect_conf(ISOTP_RESULT_OK);
+            poll_at(tb_now_us + ISOTP_TIMEOUT_US);
+            TEST_ASSERT_EQUAL_UINT32_MESSAGE(0U, tb_waiting(&s_node), shape);
+            TEST_ASSERT_FALSE_MESSAGE(isotp_tx_busy(&s_node.tp), shape);
+            TEST_ASSERT_EQUAL_UINT32_MESSAGE(1U, s_node.conf_count, shape);
+            tb_check(&s_node);
+        }
+    }
+}
+
 /* Only a valid frame ends a reception: an SF with SF_DL 0 or an FF that is too short does not. */
 static void test_an_ignored_frame_does_not_end_a_reception(void)
 {
@@ -1074,6 +1106,7 @@ int main(void)
     RUN_TEST(test_table_fc_when_idle_is_ignored);
     RUN_TEST(test_table_fc_during_a_reception_only_is_ignored);
     RUN_TEST(test_table_fc_during_a_transmission_that_does_not_wait_for_one_is_ignored);
+    RUN_TEST(test_table_fc_while_the_last_cf_of_the_message_is_out_is_ignored);
     RUN_TEST(test_an_ignored_frame_does_not_end_a_reception);
     RUN_TEST(test_a_consecutive_frame_before_the_cts_is_out_is_ignored);
     return UNITY_END();
