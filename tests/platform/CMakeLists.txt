@@ -176,6 +176,23 @@ add_test(NAME platform_posix_can COMMAND test_posix_can)
 set_tests_properties(platform_posix_can PROPERTIES
     LABELS "platform" TIMEOUT 60 ENVIRONMENT "${_fcn_sanitizer_env}")
 
+# ------------------------------------------ the hardware watchdog model on the test's clock
+# The model's thread (posix_wdg.c) without a scheduler, pass by pass: every reading of the clock
+# by another file (posix_monotonic_ns) is the test's time, the thread's sleep (clock_nanosleep)
+# waits until the test lets the next pass run, and the expiry (plat_reset) ends the thread, not
+# the process. The count after a kick, host stalls, the shortest timeout and the orderly end at
+# the expiry are then placed to the nanosecond, which wdg_selftest's runs on the real clock
+# cannot do.
+add_executable(test_posix_wdg test_posix_wdg.c)
+target_compile_definitions(test_posix_wdg PRIVATE _POSIX_C_SOURCE=200809L)
+target_link_libraries(test_posix_wdg PRIVATE fcn_platform_posix unity)
+target_link_options(test_posix_wdg PRIVATE -Wl,--wrap=posix_monotonic_ns
+                    -Wl,--wrap=clock_nanosleep -Wl,--wrap=plat_reset)
+fcn_target_defaults(test_posix_wdg NO_COVERAGE)
+add_test(NAME platform_posix_wdg COMMAND test_posix_wdg)
+set_tests_properties(platform_posix_wdg PROPERTIES
+    LABELS "platform" TIMEOUT 60 ENVIRONMENT "${_fcn_sanitizer_env}")
+
 # ---------------------------------------------------------------- self-tests under FreeRTOS
 set(_dir "${CMAKE_CURRENT_BINARY_DIR}")
 
