@@ -167,11 +167,14 @@ def test_the_c_tests_lock_that_file_and_the_docs_name_it(monkeypatch):
         assert "flock /tmp/fcn-test-vcan0.lock " in (paths.REPO_ROOT / doc).read_text(), doc
 
     # Each C test that opens a socket on the interface, or sends on it, takes the lock first:
-    # a socket opened before it would collect what the test holding the interface sends.
+    # a socket opened before it would collect what the test holding the interface sends. The
+    # helpers that do either (open_or_ignore() opens a backend, open_raw() and send_raw() a raw
+    # socket) count as such a call, so that a test which uses only them is checked too.
     tests = re.findall(r"^static void (test_\w+)\(void\)\n\{\n(.*?)^\}", c_test, re.M | re.S)
+    calls = ("can_backend_socketcan_open(", "open_or_ignore(", "open_raw(", "send_raw(")
     on_the_interface = 0
     for name, body in tests:
-        uses = [body.find(call) for call in ("can_backend_socketcan_open(", "send_raw(")]
+        uses = [body.find(call) for call in calls]
         uses = [at for at in uses if at >= 0]
         if uses:
             on_the_interface += 1

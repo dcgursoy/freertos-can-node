@@ -791,7 +791,9 @@ static void test_transport_specifications_are_taken_apart(void)
     TEST_ASSERT_EQUAL_INT(CAN_BACKEND_SOCKETCAN, spec.kind);
     TEST_ASSERT_EQUAL_STRING("vcan7", spec.interface);
 
-    /* A port is digits and nothing else. strtoul() would take every one of these. */
+    /* A port is digits and nothing else. strtoul() would take every one of these. The last
+     * four have a character other than ':' after "udp", followed by a valid port: a parser
+     * that skipped that character unchecked would take them as ports 29500 and 1000. */
     static const char *const refused[] = {"udp: 1",
                                           "udp:+1",
                                           "udp:-1",
@@ -804,7 +806,11 @@ static void test_transport_specifications_are_taken_apart(void)
                                           "udp:",
                                           "udpx",
                                           "UDP:1000",
-                                          "udp1000"};
+                                          "udp1000",
+                                          "udp129500",
+                                          "udpx1000",
+                                          "udp-29500",
+                                          "udp/29500"};
 
     for (size_t i = 0U; i < (sizeof(refused) / sizeof(refused[0])); i++) {
         s_error[0] = '\0';
@@ -891,11 +897,26 @@ static int lock_interface(const char *interface)
     return fd;
 }
 
-/* Send one raw frame on the interface, as any program on the machine may. */
-static void send_raw(const char *interface, uint32_t can_id, uint8_t len, uint8_t byte)
+/* Open a backend on the interface; ignore the test where the interface does not exist. The
+ * caller takes the lock first, in its own body, where tests/python/test_socketcan_lock.py
+ * looks for it. */
+static void open_or_ignore(can_backend_t *backend, const char *interface)
+{
+    if (!can_backend_socketcan_open(backend, interface, s_error, sizeof(s_error))) {
+        /* CI sets FCN_REQUIRE_SOCKETCAN: there the interface exists and must be tested. */
+        if (getenv("FCN_REQUIRE_SOCKETCAN") != NULL) {
+            TEST_FAIL_MESSAGE(s_error);
+        }
+
+        TEST_IGNORE_MESSAGE(
+            "the interface is not available on this machine (see docs/wsl-vcan.md)");
+    }
+}
+
+/* A raw CAN socket on the interface, as any program on the machine may open. */
+static int open_raw(const char *interface)
 {
     struct sockaddr_can address;
-    struct can_frame wire;
     const int fd = socket(PF_CAN, SOCK_RAW, CAN_RAW);
 
     TEST_ASSERT_TRUE(fd >= 0);
@@ -904,6 +925,13 @@ static void send_raw(const char *interface, uint32_t can_id, uint8_t len, uint8_
     address.can_ifindex = (int)if_nametoindex(interface);
     TEST_ASSERT_TRUE(address.can_ifindex > 0);
     TEST_ASSERT_EQUAL_INT(0, bind(fd, (const struct sockaddr *)&address, sizeof(address)));
+    return fd;
+}
+
+/* Write one frame, exactly as given, to a raw socket. */
+static void write_raw(int fd, uint32_t can_id, uint8_t len, uint8_t byte)
+{
+    struct can_frame wire;
 
     (void)memset(&wire, 0, sizeof(wire));
     wire.can_id = can_id;
@@ -911,7 +939,47 @@ static void send_raw(const char *interface, uint32_t can_id, uint8_t len, uint8_
     wire.data[0] = byte;
     TEST_ASSERT_EQUAL_INT_MESSAGE((int)sizeof(wire), (int)write(fd, &wire, sizeof(wire)),
                                   "the kernel refused the raw frame");
+}
+
+/* Send one raw frame on the interface. */
+static void send_raw(const char *interface, uint32_t can_id, uint8_t len, uint8_t byte)
+{
+    const int fd = open_raw(interface);
+
+    write_raw(fd, can_id, len, byte);
     (void)close(fd);
+}
+
+static void test_an_interface_name_that_does_not_fit_ifnamsiz_is_refused_before_any_lookup(void)
+{
+    /* The kernel's name field holds IFNAMSIZ - 1 characters and a terminating zero (glibc
+     * defines IFNAMSIZ as POSIX's IF_NAMESIZE, the name this file can see). A name of IFNAMSIZ
+     * characters would be cut to its first IFNAMSIZ - 1 for the lookup, and the node would
+     * run on whichever interface has that shorter name. Neither name below exists, so only
+     * the error tells whether the length check refused the name or the lookup did. */
+    static const char too_long[] = "vcan0-abcdefghij";
+    static const char longest[] = "fcn-no-such-if0";
+    const char *const interface = test_interface();
+    can_backend_t backend;
+
+    /* The backend opens a CAN socket for the shorter name before its lookup fails. That
+     * socket is never bound, but every test here that opens one takes the lock first. */
+    s_interface_lock = lock_interface(interface);
+
+    TEST_ASSERT_EQUAL_size_t(IF_NAMESIZE, strlen(too_long));
+    TEST_ASSERT_FALSE(can_backend_socketcan_open(&backend, too_long, s_error, sizeof(s_error)));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(s_error, "invalid interface name"), s_error);
+
+    s_error[0] = '\0';
+    TEST_ASSERT_FALSE(
+        can_backend_open(&backend, "socketcan:vcan0-abcdefghij", s_error, sizeof(s_error)));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(s_error, "invalid interface name"), s_error);
+
+    /* One character shorter fits, so it gets as far as the lookup (or the socket). */
+    s_error[0] = '\0';
+    TEST_ASSERT_EQUAL_size_t(IF_NAMESIZE - 1U, strlen(longest));
+    TEST_ASSERT_FALSE(can_backend_socketcan_open(&backend, longest, s_error, sizeof(s_error)));
+    TEST_ASSERT_NULL_MESSAGE(strstr(s_error, "invalid interface name"), s_error);
 }
 
 static void test_socketcan_participants_exchange_frames_on_vcan0(void)
@@ -924,17 +992,7 @@ static void test_socketcan_participants_exchange_frames_on_vcan0(void)
     /* First the lock, released in tearDown(): a socket opened before it would collect what
      * the test holding the interface sends meanwhile. */
     s_interface_lock = lock_interface(interface);
-
-    if (!can_backend_socketcan_open(&a, interface, s_error, sizeof(s_error))) {
-        /* CI sets FCN_REQUIRE_SOCKETCAN: there the interface exists and must be tested. */
-        if (getenv("FCN_REQUIRE_SOCKETCAN") != NULL) {
-            TEST_FAIL_MESSAGE(s_error);
-        }
-
-        TEST_IGNORE_MESSAGE(
-            "the interface is not available on this machine (see docs/wsl-vcan.md)");
-    }
-
+    open_or_ignore(&a, interface);
     TEST_ASSERT_TRUE_MESSAGE(can_backend_socketcan_open(&b, interface, s_error, sizeof(s_error)),
                              s_error);
     TEST_ASSERT_EQUAL_STRING("socketcan", a.kind);
@@ -978,15 +1036,7 @@ static void test_socketcan_takes_base_identifiers_up_to_0x7ff_and_drops_those_ab
     bool found = false;
 
     s_interface_lock = lock_interface(interface);
-
-    if (!can_backend_socketcan_open(&node, interface, s_error, sizeof(s_error))) {
-        if (getenv("FCN_REQUIRE_SOCKETCAN") != NULL) {
-            TEST_FAIL_MESSAGE(s_error);
-        }
-
-        TEST_IGNORE_MESSAGE(
-            "the interface is not available on this machine (see docs/wsl-vcan.md)");
-    }
+    open_or_ignore(&node, interface);
 
     /* Base format (no CAN_EFF_FLAG), but with bits above the 11 of a base identifier. The
      * kernel passes them on. Masked to 11 bits, 0xEF0 would be 0x6F0, the node's ping,
@@ -1020,6 +1070,69 @@ static void test_socketcan_takes_base_identifiers_up_to_0x7ff_and_drops_those_ab
     node.close(&node);
 }
 
+static void test_socketcan_gives_a_remote_frame_no_data_whatever_its_sender_left_there(void)
+{
+    /* A remote frame carries a length but no data (can_frame.h). A raw sender may still leave
+     * bytes in the data field, and the kernel passes them on. The UDP transport drops such a
+     * frame; SocketCAN passes it on with its data zeroed, so a remote frame that arrives
+     * carries no data on either. */
+    const char *const interface = test_interface();
+    const can_frame_t expected = make_frame(0x5A7U, CAN_FLAG_RTR, 4U, 0U);
+    can_backend_t node;
+    can_frame_t received = {0};
+    bool found = false;
+
+    s_interface_lock = lock_interface(interface);
+    open_or_ignore(&node, interface);
+    send_raw(interface, expected.id | CAN_RTR_FLAG, expected.dlc, 0xDEU);
+
+    for (int attempt = 0; (attempt < 50) && !found; attempt++) {
+        TEST_ASSERT_EQUAL_INT(1, receive_within(&node, &received, RECEIVE_TIMEOUT_MS));
+        found = (received.id == expected.id) && (received.flags == expected.flags);
+    }
+
+    TEST_ASSERT_TRUE_MESSAGE(found, "the remote frame did not arrive");
+    assert_frames_equal(&expected, &received);
+    node.close(&node);
+}
+
+static void test_socketcan_close_makes_the_overflow_count_final(void)
+{
+    /* What the kernel dropped for a full receive buffer is known only by asking it
+     * (can_backend_refresh_counters()); close() asks a last time, so that the count in the
+     * node's report after posix_can_stop() is complete. The test never asks before close().
+     * The backend requests a 4 MiB buffer, which the kernel caps at net.core.rmem_max and then
+     * doubles, so at most 8 MiB; at close to a kilobyte per queued frame, 20,000 unread frames
+     * overflow it whatever rmem_max is. The interface lock keeps other tests' frames off the
+     * interface, so every frame counted is one of ours. */
+    enum { SENT = 20000 };
+    const char *const interface = test_interface();
+    can_backend_t node;
+    can_frame_t received = {0};
+    uint32_t arrived = 0U;
+    int sender;
+
+    s_interface_lock = lock_interface(interface);
+    open_or_ignore(&node, interface);
+    sender = open_raw(interface);
+
+    for (uint32_t n = 0U; n < (uint32_t)SENT; n++) {
+        write_raw(sender, 0x5A8U, 1U, (uint8_t)n);
+    }
+
+    (void)close(sender);
+
+    while (node.recv(&node, &received) == 1) {
+        arrived++;
+    }
+
+    TEST_ASSERT_TRUE(arrived > 0U);
+    node.close(&node);
+    TEST_ASSERT_EQUAL_INT(-1, node.fd);
+    TEST_ASSERT_TRUE_MESSAGE(node.rx_overflow > 0U, "close() did not count the dropped frames");
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)SENT, (uint64_t)arrived + node.rx_overflow);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1041,7 +1154,10 @@ int main(void)
     RUN_TEST(test_a_send_and_a_receive_the_socket_refuses_are_counted_with_their_error);
     RUN_TEST(test_transport_specifications_are_taken_apart);
     RUN_TEST(test_backend_specification_strings);
+    RUN_TEST(test_an_interface_name_that_does_not_fit_ifnamsiz_is_refused_before_any_lookup);
     RUN_TEST(test_socketcan_participants_exchange_frames_on_vcan0);
     RUN_TEST(test_socketcan_takes_base_identifiers_up_to_0x7ff_and_drops_those_above);
+    RUN_TEST(test_socketcan_gives_a_remote_frame_no_data_whatever_its_sender_left_there);
+    RUN_TEST(test_socketcan_close_makes_the_overflow_count_final);
     return UNITY_END();
 }
