@@ -2,7 +2,7 @@
 """Node A's telemetry on a CAN bus of the host: the Cortex-M3 node in QEMU as one participant of
 the test's UDP bus, through the bridge (fcn_tools.canbridge), and the test as another.
 
-Nothing here sends to the node, which only transmits: every frame its CAN stand-in completes
+Nothing here sends to the node, which only transmits: every frame its CAN controller completes
 goes to UART1 as a FRAME_OUT packet (platform/cm3/cm3_can.c). UART1 is a TCP client of the bridge
 (TargetBoard.bridged(), conftest.py), which sends each FRAME_OUT on the bus from a slot of its
 own, as a node sends its frames, and keeps every byte the guest wrote in uart1.bin. The test
@@ -13,7 +13,7 @@ Node A, adopted from lib/boot's factory state, runs RUN_SECONDS of guest time. O
 PAUSE_AT seconds, the bridge's guest reader stops reading while the guest goes on transmitting,
 until its socket holds more than BACKLOG_RINGS times the node's transmit ring, or PAUSE_MAX_S of
 host time pass: the bytes wait in the TCP connection's buffers, which hold far more than that
-(fcn_tools.canbridge, THE CONNECTION). Then the CPU is stopped over QMP, the stand-in's
+(fcn_tools.canbridge, THE CONNECTION). Then the CPU is stopped over QMP, the controller's
 counts and the transmit queue's slot counters are copied out, and the board is powered off. The
 test asserts:
 

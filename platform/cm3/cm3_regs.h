@@ -64,7 +64,7 @@
  * above it, is never held off by a critical section and calls no kernel function; the others
  * lie below it and may call the FROM_ISR API. PendSV and SysTick are 0xFF (the port's). */
 #define CM3_PRIO_TIMER0 0x80U /* the time base's wrap count */
-#define CM3_PRIO_CAN    0xC0U /* IRQ 31, UART1 receive (IRQ 2) and timer 1 (IRQ 9): the CAN side */
+#define CM3_PRIO_CAN    0xC0U /* the CAN model: IRQ 31, TIMER1 (IRQ 9), UART1's receive (IRQ 2) */
 #define CM3_PRIO_UART   0xE0U /* the console's and the CAN mirror's transmit drains */
 
 /* The bits of the node's interrupts in ISER0, ICER0, ISPR0 and ICPR0 (literals, see above). */
@@ -92,10 +92,11 @@
 #define TIMER0_IRQ        8U
 
 /* --------------------------------------------------------------- CMSDK timer 1 (IRQ 9) */
-/* The same timer. The node's CAN controller (cm3_can.c) runs it as a one-shot at
- * CM3_PRIO_CAN: the link's repeated ONLINE until the host answers (cm3_can.h, THE EPOCH). The
- * FreeRTOS self-test (tests/cm3/rtos_selftest.c), which links no CAN controller, takes it as an
- * interrupt that arrives independently of the code it interrupts. */
+/* The same timer. The node's CAN controller (cm3_can.c) runs it as one one-shot at CM3_PRIO_CAN,
+ * shared by its users: the model's wake-up, and the link's repeated ONLINE until the host
+ * answers (cm3_can.h, THE EPOCH). The FreeRTOS self-test (tests/cm3/rtos_selftest.c), which links
+ * no CAN controller, takes it as an interrupt that arrives independently of the code it
+ * interrupts. */
 #define TIMER1_CTRL      CM3_REG(0x40001000U)
 #define TIMER1_VALUE     CM3_REG(0x40001004U)
 #define TIMER1_RELOAD    CM3_REG(0x40001008U)
@@ -141,7 +142,7 @@
 /* No device drives IRQ 31 of the AN385: QEMU 8.2.2's hw/arm/mps2.c connects IRQs 0-5 and 18-21
  * (UARTs), 8 and 9 (timers), 10 (dual timer), 11 and 24 (SPI), 12 (UART overflows), 13
  * (LAN9118) and 22 (ADC SPI), and nothing above 24 for this board (checked in the v8.2.2 tag).
- * The node's CAN stand-in (cm3_can.c) pends it through ISPR0. */
+ * The node's CAN controller (cm3_can.c) pends it through ISPR0 for the driver's requests. */
 #define CM3_SOFT_IRQ 31U
 /* QEMU's model sends at once, whatever BAUDDIV says, but refuses a value below 16 with a
  * warning. 25 MHz / 115200 rounded down: the divisor a real AN385 would use. */

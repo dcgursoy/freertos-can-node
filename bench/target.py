@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure the node and its bootloader on QEMU's Cortex-M3 (mps2-an385): every task's stack
 high-water mark by two methods, the main stack's, the bootloader's, heap_4's minimum ever free,
-the log ring's and the CAN stand-in's counts, the sizes of the programs against their memory
+the log ring's and the CAN controller's counts, the sizes of the programs against their memory
 budgets, the boot records of every start, and one labelled figure of QEMU itself.
 
 QEMU runs without -icount, as fast as the host lets it, so NO FIGURE HERE IS A TIME, apart from
@@ -33,11 +33,12 @@ guest (QMP memsave), as fcn_tools.cm3node reads them:
   stacks, method B  each task's stack copied out and scanned for the kernel's 0xA5 paint;
   main stack        main()'s peak before the scheduler as the node recorded it, and the
                     handlers' peak since, from the paint of the copied main stack;
-  counters          the log ring's lines, drops and peak, the CAN stand-in's counts and heap_4's
+  counters          the log ring's lines, drops and peak, the CAN controller's counts and heap_4's
                     free and minimum ever free bytes: the node's own counters (those of
-                    plat_reset()'s "counts:" lines), copied out for the same reason. heap_4 sets
-                    its heap up at the first allocation: of a run that never allocated, the
-                    result keeps the counters as read (0) and gives no minimum (HEAP_NOTE).
+                    plat_reset()'s "counts:" and "can model:" lines), copied out for the same
+                    reason. heap_4 sets its heap up at the first allocation: of a run that never
+                    allocated, the result keeps the counters as read (0) and gives no minimum
+                    (HEAP_NOTE).
 For every task: the configured bytes, the peak by A and by B in each run, the maximum over all
 runs, per workload the maximum and the spread (max - min over that workload's runs: the
 repeatability; the workloads differ in what they run, so no spread pools them), and the margin,
@@ -954,24 +955,26 @@ def node_runs(workloads: dict) -> list[tuple[str, str, dict]]:
             for run in workload["runs"] if run.get("node")]
 
 
-#: The tasks whose deep paths need a bus (docs/target.md, The CAN stand-in and its UART1
-#: mirror): the stand-in receives nothing and makes the confirm's CAN conditions true by
-#: construction, so their peaks are those of the paths that ran, not of reception, the
-#: diagnostics or a download over UDS.
+#: The tasks whose deep paths need a bus with another node on it (docs/target.md, The CAN
+#: controller model and its UART1 wire): the node is alone on lib/can's modelled bus, receives
+#: nothing, and its confirm's CAN conditions are the model's verdict on a bus nobody disturbs, so
+#: their peaks are those of the paths that ran, not of reception, the diagnostics or a download
+#: over UDS.
 NO_BUS = "deep paths not exercised: no bus"
 NOT_EXERCISED = {
-    "can_rx": f"{NO_BUS} (no frame was received: the CAN stand-in has no bus)",
+    "can_rx": f"{NO_BUS} (no frame was received: the node is alone on its modelled bus)",
     "diag": f"{NO_BUS} (no diagnostic request was served: ISO-TP and UDS did not run)",
     "flash": f"{NO_BUS} (no download over UDS: the slot writer did not run; W2's confirm held "
-             "its CAN conditions by construction)",
+             "its CAN conditions as the model's verdict on a lone node)",
 }
 NOT_EXERCISED_NOTE = (
-    "The CAN stand-in has no bus (docs/target.md, The CAN stand-in and its UART1 mirror): it "
-    "receives nothing and makes the trial's CAN conditions of the confirm true by construction, "
-    "so W2's confirm proves the supervision part only. Reception, ISO-TP and UDS, the "
-    "diagnostics, a download over UDS and the flash task's slot writer did not run: the peaks of "
-    "can_rx, diag and flash are those of the paths that ran, not those tasks' needs (each is "
-    "marked in stacks).")
+    "The node is alone on lib/can's modelled bus (docs/target.md, The CAN controller model and "
+    "its UART1 wire): it receives nothing, and the model acknowledges its frames as it does for "
+    "a lone node, so the trial's CAN conditions of the confirm hold on a bus nobody disturbs and "
+    "W2's confirm proves the supervision part only. Reception, ISO-TP and UDS, the diagnostics, "
+    "a download over UDS and the flash task's slot writer did not run: the peaks of can_rx, diag "
+    "and flash are those of the paths that ran, not those tasks' needs (each is marked in "
+    "stacks).")
 
 
 def stacks_of(workloads: dict) -> dict:
@@ -1068,7 +1071,9 @@ def counters_of(workloads: dict) -> dict:
             "can": {"done": spread_of(values("can_done")),
                     "aborted": spread_of(values("can_aborted")),
                     "refused": spread_of(values("can_refused")),
-                    "mirror_dropped": spread_of(values("can_mirror_dropped"))}}
+                    "wire_tx_dropped": spread_of(values("can_wire_tx_dropped")),
+                    "model_tx_frames": spread_of(values("can_model_tx_frames")),
+                    "tx_attempts_failed": spread_of(values("can_tx_attempts_failed"))}}
 
 
 def bootloader_of(workloads: dict) -> dict:
@@ -1175,9 +1180,9 @@ def measure(programs: Programs, args: argparse.Namespace) -> tuple[dict, dict[st
                                              "s of guest time across the tick wrap",
                               "runs": []},
                        "W2": {"description": "node B staged behind node A, its trial confirmed "
-                                             "(its CAN conditions true by construction: the CAN "
-                                             "stand-in has no bus); then a confirmed start of "
-                                             "node B", "runs": []},
+                                             "(its CAN conditions the model's verdict: the node "
+                                             "is alone on its modelled bus); then a confirmed "
+                                             "start of node B", "runs": []},
                        "W3": {"description": "the faulting test payload staged behind node A, "
                                              "rolled back after 3 attempts; node A runs",
                               "runs": []}}
@@ -1304,8 +1309,8 @@ TIMING_NOTE = (
     "QEMU's speed on this host and never a figure of the node. Stack peaks, sizes, counts and "
     "boot records are the Cortex-M3 build's own; what a run of fixed guest time holds (the "
     "frames, the log lines) depends on the host, and a high-water mark is the deepest point "
-    "these runs reached, not a bound; the CAN stand-in has no bus, so the deep paths of can_rx, "
-    "diag and flash did not run (see not_exercised).")
+    "these runs reached, not a bound; the node is alone on its modelled bus and receives "
+    "nothing, so the deep paths of can_rx, diag and flash did not run (see not_exercised).")
 
 
 # ------------------------------------------------------------------------------------ the plot

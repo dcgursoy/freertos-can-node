@@ -99,14 +99,14 @@ add_custom_command(TARGET ${target} POST_BUILD
     VERBATIM)
 fcn_target_defaults(${target} NO_COVERAGE)
 
-# The FreeRTOS self-test (rtos_selftest.c) and the CAN stand-in's own test (can_selftest.c): the
-# node's platform layer under the kernel, at 0x0 in place of the bootloader (ld/boot.ld), which
-# QEMU loads with -kernel; run by tests/target/test_rtos_selftest_cm3.py and
-# test_can_standin_cm3.py. <build>/test-boot/fcn_<name>_cm3.elf. The kernel and the node's
-# platform are one group: the hooks call the kernel, the kernel the hooks. The self-test defines
-# its own IRQ31_Handler and TIMER1_Handler and never calls plat_can_* or cm3_can_*, so the
-# stand-in (cm3_can.o, which defines both handlers too) is linked only into the CAN test: an
-# archive member is linked only for a symbol that nothing before it defines.
+# The FreeRTOS self-test (rtos_selftest.c) and the CAN controller's own test (can_selftest.c):
+# the node's platform layer under the kernel, at 0x0 in place of the bootloader (ld/boot.ld),
+# which QEMU loads with -kernel; run by tests/target/test_rtos_selftest_cm3.py and
+# test_can_cm3.py. <build>/test-boot/fcn_<name>_cm3.elf. The kernel and the node's platform are
+# one group: the hooks call the kernel, the kernel the hooks. The self-test defines its own
+# IRQ31_Handler and TIMER1_Handler and never calls plat_can_* or cm3_can_*, so the controller
+# (cm3_can.o, which defines both handlers too) is linked only into the CAN test: an archive
+# member is linked only for a symbol that nothing before it defines.
 foreach(name rtos_selftest can_selftest)
     set(target fcn_${name}_cm3)
     add_executable(${target} ${name}.c)

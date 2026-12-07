@@ -96,6 +96,9 @@ PING_GAP_S = 0.002
 _CAN_COUNTS = re.compile(r"^counts: can (\d+) done, (\d+) aborted, (\d+) refused, mirror (\d+) "
                          r"dropped\r?\ncounts: link (\d+) received, (\d+) bad; wire at reset "
                          r"(\d+) drained, (\d+) cut\r?$", re.MULTILINE)
+#: The fourth line, the controller model's counts (cm3_can.h, cm3_can_stats_t).
+_MODEL_COUNTS = re.compile(r"^can model: tx (\d+), tx_failed (\d+), late_resyncs \d+, state "
+                           r"changes (\d+), passes \d+, timer (\d+)\r?$", re.MULTILINE)
 #: The bytes cm3_can.c's transmit ring holds (CM3_CAN_MIRROR_RING_BYTES); the stalled case reads
 #: its size from the ELF and checks it against this.
 RING_BYTES = 8192
@@ -603,6 +606,16 @@ def test_through_the_bridge_an_ecu_reset_is_answered_and_the_new_start_takes_no_
     _, _, _, dropped, received, bad, drained, cut = (int(word) for word in reports[0])
     print(f"the old start's reset report: {reports[0]}")
     assert (dropped, bad, cut) == (0, 0, 0) and received >= 1, reports[0]
+    # Every frame done went through the model, each sent at its first attempt (the node is alone
+    # on its modelled bus: the frames the bridge writes reach the driver past it), with no
+    # change of state, and TIMER1's one-shots woke it. The report reads the counts with every
+    # interrupt masked, after the last pass ended, so the model's count is the done count.
+    done = int(reports[0][0])
+    models = _MODEL_COUNTS.findall(console)
+    assert len(models) == 1, f"{len(models)} model counts; see {run.path}/uart0.log"
+    model_tx, failed, state_changes, timer = (int(word) for word in models[0])
+    assert (model_tx, failed, state_changes) == (done, 0, 0) and timer > 0, \
+        (reports[0], models[0])
 
     # Pings fell into the restart: the bridge had read some before the new start's ONLINE, so
     # each of those was either written for the old start (before the new SYNC) or emptied out

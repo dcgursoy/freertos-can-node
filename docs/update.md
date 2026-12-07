@@ -894,8 +894,9 @@ and one in the factory state is not adopted
 own slot writer still accepts such an image, since it validates with lib/bootimg alone (the
 `bootimg_init` of `flash_task` in [app/app.c](../app/app.c)), so a download of the wrong build would
 complete and be rejected at the next start. A tester does send an image to the Cortex-M3: QEMU's
-AN385 has no CAN controller, but the node is on a UDP bus through UART1 and the host's CAN bridge
-([target.md](target.md#the-can-stand-in-and-its-uart1-mirror)), and
+AN385 has no CAN controller, but the node runs lib/can's model of one and is on a UDP bus through
+UART1 and the host's CAN bridge
+([target.md](target.md#the-can-controller-model-and-its-uart1-wire)), and
 [test_update_cm3.py](../tests/target/test_update_cm3.py) downloads node B over it with the host's
 flasher, given the image linked for each slot (`--slot-a/--slot-b`), so there the flasher's check
 of the linked slot, not the node, refuses an image linked for the other slot.

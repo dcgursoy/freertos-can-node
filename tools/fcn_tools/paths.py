@@ -74,7 +74,7 @@ def cm3_rtos_selftest_binary() -> Path:
 
 
 def cm3_can_selftest_binary() -> Path:
-    """The CAN stand-in's own test of the cm3 build (tests/cm3/can_selftest.c): a program at 0x0
+    """The CAN controller's own test of the cm3 build (tests/cm3/can_selftest.c): a program at 0x0
     that QEMU loads in place of the bootloader. For the target tests only."""
     return build_root() / "cm3" / "test-boot" / "fcn_can_selftest_cm3.elf"
 

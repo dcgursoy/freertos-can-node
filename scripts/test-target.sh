@@ -18,23 +18,24 @@
 #     and the FreeRTOS self-test (tests/cm3/rtos_selftest.c: time across a wrap, critical
 #     sections, the log ring, also with a task and an interrupt against each other, the high-water
 #     mark, each fatal path sending what the ring held before its FATAL line, each fatal reason
-#     read by the next start), the CAN stand-in's own test (tests/cm3/can_selftest.c: bus order,
-#     the refusal at 8 outstanding frames, the abort mark, invalid frames, the UART1 mirror, the
-#     link's epoch: a lone delimiter, then ONLINE repeated on timer 1; a full ring sent by
-#     cm3_can_flush_bounded(), the reset report's polled flush, with the transmit interrupt
-#     off), UART1 as a TCP client of a listener on the host (tests/target/test_qemu_cm3.py: QEMU
-#     connects as it starts, and does not start without the listener), UART1's receive side
-#     (tests/target/test_link_cm3.py: the epoch, node A's ONLINE answered by SYNC and everything
-#     before it dropped; node A answering pings and UDS requests from a tester on a UDP bus
-#     through the bridge, so reception, ISO-TP and UDS on the target, with 50 timed 22 FD 00
-#     round trips printed, never asserted; an ECUReset answered with 51 01, whose new start
-#     answers none of the pings the bridge read before its ONLINE; an ECUReset while the host
-#     reads nothing, whose reset report cuts what the full ring holds at its bound, so that the
-#     reset's cause stays REQUESTED; then the packets the test writes to it over its own listener
-#     counted and their frames delivered, and the bad blocks, echoes and frames no bus carries
-#     as bad; tests/target/test_link_clear_order_cm3.py: each start synced first, a variant of node
-#     A built in tests/cm3 (<build>/test-node) that clears the receive flag after its reads stalls
-#     the link, node A does not), node A on a UDP bus through the CAN bridge
+#     read by the next start), the CAN controller's own test (tests/cm3/can_selftest.c, lib/can's
+#     model in the guest's interrupts: bus order, the refusal at 8 outstanding frames, the abort
+#     mark and an abort of frames the model holds, invalid frames, TIMER1's one-shots in a row, the
+#     UART1 mirror, the link's epoch: a lone delimiter, then ONLINE repeated on the shared TIMER1
+#     one-shot; a full ring sent by cm3_can_flush_bounded(), the reset report's polled flush, with
+#     the transmit interrupt off), UART1 as a TCP client of a listener on the host
+#     (tests/target/test_qemu_cm3.py: QEMU connects as it starts, and does not start without the
+#     listener), UART1's receive side (tests/target/test_link_cm3.py: the epoch, node A's ONLINE
+#     answered by SYNC and everything before it dropped; node A answering pings and UDS requests
+#     from a tester on a UDP bus through the bridge, so reception, ISO-TP and UDS on the target,
+#     with 50 timed 22 FD 00 round trips printed, never asserted; an ECUReset answered with 51 01,
+#     whose new start answers none of the pings the bridge read before its ONLINE; an ECUReset while
+#     the host reads nothing, whose reset report cuts what the full ring holds at its bound, so that
+#     the reset's cause stays REQUESTED; then the packets the test writes to it over its own
+#     listener counted and their frames delivered, and the bad blocks, echoes and frames no bus
+#     carries as bad; tests/target/test_link_clear_order_cm3.py: each start synced first, a variant
+#     of node A built in tests/cm3 (<build>/test-node) that clears the receive flag after its reads
+#     stalls the link, node A does not), node A on a UDP bus through the CAN bridge
 #     (tests/target/test_bridged_telemetry_cm3.py: its telemetry read off the bus is UART1's stream,
 #     none lost across a pause of the bridge's reader), an update over that bus
 #     (tests/target/test_update_cm3.py: the host's flasher with --slow-link downloads node B into

@@ -19,11 +19,11 @@
  *                 0x........ PRIMASK n CONTROL n
  *   [...] I main: reset cause <REASON> (retained cell: <verdict>, <n> resets since power-on)
  *   [...] I main: hand-off slot <X> <trial|confirmed> attempt n, image a.b.c, event <EVENT>
- *   [...] I main: CAN: the stand-in, frames mirrored to UART1 (no bus on the AN385)
+ *   [...] I main: CAN: lib/can's controller model at 500 kbit/s, the wire on UART1
  *   [...] I main: scheduler starting
  * and from then on the application's lines through the log ring (cm3_log.h). Before every reset
  * plat_reset() sends what UART1's ring still holds (cm3_can.h, AT A RESET), then prints what the
- * log ring still holds, the stack report (cm3_stack.h), three lines of counts (reset_report())
+ * log ring still holds, the stack report (cm3_stack.h), four lines of counts (reset_report())
  * and "reset: <REASON>". (A fault or the watchdog's NMI resets through cm3_reset.c's exception
  * path, which prints what the log ring still holds and then its FATAL line, but no stack report:
  * cm3_reset.h says why.)
@@ -61,6 +61,9 @@
 #endif
 
 static const char TAG[] = "main";
+
+/* The modelled bus's bit rate as the start line gives it. */
+static const uint32_t CAN_KBIT_S = CM3_CAN_BITRATE / 1000U;
 
 /* Where the transmit queue keeps a cyclic slot's counters (can_txq.h: produced, sent,
  * superseded, pending), for the target tests. On the host the statistics the node takes at its
@@ -108,15 +111,20 @@ static void flash_wait(uint32_t ns)
 
 /* plat_reset()'s report, polled and without the C library (interrupts are masked, the caller
  * may be a handler): first what UART1's ring still holds (cm3_can.h, AT A RESET: the 51 01 of
- * an ECUReset may be in it), then what the log ring still holds, every stack's peak, and three
- * lines of counts, the log ring's and the heap's, the CAN stand-in's, and its link's (three, so
- * that each fits a cm3_text_t's CM3_TEXT_MAX characters with every count at ten digits):
+ * an ECUReset may be in it), then what the log ring still holds, every stack's peak, and four
+ * lines of counts, the log ring's and the heap's, the CAN controller's, its link's and the
+ * controller model's (four, so that each fits a cm3_text_t's CM3_TEXT_MAX characters with every
+ * count at ten digits):
  *   "counts: log <lines> lines, <dropped> dropped, ring peak <bytes> of 4096 bytes; heap free
  *    <bytes>, minimum ever <bytes> of <total> bytes"
  *   "counts: can <done> done, <aborted> aborted, <refused> refused, mirror <dropped> dropped"
  *   "counts: link <packets> received, <bad> bad; wire at reset <bytes> drained, <bytes> cut"
+ *   "can model: tx <frames>, tx_failed <attempts>, late_resyncs <n>, state changes <n>, passes
+ *    <n>, timer <n>"
  * heap_4 sets up its heap at the first pvPortMalloc(): until then (the node allocates every
- * object statically) both heap figures read 0. */
+ * object statically) both heap figures read 0. tests/target/test_link_cm3.py and
+ * test_update_cm3.py read the lines of the CAN controller and its link after an ECUReset, and
+ * test_link_cm3.py the model's. */
 static void reset_report(plat_reset_reason_t reason)
 {
     cm3_log_stats_t log;
@@ -171,6 +179,21 @@ static void reset_report(plat_reset_reason_t reason)
     cm3_text_put(&line, " drained, ");
     cm3_text_put_u32(&line, can.wire_tx_cut_at_reset);
     cm3_text_put(&line, " cut");
+    cm3_text_write(&line);
+
+    cm3_text_init(&line);
+    cm3_text_put(&line, "can model: tx ");
+    cm3_text_put_u32(&line, can.model_tx_frames);
+    cm3_text_put(&line, ", tx_failed ");
+    cm3_text_put_u32(&line, can.tx_attempts_failed);
+    cm3_text_put(&line, ", late_resyncs ");
+    cm3_text_put_u32(&line, can.late_resyncs);
+    cm3_text_put(&line, ", state changes ");
+    cm3_text_put_u32(&line, can.state_changes);
+    cm3_text_put(&line, ", passes ");
+    cm3_text_put_u32(&line, can.passes);
+    cm3_text_put(&line, ", timer ");
+    cm3_text_put_u32(&line, can.timer_wakeups);
     cm3_text_write(&line);
 }
 
@@ -248,7 +271,8 @@ int main(void)
 
     /* The sensor front end needs no start (cm3_sensor.c). */
     cm3_can_start();
-    LOG_INF(TAG, "CAN: the stand-in, frames mirrored to UART1 (no bus on the AN385)");
+    LOG_INF(TAG, "CAN: lib/can's controller model at %lu kbit/s, the wire on UART1",
+            (unsigned long)CAN_KBIT_S);
 
     app_start(&config);
     LOG_INF(TAG, "scheduler starting");

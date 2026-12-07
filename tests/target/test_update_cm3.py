@@ -33,9 +33,11 @@ one start the console and the bridge saw, the flash read both ways after the pow
 slot A confirmed and slot B WRITING (never started), and the next power-on, without a bridge,
 starts slot A confirmed.
 
-The CAN stand-in completes every frame the node transmits at once: the conditions of the
-trial's confirm on the bus (error active, no bus off, acknowledged frames, app/update.h) are true
-by construction here, and this test asserts none of them.
+The node transmits through lib/can's controller model (platform/cm3/cm3_can.c), which paces
+its frames at 500 kbit/s and acknowledges them, the frames of the bus reaching the driver past
+it: the conditions of the trial's confirm on the bus (error active, no bus off, acknowledged
+frames, app/update.h) are the model's verdict on a bus no other node disturbs, and this test
+asserts none of them.
 
 HARNESS FIGURES. The test prints the rate of the bytes the bridge wrote to the guest during the
 transfer: the transfer's FRAME_IN packets (counted from its blocks, 20 bytes each on the wire)

@@ -3,16 +3,17 @@
 itself (platform/cm3/node_main_cm3.c, linked for slot A and for slot B) started by the bootloader
 on QEMU's mps2-an385.
 
-The node has no CAN bus on the AN385: its frames go to the stand-in (platform/cm3/cm3_can.c),
-which mirrors every frame it completed to UART1, and the harness puts UART1 into run<N>/
-uart1.bin. fcn_tools.canmirror reads the file back into frames, which the DBC decoder and its
-E2E check (fcn_tools.decode) take as frames from the bus. So the telemetry is judged as the
-system tests judge it on the host, offline.
+The AN385 has no CAN controller: the node's frames go to lib/can's controller model, run in the
+guest's interrupts (platform/cm3/cm3_can.c), which paces them at 500 kbit/s and acknowledges them
+as for a node alone on its bus, and mirrors every frame it sent to UART1; the harness puts UART1
+into run<N>/uart1.bin. fcn_tools.canmirror reads the file back into frames, which the DBC
+decoder and its E2E check (fcn_tools.decode) take as frames from the bus. So the telemetry is
+judged as the system tests judge it on the host, offline.
 
   - Node A in lib/boot's factory state, adopted by the bootloader, runs 40 s of guest time,
     across the tick wrap at 20 s (config/cm3/FreeRTOSConfig.h: configINITIAL_TICK_COUNT), then
     the CPU is stopped over QMP and every task's stack, the counters of the transmit queue's
-    slots and the CAN stand-in's counts (UART1 is a file here, no bridge, so the link received
+    slots and the CAN controller's counts (UART1 is a file here, no bridge, so the link received
     nothing) are copied out (QMP memsave) before the power-off. One run, shared by the tests of its
     part (a module fixture). It is the longest run here, and so the one most exposed to a host
     stall (see below): it is repeated once, and the repetition recorded, when its only fault is
@@ -201,7 +202,7 @@ method_b = cm3node.method_b
 
 def _run_node_a(target_build, work: Path, image: elf.ElfFile):
     """One run of node A in `work` (see node_a()): the run's result, its console, the slots'
-    counters, the stacks and the CAN stand-in's counts (all three empty unless the run got to
+    counters, the stacks and the CAN controller's counts (all three empty unless the run got to
     RUN_SECONDS)."""
     flash = work / "flash.bin"
     packed = _pack(target_build["node_a"].read_bytes())
@@ -290,6 +291,7 @@ def test_node_a_is_adopted_and_runs_40_s_across_the_tick_wrap_without_a_fault(no
             "0x2001ff00 PRIMASK 0 CONTROL 0") in console
     assert "I main: reset cause POWER_ON" in console
     assert "I main: hand-off slot A confirmed attempt 0, image 1.0.0, event adopt" in console
+    assert "I main: CAN: lib/can's controller model at 500 kbit/s, the wire on UART1" in console
     for second in range(1, RUN_SECONDS + 1):
         assert re.search(ALIVE.format(second), console), f"no alive line at {second} s"
     trouble = _TROUBLE.findall(console)
@@ -315,7 +317,7 @@ def test_node_a_is_adopted_and_runs_40_s_across_the_tick_wrap_without_a_fault(no
     # SYNC came, so the node repeated ONLINE all along (cm3_can.h, THE EPOCH): one every 200 ms
     # of guest time, so far more than two. Not a rate, but a count against another count of the
     # guest: at most one ONLINE per 4 of the node's 10 ms heartbeat periods (one per 20 is
-    # right). The margin is wide because on a loaded host timer 1 and the tick need not keep
+    # right). The margin is wide because on a loaded host TIMER1 and the tick need not keep
     # step (QEMU without -icount): a review run measured 352 ONLINEs against about 4,000
     # heartbeats, under the bound of 1,000; a repeat 10 times too fast sends about 2,000.
     stats = node_a.can_stats
@@ -325,6 +327,18 @@ def test_node_a_is_adopted_and_runs_40_s_across_the_tick_wrap_without_a_fault(no
     heartbeats = node_a.slots["BMS_Heartbeat"].produced
     assert stats["link_onlines"] <= heartbeats // 4, \
         f"ONLINE repeated too often: {stats['link_onlines']} against {heartbeats} heartbeats"
+    # Every frame went through the model, which sent each at its first attempt (a lone node it
+    # acknowledges), and TIMER1's one-shots kept waking it. The stop can fall inside a pass,
+    # after it counted a TX_DONE and before it copied the model's count: tx_done may lead by up
+    # to a pass's completions (cm3node.read_can_stats). late_resyncs is not asserted: the
+    # timer's latency in QEMU is enough to make a pass late by a frame time (docs/target.md).
+    assert stats["tx_done"] > 0, f"the model's counts {stats}"
+    assert 0 <= stats["tx_done"] - stats["model_tx_frames"] <= cm3node.CAN_TX_MAILBOXES, \
+        f"the model's counts {stats}"
+    assert (stats["tx_attempts_failed"], stats["tx_aborted"], stats["tx_refused"],
+            stats["mirror_dropped"]) == (0, 0, 0, 0), f"the model's counts {stats}"
+    assert stats["timer_wakeups"] > 0, f"the model's counts {stats}"
+    print(f"can: {stats}")
 
 
 def test_the_mirror_of_node_a_decodes_whole(node_a):
@@ -346,8 +360,8 @@ def test_the_mirror_of_node_a_decodes_whole(node_a):
     # in the counters that is no loss of the mirror; QEMU without -icount lets that happen when
     # the transmit task misses a whole 10 ms period on a loaded host. So: the counters only go
     # up; every value missing from the mirror was replaced in the node; the mirror holds every
-    # heartbeat the node sent (and at most the ones still in flight: completed by IRQ 31, not
-    # yet counted by the transmit task); and replacements are rare.
+    # heartbeat the node sent (and at most the ones still in flight: completed by a pass of the
+    # controller model, not yet counted by the transmit task); and replacements are rare.
     heartbeats = [frame.raw["PeriodCounter"] for frame in named(node_a.frames, "BMS_Heartbeat")]
     counts = node_a.slots["BMS_Heartbeat"]
     print(f"heartbeats in the mirror {len(heartbeats)}, first {heartbeats[0]}; "

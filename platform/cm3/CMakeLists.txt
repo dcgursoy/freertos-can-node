@@ -58,8 +58,8 @@ set_property(TARGET fcn_boot_cm3 APPEND PROPERTY LINK_DEPENDS "${FCN_CM3_LD_DIR}
 fcn_target_defaults(fcn_boot_cm3 NO_COVERAGE)
 
 # The node's part of the platform, which needs the kernel (the bootloader links none of it): the
-# log ring, the stack report, the kernel's hooks, the sensor front end and the CAN stand-in, which
-# writes its mirror with fcn_cm3_link's packets.
+# log ring, the stack report, the kernel's hooks, the sensor front end and the CAN controller,
+# lib/can's model (fcn_can), which writes its mirror with fcn_cm3_link's packets.
 add_library(fcn_cm3_node STATIC
     cm3_can.c
     cm3_hooks.c

@@ -86,7 +86,7 @@ __attribute__((section(".vectors"), used)) static const uintptr_t s_vectors[48] 
     ENTRY(UART1_TX_Handler), /* 19: IRQ 3, UART1 TX */
     IRQS_4,                  /* 20-23: IRQ 4-7 */
     ENTRY(TIMER0_Handler),   /* 24: IRQ 8, timer 0 */
-    ENTRY(TIMER1_Handler),   /* 25: IRQ 9, timer 1: cm3_can.c, the RTOS self-test */
+    ENTRY(TIMER1_Handler),   /* 25: IRQ 9, timer 1: cm3_can.c's one-shot, the RTOS self-test */
     EXCEPTION,               /* 26: IRQ 10 */
     EXCEPTION,               /* 27: IRQ 11 */
     IRQS_4,                  /* 28-31: IRQ 12-15 */

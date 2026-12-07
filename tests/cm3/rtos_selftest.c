@@ -40,7 +40,7 @@
  *    millisecond before its wrap, plat_time_ns() read until it has seen the wrap pending many
  *    times, then once more after the unmask, when the handler has counted it: "time masked:
  *    reads <n>, with the wrap pending <n>, backwards <n>; wraps before <n> after <n>".
- *  - CRITICAL. IRQ 31 at CM3_PRIO_CAN, as the node's CAN stand-in has it, pended inside
+ *  - CRITICAL. IRQ 31 at CM3_PRIO_CAN, as the node's CAN controller has it, pended inside
  *    taskENTER_CRITICAL(): it must stay pending and not run until taskEXIT_CRITICAL(), and run
  *    at once when pended outside one: "critical: basepri 0x.., held off <n> of 20, taken at
  *    the exit <n> of 20, taken at once outside <n> of 20".

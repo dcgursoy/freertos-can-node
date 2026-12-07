@@ -5,7 +5,7 @@ Shared by the node scenarios (tests/target/test_node_cm3.py) and bench/target.py
 
 TWO METHODS for a task's stack peak (docs/target.md, The measured figures):
   A  the node's own: plat_stack_report() (platform/cm3/cm3_stack.c), the kernel's high-water mark
-     of each task, which app.c sends in BMS_TaskStats over the CAN stand-in, so in the UART1
+     of each task, which app.c sends in BMS_TaskStats over the CAN controller, so in the UART1
      mirror (task_stats_peaks()), and which plat_reset()'s report prints before a reset;
   B  the host's: each task's stack found in the ELF's symbol table (TASK_STACKS), copied out of
      the stopped guest (QMP memsave) and scanned for the kernel's 0xA5 paint (method_b()).
@@ -20,14 +20,15 @@ peak as the node recorded it, and the handlers' peak by the same scan of the pai
 cm3_msp_peak_bytes() does, on the copy.
 
 COUNTERS. read_counters() copies the node's own counters out of the stopped guest: the log ring's
-(cm3_log_stats_t: lines, dropped, dropped bytes, peak), the CAN stand-in's (cm3_can_stats_t) and
+(cm3_log_stats_t: lines, dropped, dropped bytes, peak), the CAN controller's (cm3_can_stats_t) and
 heap_4's free bytes, minimum ever free and size (its array ucHeap; heap_4 sets the heap up at the
 first pvPortMalloc(), and until then both counters read 0 and pxEnd is NULL). They are what
-plat_reset()'s report prints (its "counts:" lines), read without a reset, because a run that ends
-in a power-off has none. A static that several files define under one name (s_stats) is found
-among the symbols of its own file. read_can_stats() reads every word of cm3_can_stats_t by name
-(CAN_STATS), among them the link's receive and epoch counts, and refuses an ELF whose struct has
-another size: cm3_can.h only ever appends words, and each one appended is named here.
+plat_reset()'s report prints (its "counts:" and "can model:" lines), read without a reset,
+because a run that ends in a power-off has none. A static that several files define under one
+name (s_stats) is found among the symbols of its own file. read_can_stats() reads every word of
+cm3_can_stats_t by name (CAN_STATS), among them the link's receive and epoch counts and the
+controller model's, and refuses an ELF whose struct has another size: cm3_can.h only ever
+appends words, and each one appended is named here.
 
 Nothing here is a time: QEMU runs without -icount.
 """
@@ -64,7 +65,13 @@ STACK_TOLERANCE = 64
 #: The words of cm3_can_stats_t (platform/cm3/cm3_can.h), in their order.
 CAN_STATS = ("tx_done", "tx_aborted", "tx_refused", "mirror_dropped", "link_rx_packets",
              "link_bad", "rx_before_sync", "link_onlines", "link_synced", "rx_delivered",
-             "rx_fifo_overruns", "rx_irqs", "wire_tx_drained_at_reset", "wire_tx_cut_at_reset")
+             "rx_fifo_overruns", "rx_irqs", "wire_tx_drained_at_reset", "wire_tx_cut_at_reset",
+             "model_tx_frames", "tx_attempts_failed", "late_resyncs", "state_changes",
+             "state_events_merged", "passes", "timer_wakeups")
+#: PLAT_CAN_TX_MAILBOXES (platform/include/plat_can.h): the most frames one pass of the
+#: controller model can complete, so the most by which tx_done can lead model_tx_frames when the
+#: CPU is stopped inside a pass (read_can_stats).
+CAN_TX_MAILBOXES = 8
 
 
 class NodeImageError(LookupError):
@@ -101,7 +108,11 @@ class NodeCounters:
     can_done: int
     can_aborted: int
     can_refused: int
-    can_mirror_dropped: int
+    #: cm3_can_stats_t's mirror_dropped: packets of the UART1 wire's ring that had no room.
+    can_wire_tx_dropped: int
+    #: The model's frames sent and attempts destroyed (low 32 bits).
+    can_model_tx_frames: int
+    can_tx_attempts_failed: int
     heap_set_up: bool
     heap_free: int
     heap_minimum_ever_free: int
@@ -185,11 +196,15 @@ def read_counters(board: qemu.Board, image: elf.ElfFile, scratch: Path) -> NodeC
         return struct.unpack(f"<{count}I", _copy(board, symbol.value, 4 * count, scratch))
 
     log = words("cm3_log_ring.c", "s_stats", 4)
-    can = words("cm3_can.c", "s_stats", 4)
+    can = read_can_stats(board, image, scratch)
     (heap_end,) = words("heap_4.c", "pxEnd", 1)
     (free,) = words("heap_4.c", "xFreeBytesRemaining", 1)
     (minimum,) = words("heap_4.c", "xMinimumEverFreeBytesRemaining", 1)
-    return NodeCounters(*log, *can, heap_set_up=heap_end != 0, heap_free=free,
+    return NodeCounters(*log, can_done=can["tx_done"], can_aborted=can["tx_aborted"],
+                        can_refused=can["tx_refused"], can_wire_tx_dropped=can["mirror_dropped"],
+                        can_model_tx_frames=can["model_tx_frames"],
+                        can_tx_attempts_failed=can["tx_attempts_failed"],
+                        heap_set_up=heap_end != 0, heap_free=free,
                         heap_minimum_ever_free=minimum,
                         heap_total=local_symbol(image, "heap_4.c", "ucHeap").size)
 
@@ -197,7 +212,10 @@ def read_counters(board: qemu.Board, image: elf.ElfFile, scratch: Path) -> NodeC
 def read_can_stats(board: qemu.Board, image: elf.ElfFile, scratch: Path) -> dict[str, int]:
     """cm3_can.c's counts (cm3_can_stats_t) in the guest `board` running `image`, by the names of
     CAN_STATS; NodeImageError if the ELF's s_stats is not that many words. Stop the CPU first
-    for counts that agree with each other; a running guest gives each word as it was when read."""
+    for counts of one moment; a running guest gives each word as it was when read. A stop can
+    still fall inside a pass of the controller model (QMP stops the CPU wherever it is), where
+    tx_done already counts the frames the pass completed and model_tx_frames, copied at the
+    pass's end, does not yet: so tx_done - model_tx_frames is 0 to CAN_TX_MAILBOXES."""
     symbol = local_symbol(image, "cm3_can.c", "s_stats")
     if symbol.size != 4 * len(CAN_STATS):
         raise NodeImageError(f"cm3_can.c's s_stats has {symbol.size} bytes, CAN_STATS names "

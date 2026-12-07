@@ -544,18 +544,19 @@ node's times stay those of phase 6.
   ([docs/faults.md](docs/faults.md)); one that fails after the write leaves WATCHDOG in the cell.
 - **The node on the Cortex-M3** ([platform/cm3/node_main_cm3.c](platform/cm3/node_main_cm3.c)),
   in the host's start order, with all its tasks, a 32-bit tick that wraps 20 s after every start,
-  and the log through a ring that UART0's interrupt drains. The AN385 has no CAN controller: a
-  stand-in ([platform/cm3/cm3_can.h](platform/cm3/cm3_can.h)) keeps plat_can.h's contract for a
-  bus that acknowledges every frame at once, and mirrors every frame it completes as sent to
-  UART1, so that the DBC decoder and its E2E check judge the telemetry offline
-  ([tools/fcn_tools/canmirror.py](tools/fcn_tools/canmirror.py)). UART1 also receives: through a
-  bridge to a UDP bus of the host, reception, ISO-TP and UDS run on the target
-  ([tests/target/test_link_cm3.py](tests/target/test_link_cm3.py)), and so does an update over
-  the bus through the host's flasher, from the download to node B confirmed, and the refusal at
-  the check routine of an image that does not validate, the node staying on slot A
-  ([tests/target/test_update_cm3.py](tests/target/test_update_cm3.py)). The stand-in makes the
-  confirm's CAN conditions true by construction, so a confirm there proves the supervision part
-  only.
+  and the log through a ring that UART0's interrupt drains. Its CAN controller is lib/can's
+  model, run in the guest's interrupts ([platform/cm3/cm3_can.h](platform/cm3/cm3_can.h)), which
+  paces the node's frames at 500 kbit/s and acknowledges them; every frame the model completes
+  goes to UART1 as one packet, so that the DBC decoder and its E2E check judge the telemetry
+  offline ([tools/fcn_tools/canmirror.py](tools/fcn_tools/canmirror.py)). UART1 also receives:
+  through a bridge to a UDP bus of the host, reception, ISO-TP and UDS run on the target
+  ([tests/target/test_link_cm3.py](tests/target/test_link_cm3.py)), the received frames not yet
+  through the model, and so does an update over the bus through the host's flasher, with the
+  model transmitting, from the download to node B confirmed, and the refusal at the check routine
+  of an image that does not validate, the node staying on slot A
+  ([tests/target/test_update_cm3.py](tests/target/test_update_cm3.py)). The confirm's CAN
+  conditions are the model's verdict on a bus no other node disturbs, so a confirm there proves
+  the supervision part only.
 - **The target's own stack marks** ([bench/target.py](bench/target.py),
   [results/target.json](results/target.json) and [its plot](results/target.png)), by two
   methods: the kernel's high-water mark of each task, which the node sends in BMS_TaskStats
@@ -570,12 +571,12 @@ node's times stay those of phase 6.
   the link contract of every ELF and payload; boot scenarios with test payloads and two
   fault-injection bootloaders; a FreeRTOS self-test (time across a wrap, a critical section
   against an interrupt, the log ring, a known frame seen by the high-water mark, every fatal
-  path's reason read by the next start); the CAN stand-in's contract; and the node scenarios, in
-  which node A runs 40 s of guest time across the tick wrap with its mirror decoded, its stacks
-  read by both methods and its build id the ELF's; and a `--quick` run of bench/target.py
-  (tests/target/test_bench_target.py). Static analysis covers the cm3 build too, and
-  [bug 013](docs/bug-log.md#013-a-test-read-a-window-of-one-byte-enums-as-an-array-of-int) is
-  the target's.
+  path's reason read by the next start); the CAN controller's contract, on the model; and the
+  node scenarios, in which node A runs 40 s of guest time across the tick wrap with its mirror
+  decoded, its stacks read by both methods and its build id the ELF's; and a `--quick` run of
+  bench/target.py (tests/target/test_bench_target.py). Static analysis covers the cm3 build too,
+  and [bug 013](docs/bug-log.md#013-a-test-read-a-window-of-one-byte-enums-as-an-array-of-int)
+  is the target's.
 
 The headline figures of the target, from [results/target.json](results/target.json), made by
 `python bench/target.py` from the committed clean tree 10be65f on the development laptop: three

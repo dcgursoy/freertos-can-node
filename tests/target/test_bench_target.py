@@ -122,10 +122,10 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
     # No time anywhere but under "qemu", which says what it is.
     assert time_units_outside_qemu(result) == []
 
-    # What the stand-in did not exercise is marked in the result itself, for the tasks it
-    # concerns (docs/target.md, The CAN stand-in and its UART1 mirror).
-    assert "true by construction" in result["not_exercised"]
-    assert "no bus" in result["host_timing_note"]
+    # What a node alone on its modelled bus did not exercise is marked in the result itself, for
+    # the tasks it concerns (docs/target.md, The CAN controller model and its UART1 wire).
+    assert "the model acknowledges its frames" in result["not_exercised"]
+    assert "alone on its modelled bus" in result["host_timing_note"]
     assert {task for task, entry in result["stacks"].items() if "not_exercised" in entry} == \
         {"can_rx", "diag", "flash"}
     assert all(entry["not_exercised"].startswith("deep paths not exercised: no bus")
@@ -157,11 +157,18 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
     assert 0 < msp["main_before_scheduler_peak_bytes"]["max"] < 4096
     assert 0 < msp["handler_peak_bytes"]["max"] < 4096
 
-    # The node's counters: no log line or mirror packet dropped, frames completed.
+    # The node's counters: no log line or wire packet dropped, frames completed, each one a frame
+    # the model sent at its first attempt (a lone node the model acknowledges). Each run's stop
+    # can fall inside a pass, between a TX_DONE's count and the copy of the model's count: done
+    # may lead by up to a pass's completions (cm3node.read_can_stats).
     counters = result["counters"]
     assert counters["log"]["dropped_lines"]["max"] == 0
-    assert counters["can"]["mirror_dropped"]["max"] == 0
+    assert counters["can"]["wire_tx_dropped"]["max"] == 0
     assert min(counters["can"]["done"]["per_run"]) > 0
+    can = counters["can"]
+    runs = list(zip(can["done"]["per_run"], can["model_tx_frames"]["per_run"], strict=True))
+    assert all(0 <= done - model <= cm3node.CAN_TX_MAILBOXES for done, model in runs), runs
+    assert counters["can"]["tx_attempts_failed"]["max"] == 0
 
     # The bootloader's peak in each case, and the boot records of every start.
     cases = result["bootloader"]["cases"]

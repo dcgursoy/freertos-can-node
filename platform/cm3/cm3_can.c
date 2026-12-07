@@ -1,25 +1,32 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The CAN stand-in of the Cortex-M3 build and its UART1 mirror (cm3_can.h).
+ * The CAN controller of the Cortex-M3 build, lib/can's controller model, and its UART1 wire
+ * (cm3_can.h).
  *
- * WHO TOUCHES WHAT. The mailboxes, the outstanding count and the abort mark are shared by the
- * driver's task (plat_can_tx(), plat_can_event(), plat_can_abort_tx()) and IRQ 31. The task
- * side changes them in a critical section, which holds off IRQ 31 (CM3_PRIO_CAN is below
- * configMAX_SYSCALL_INTERRUPT_PRIORITY), and IRQ 31 cannot be interrupted by the task, so the
- * handler needs no lock of its own. The event FIFO is lib/ring's SPSC ring: IRQ 31 pushes, the
- * driver's task pops. The byte ring toward UART1 has one producer priority and one consumer,
- * UART1's transmit interrupt (lower priority, so it never interrupts a producer): IRQ 31 (its
- * frames) and timer 1's interrupt (the repeated ONLINE) are both at CM3_PRIO_CAN, and handlers of
- * one priority never interrupt each other; cm3_can_start() writes the epoch's first bytes before
- * it enables either. The producer writes the bytes and then the head count, the consumer reads
- * the head count and then the bytes, each a volatile access, and each count is one 32-bit word,
- * read and written whole. At a reset cm3_can_flush_bounded() takes the consumer's place, with
- * every interrupt masked, so that neither side runs meanwhile. The link's decoder and the epoch
- * gate belong to UART1's receive interrupt; timer 1's interrupt reads whether the gate is open,
- * at the same priority. The receive FIFO is another of lib/ring's SPSC rings: UART1's receive
- * interrupt pushes, the driver's receive task pops (plat_can_rx(), one task by plat_can.h's
- * rule). The counts are written by those three interrupts (all at CM3_PRIO_CAN, so none
- * interrupts another) and the task side inside its critical section, which holds them all off.
+ * WHO TOUCHES WHAT. Every entry point of the model runs at one priority, CM3_PRIO_CAN: IRQ 31
+ * (pended by the task side's requests) and TIMER1 (IRQ 9, the one-shot wake-up); both end in a
+ * pass. Handlers of one priority never preempt each other on a Cortex-M3, so the model (s_ctrl)
+ * is never re-entered and needs no lock. The mailboxes, the outstanding count, the abort mark
+ * and the restart flag are shared by the driver's task (plat_can_tx(), plat_can_event(),
+ * plat_can_abort_tx(), plat_can_request_restart()) and the pass. The task side changes them in a
+ * critical section, which holds off CM3_PRIO_CAN (below configMAX_SYSCALL_INTERRUPT_PRIORITY),
+ * and then pends IRQ 31; the pass cannot be interrupted by the task. The model never runs in
+ * task context, so no task stack carries it. The status the pass publishes is read by
+ * plat_can_get_status() in a critical section. The event FIFO is lib/ring's SPSC ring: the pass
+ * pushes, the driver's task pops. The byte ring toward UART1 has one producer priority and one
+ * consumer, UART1's transmit interrupt (lower priority, so it never interrupts a producer): the
+ * pass writes its frames and the repeated ONLINE, and cm3_can_start() writes the epoch's first
+ * bytes before it enables any source at CM3_PRIO_CAN. The producer writes the bytes and then the
+ * head count, the consumer reads the head count and then the bytes, each a volatile access, and
+ * each count is one 32-bit word, read and written whole. At a reset cm3_can_flush_bounded()
+ * takes the consumer's place, with every interrupt masked, so that neither side runs meanwhile.
+ * The link's decoder and the epoch gate belong to UART1's receive interrupt; the pass reads
+ * whether the gate is open, at the same priority, and the receive interrupt takes the ONLINE's
+ * wake-up back when the gate opens. The receive FIFO is another of lib/ring's SPSC rings: UART1's
+ * receive interrupt pushes, the driver's receive task pops (plat_can_rx(), one task by
+ * plat_can.h's rule). The counts are written by the pass, UART1's receive interrupt (both at
+ * CM3_PRIO_CAN, so neither interrupts the other) and the task side inside its critical section,
+ * which holds both off.
  */
 #include "cm3_can.h"
 
@@ -30,6 +37,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include "can/can_ctrl.h"
 #include "can/can_frame.h"
 #include "cm3_cpu.h"
 #include "cm3_link.h"
@@ -42,29 +50,64 @@
 
 #define MIRROR_MASK (CM3_CAN_MIRROR_RING_BYTES - 1U)
 
-/* Timer 1's counts between two ONLINEs: it counts at CM3_CLOCK_HZ. */
-#define ONLINE_REPEAT_COUNTS ((CM3_CLOCK_HZ / 1000U) * CM3_CAN_ONLINE_REPEAT_MS)
-
 _Static_assert((CM3_CAN_MIRROR_RING_BYTES & MIRROR_MASK) == 0U,
                "the mirror's ring size is a power of two");
-_Static_assert(PLAT_CAN_EVENT_FIFO_DEPTH >= PLAT_CAN_TX_MAILBOXES,
-               "every outstanding frame's event fits into the FIFO");
+_Static_assert(PLAT_CAN_EVENT_FIFO_DEPTH >= (2U * PLAT_CAN_TX_MAILBOXES),
+               "every outstanding frame's event fits into the FIFO beside the state events");
 _Static_assert((CM3_CAN_MIRROR_PACKET == 18U) && (CM3_CAN_MIRROR_WIRE == 20U),
                "THE MIRROR's packet is 18 bytes, 20 on the wire, as cm3_can.h says");
+/* The driver's interface numbers the error states as the fault confinement does, and has as many
+ * mailboxes as the model: both pass through without translation. */
+_Static_assert((int)PLAT_CAN_ERROR_ACTIVE == (int)CAN_FC_ERROR_ACTIVE, "state numbering");
+_Static_assert((int)PLAT_CAN_ERROR_PASSIVE == (int)CAN_FC_ERROR_PASSIVE, "state numbering");
+_Static_assert((int)PLAT_CAN_BUS_OFF == (int)CAN_FC_BUS_OFF, "state numbering");
+_Static_assert(PLAT_CAN_TX_MAILBOXES == CAN_CTRL_TX_MAILBOXES, "mailbox count");
+
+/* State events fill the event FIFO only up to here; the rest is kept for the transmit outcomes,
+ * as posix_can.c does. */
+#define STATE_EVENT_LIMIT (PLAT_CAN_EVENT_FIFO_DEPTH - PLAT_CAN_TX_MAILBOXES)
+
+/* The longest TIMER1 is armed for: posix_can.c's MAX_SLEEP_NS, which bounds how late a state
+ * change that found the event FIFO full is told. 1,250,000 counts, well inside the 32 bits. */
+#define MAX_WAKEUP_NS 50000000ULL
+/* The shortest: 1 us, 25 counts. */
+#define MIN_WAKEUP_COUNTS (1000U / CM3_TIME_NS_PER_COUNT)
+
+/* The time between two ONLINEs (THE EPOCH), in the nanoseconds of plat_time_ns(). */
+#define ONLINE_REPEAT_NS ((uint64_t)CM3_CAN_ONLINE_REPEAT_MS * 1000000ULL)
+
+/* The users of TIMER1 (TIMER1, the one wake-up, below), each an index into s_wake_ns, and the
+ * time a user states when it needs no pass (the model's own "none", so its next wake-up is
+ * stated as it comes). */
+#define WAKE_MODEL  0U
+#define WAKE_ONLINE 1U
+#define WAKE_USERS  2U
+#define WAKE_NEVER  CAN_CTRL_NO_WAKEUP
+
+/* A mailbox as the driver sees it: FREE until plat_can_tx() loads it, LOADED until a pass hands
+ * it to the model (or aborts it), SUBMITTED until the model reports its outcome. The model's
+ * handle of a frame is its mailbox's index; the driver's handle stays in the mailbox. */
+typedef enum { BOX_FREE = 0, BOX_LOADED, BOX_SUBMITTED } box_state_t;
 
 typedef struct {
     can_frame_t frame;
     uint32_t handle;
     uint32_t serial; /* load order */
-    uint64_t submit_ns;
-    bool loaded;
+    box_state_t state;
 } mailbox_t;
 
 static mailbox_t s_mailboxes[PLAT_CAN_TX_MAILBOXES];
 static uint32_t s_outstanding; /* accepted frames whose event the driver has not taken */
 static uint32_t s_next_serial;
-static uint32_t s_abort_mark; /* the serial of the first frame loaded after the abort */
-static bool s_abort_pending;  /* an abort IRQ 31 has not served yet */
+static uint32_t s_abort_mark;  /* the serial of the first frame loaded after the abort */
+static bool s_abort_pending;   /* an abort no pass has served yet */
+static bool s_restart_pending; /* a restart no pass has served yet */
+
+static can_ctrl_t s_ctrl;              /* the passes' */
+static uint8_t s_told_state;           /* the passes': the state the driver was last sent */
+static uint64_t s_wake_ns[WAKE_USERS]; /* the passes' (and the gate's opening): wake_at() */
+static uint64_t s_armed_ns;            /* the passes' and TIMER1's: wake_arm() */
+static plat_can_status_t s_status;     /* published by the pass */
 
 static plat_can_event_t s_event_storage[PLAT_CAN_EVENT_FIFO_DEPTH];
 static spsc_ring_t s_events;
@@ -77,14 +120,14 @@ static plat_can_rx_t s_rx_storage[PLAT_CAN_RX_FIFO_DEPTH];
 static spsc_ring_t s_rx;
 
 static volatile uint8_t s_mirror[CM3_CAN_MIRROR_RING_BYTES];
-/* The head: the producers' (WHO TOUCHES WHAT: IRQ 31 and timer 1, cm3_can_start() before both). */
+/* The head: the producers' (WHO TOUCHES WHAT: the pass, cm3_can_start() before it). */
 static volatile uint32_t s_mirror_head;
 static volatile uint32_t s_mirror_tail; /* UART1's drain's */
 
 static cm3_can_stats_t s_stats;
 
 static cm3_link_decoder_t s_link_rx; /* UART1's receive interrupt's */
-static cm3_link_gate_t s_gate;       /* UART1's receive interrupt's; timer 1's reads `open` */
+static cm3_link_gate_t s_gate;       /* UART1's receive interrupt's; the pass reads `open` */
 
 /* --------------------------------------------------------------------------------- the mirror */
 
@@ -106,7 +149,7 @@ static void wire_out(const uint8_t *bytes, uint32_t length)
     }
 }
 
-/* IRQ 31 only: one frame into the mirror's ring. */
+/* The pass only: one frame into the mirror's ring. */
 static void mirror(const can_frame_t *frame)
 {
     uint8_t layout[CM3_LINK_LAYOUT_BYTES];
@@ -116,50 +159,6 @@ static void mirror(const can_frame_t *frame)
     cm3_link_frame_to_layout(frame, layout);
     length = cm3_link_encode(CM3_CAN_MIRROR_TX, layout, CM3_LINK_LAYOUT_BYTES, wire);
     wire_out(wire, length);
-}
-
-/* ---------------------------------------------------------------------------------- the epoch */
-
-/* This start's ONLINE into the ring (cm3_can.h, THE EPOCH). */
-static void send_online(void)
-{
-    uint8_t payload[CM3_LINK_ONLINE_BYTES];
-    uint8_t wire[CM3_LINK_WIRE_MAX];
-    const uint32_t mirror_dropped = s_stats.mirror_dropped;
-
-    cm3_link_put_u32(payload, s_gate.nonce);
-    payload[4] = (uint8_t)CM3_LINK_VERSION;
-    wire_out(wire, cm3_link_encode(CM3_LINK_ONLINE, payload, CM3_LINK_ONLINE_BYTES, wire));
-    if (s_stats.mirror_dropped == mirror_dropped) {
-        s_stats.link_onlines++;
-    }
-}
-
-/* Timer 1 fires once, `counts` counts from now: RELOAD and VALUE both, so that the count starts
- * there whatever the timer held; the interrupt stops it (TIMER1_Handler), which makes it a
- * one-shot. rtos_selftest.c runs the same sequence in QEMU. */
-static void timer1_arm(uint32_t counts)
-{
-    TIMER1_CTRL = 0U;
-    TIMER1_INTSTATUS = 1U;
-    TIMER1_RELOAD = counts;
-    TIMER1_VALUE = counts;
-    TIMER1_CTRL = TIMER_CTRL_ENABLE | TIMER_CTRL_IRQEN;
-}
-
-void TIMER1_Handler(void)
-{
-    /* Stopped and cleared first: the timer would otherwise reload and fire again in 200 ms
-     * whatever this handler decides, and INTSTATUS holds the line (QEMU's cmsdk-apb-timer). */
-    TIMER1_CTRL = 0U;
-    TIMER1_INTSTATUS = 1U;
-
-    /* The gate opens in UART1's receive interrupt, which also stops the timer and clears its
-     * pending interrupt; the check keeps a stray entry from sending one ONLINE too many. */
-    if (!s_gate.open) {
-        send_online();
-        timer1_arm(ONLINE_REPEAT_COUNTS);
-    }
 }
 
 void UART1_TX_Handler(void)
@@ -208,11 +207,102 @@ void cm3_can_flush_bounded(void)
     s_stats.wire_tx_cut_at_reset += head - tail;
 }
 
+/* -------------------------------------------------------------------- TIMER1, the one wake-up */
+
+/* TIMER1 (IRQ 9, CM3_PRIO_CAN) is ONE one-shot, shared by everything here that has to run at a
+ * time. Each user states the time it next needs a pass with wake_at(); wake_arm() sets the timer
+ * for the earliest of them, never further than MAX_WAKEUP_NS ahead. TIMER1's interrupt ends in
+ * a pass, and every pass leaves the timer armed, so a user whose time has come finds it in a pass
+ * and must state its next one there, or WAKE_NEVER if it has none: a time left behind in its
+ * slot stays due, and would have the timer fire every MIN_WAKEUP_COUNTS for good. A user joins
+ * by taking the next WAKE_* index. There are two: the model, at can_ctrl_next_wakeup()
+ * (WAKE_MODEL), and the link's repeated ONLINE until SYNC (WAKE_ONLINE, repeat_online()). */
+static void wake_at(uint32_t user, uint64_t at_ns)
+{
+    s_wake_ns[user] = at_ns;
+}
+
+/* TIMER1 for the earliest wake-up, at most MAX_WAKEUP_NS after `now_ns`, the pass's time. The
+ * register sequence is the one tests/cm3/rtos_selftest.c's timer1_start_every() runs in QEMU; the
+ * handler disables the timer, which makes it a one-shot. A time already due (a user wants a pass
+ * at once) is rounded up to MIN_WAKEUP_COUNTS.
+ *
+ * Left alone while it is armed for a time no later than that (s_armed_ns): the expiry it has
+ * comes first, and its pass arms it again. So only a pass that needs an earlier wake-up, or the
+ * pass after an expiry, which has nothing armed, writes the timer: not the passes that hand the
+ * model a frame to queue behind the one on the wire, nor those with nothing new. The node sends
+ * hundreds of frames a second, at two passes or more each. A wake-up that moved later (the frame
+ * it was for was aborted) costs one pass that finds nothing due.
+ *
+ * The counts are from the pass's time, so a wake-up comes late by the pass's own run time. That
+ * changes no outcome: the model is polled at whatever time the pass has, and the times it reports
+ * are its bus's (can_ctrl.h, TIME). */
+static void wake_arm(uint64_t now_ns)
+{
+    uint64_t at_ns = now_ns + MAX_WAKEUP_NS;
+    uint64_t counts = MIN_WAKEUP_COUNTS;
+
+    for (uint32_t i = 0U; i < WAKE_USERS; i++) {
+        if (s_wake_ns[i] < at_ns) {
+            at_ns = s_wake_ns[i];
+        }
+    }
+
+    if (at_ns < s_armed_ns) {
+        if (at_ns > now_ns) {
+            counts = ((at_ns - now_ns) + (CM3_TIME_NS_PER_COUNT - 1U)) / CM3_TIME_NS_PER_COUNT;
+            if (counts < MIN_WAKEUP_COUNTS) {
+                counts = MIN_WAKEUP_COUNTS;
+            }
+        }
+
+        TIMER1_CTRL = 0U;
+        TIMER1_INTSTATUS = 1U;
+        TIMER1_RELOAD = (uint32_t)counts;
+        TIMER1_VALUE = (uint32_t)counts;
+        TIMER1_CTRL = TIMER_CTRL_ENABLE | TIMER_CTRL_IRQEN;
+        s_armed_ns = now_ns + (counts * CM3_TIME_NS_PER_COUNT);
+    }
+}
+
+/* ---------------------------------------------------------------------------------- the epoch */
+
+/* This start's ONLINE into the ring (cm3_can.h, THE EPOCH). */
+static void send_online(void)
+{
+    uint8_t payload[CM3_LINK_ONLINE_BYTES];
+    uint8_t wire[CM3_LINK_WIRE_MAX];
+    const uint32_t mirror_dropped = s_stats.mirror_dropped;
+
+    cm3_link_put_u32(payload, s_gate.nonce);
+    payload[4] = (uint8_t)CM3_LINK_VERSION;
+    wire_out(wire, cm3_link_encode(CM3_LINK_ONLINE, payload, CM3_LINK_ONLINE_BYTES, wire));
+    if (s_stats.mirror_dropped == mirror_dropped) {
+        s_stats.link_onlines++;
+    }
+}
+
+/* The pass's part of the epoch: the next ONLINE, if one is due and no SYNC has come (THE EPOCH),
+ * and the time of the one after it. The receive interrupt already takes the ONLINE's wake-up
+ * back when the gate opens; it is taken back here too, so that no path to an open gate can leave
+ * a due time behind (TIMER1, the one wake-up). */
+static void repeat_online(uint64_t now_ns)
+{
+    if (s_gate.open) {
+        wake_at(WAKE_ONLINE, WAKE_NEVER);
+    } else if (s_wake_ns[WAKE_ONLINE] <= now_ns) {
+        send_online();
+        wake_at(WAKE_ONLINE, now_ns + ONLINE_REPEAT_NS);
+    } else {
+        /* not due yet: its time stays */
+    }
+}
+
 /* --------------------------------------------------------------------- the link's receive side */
 
 /* A FRAME_IN the gate delivered, straight into the receive FIFO, as if a bus had carried it
- * (cm3_can.h, THE LINK'S RECEIVE SIDE). Temporary: once lib/can's controller model runs here, a
- * FRAME_IN goes to the model's wire and the model delivers the frame. True if it went in. */
+ * (cm3_can.h, THE LINK'S RECEIVE SIDE). Temporary: a FRAME_IN is to go to the model's wire, and
+ * the model to deliver the frame. True if it went in. */
 static bool receive(const cm3_link_packet_t *packet)
 {
     plat_can_rx_t received = {.eof_ns = 0U};
@@ -266,10 +356,10 @@ void UART1_RX_Handler(void)
         } else if (verdict == CM3_LINK_GATE_STALE) {
             s_stats.rx_before_sync++;
         } else if (verdict == CM3_LINK_GATE_OPENED) {
-            /* No more ONLINE: the timer stopped, and an expiry already pending dropped. */
-            TIMER1_CTRL = 0U;
-            TIMER1_INTSTATUS = 1U;
-            NVIC_ICPR0 = NVIC_BIT_TIMER1;
+            /* No more ONLINE: its wake-up taken back. The timer stays armed as it is (wake_arm()
+             * only ever brings it earlier): the expiry it has runs a pass that finds the gate
+             * open, sends nothing, and arms it for the model's wake-up alone. */
+            wake_at(WAKE_ONLINE, WAKE_NEVER);
             s_stats.link_synced++;
         } else {
             /* a byte inside a block, an empty block, or a SYNC once open: nothing to count */
@@ -289,7 +379,7 @@ void UART1_RX_Handler(void)
         /* Counted, because the receive task also wakes on its own timeout and finds the frames
          * then: without this call only the latency would show it. */
         s_stats.rx_irqs++;
-        /* As in IRQ31_Handler: portYIELD_FROM_ISR() without its unsuffixed literal. */
+        /* As in pass(): portYIELD_FROM_ISR() without its unsuffixed literal. */
         if (woken != pdFALSE) {
             SCB_ICSR = ICSR_PENDSVSET;
         }
@@ -305,87 +395,227 @@ static bool serial_before(uint32_t a, uint32_t b)
     return ((a - b) & 0x80000000U) != 0U;
 }
 
-/* The loaded mailbox that wins arbitration: the lowest key, then the earliest load (serials
- * compared as a difference, so that their wrap does no harm). PLAT_CAN_TX_MAILBOXES if none. */
-static uint32_t next_on_bus(void)
+/* The LOADED mailbox loaded first; PLAT_CAN_TX_MAILBOXES if none. */
+static uint32_t oldest_loaded(void)
 {
-    uint32_t best = PLAT_CAN_TX_MAILBOXES;
-    uint32_t best_key = 0U;
+    uint32_t oldest = PLAT_CAN_TX_MAILBOXES;
 
     for (uint32_t i = 0U; i < PLAT_CAN_TX_MAILBOXES; i++) {
-        if (s_mailboxes[i].loaded) {
-            const uint32_t key = can_frame_arbitration_key(&s_mailboxes[i].frame);
-            bool wins = (best == PLAT_CAN_TX_MAILBOXES) || (key < best_key);
-
-            if ((best != PLAT_CAN_TX_MAILBOXES) && (key == best_key)) {
-                wins = serial_before(s_mailboxes[i].serial, s_mailboxes[best].serial);
-            }
-            if (wins) {
-                best = i;
-                best_key = key;
-            }
+        if ((s_mailboxes[i].state == BOX_LOADED) &&
+            ((oldest == PLAT_CAN_TX_MAILBOXES) ||
+             serial_before(s_mailboxes[i].serial, s_mailboxes[oldest].serial))) {
+            oldest = i;
         }
     }
 
-    return best;
+    return oldest;
 }
 
-/* The frame in mailbox `index` leaves it: its one event. */
-static void complete(uint32_t index, bool aborted)
+/* An event into the FIFO; true if it found room. */
+static bool push_event(const plat_can_event_t *event, uint32_t *causes)
 {
-    mailbox_t *const box = &s_mailboxes[index];
-    plat_can_event_t event = {.kind = PLAT_CAN_EVENT_TX_DONE};
-    const uint64_t now_ns = plat_time_ns();
+    const bool pushed = spsc_ring_push(&s_events, event);
 
-    event.handle = box->handle;
-    event.eof_ns = now_ns;
-
-    if (aborted || !can_frame_is_valid(&box->frame)) {
-        event.kind = PLAT_CAN_EVENT_TX_ABORTED;
-        s_stats.tx_aborted++;
-    } else {
-        event.kind = PLAT_CAN_EVENT_TX_DONE;
-        event.submit_ns = box->submit_ns;
-        event.start_ns = now_ns;
-        mirror(&box->frame);
-        s_stats.tx_done++;
+    if (pushed) {
+        *causes |= PLAT_CAN_IRQ_EVENT;
     }
 
-    box->loaded = false;
+    return pushed;
+}
 
-    /* Never full: at most PLAT_CAN_TX_MAILBOXES events are outstanding. */
-    const bool pushed = spsc_ring_push(&s_events, &event);
+/* The one outcome of the frame in mailbox `index`, which leaves it. Never refused: at most
+ * PLAT_CAN_TX_MAILBOXES outcomes are outstanding, and state events stop at STATE_EVENT_LIMIT. */
+static void complete(uint32_t index, const plat_can_event_t *event, uint32_t *causes)
+{
+    s_mailboxes[index].state = BOX_FREE;
+
+    const bool pushed = push_event(event, causes);
 
     configASSERT(pushed);
 }
 
-void IRQ31_Handler(void)
+static void abort_box(uint32_t index, uint64_t time_ns, uint32_t *causes)
 {
-    const bool abort = s_abort_pending;
-    const uint32_t mark = s_abort_mark;
-    bool events = false;
-    uint32_t index = next_on_bus();
+    const plat_can_event_t event = {
+        .kind = PLAT_CAN_EVENT_TX_ABORTED, .handle = s_mailboxes[index].handle, .eof_ns = time_ns};
 
-    while (index < PLAT_CAN_TX_MAILBOXES) {
-        /* An abort takes the frames loaded before it: those whose serial precedes the mark. */
-        const bool aborted = abort && serial_before(s_mailboxes[index].serial, mark);
+    s_stats.tx_aborted++;
+    complete(index, &event, causes);
+}
 
-        complete(index, aborted);
-        events = true;
-        index = next_on_bus();
+/* posix_can.c's tell_state(): a state event unless `state` is what the driver was last sent,
+ * and only while the FIFO holds fewer than STATE_EVENT_LIMIT events. The old state is the one
+ * the driver was last sent, so the chain stays unbroken when changes in between were merged.
+ * Returns whether the driver has been sent `state`. */
+static bool tell_state(uint8_t state, uint16_t tec, uint16_t rec, uint64_t time_ns,
+                       uint32_t *causes)
+{
+    bool told = (state == s_told_state);
+
+    if (!told && (spsc_ring_count(&s_events) < STATE_EVENT_LIMIT)) {
+        const plat_can_event_t event = {.kind = PLAT_CAN_EVENT_STATE,
+                                        .eof_ns = time_ns,
+                                        .state = state,
+                                        .old_state = s_told_state,
+                                        .tec = tec,
+                                        .rec = rec};
+
+        told = push_event(&event, causes);
+        if (told) {
+            s_told_state = state;
+        }
     }
-    s_abort_pending = false;
 
-    if (events && (s_isr != NULL)) {
+    return told;
+}
+
+/* The pass's steps 1, 2 and 4 (THE PASS in cm3_can.h): the task side's requests, in posix_can.c's
+ * order. A pass runs whole between two critical sections of the task side, so every frame the
+ * model already holds was loaded before a pending abort: can_ctrl_tx_abort_all() takes them,
+ * and the abort mark is needed only for the mailboxes loaded and not yet handed to the model. */
+static void serve_driver(uint64_t now_ns, uint32_t *causes)
+{
+    uint32_t index;
+
+    if (s_abort_pending) {
+        uint32_t handles[CAN_CTRL_TX_MAILBOXES];
+        const uint32_t removed = can_ctrl_tx_abort_all(&s_ctrl, handles, CAN_CTRL_TX_MAILBOXES);
+
+        for (uint32_t i = 0U; i < removed; i++) {
+            abort_box(handles[i], now_ns, causes);
+        }
+        /* Oldest first: the frames loaded before the mark all precede those loaded after it. */
+        index = oldest_loaded();
+        while ((index < PLAT_CAN_TX_MAILBOXES) &&
+               serial_before(s_mailboxes[index].serial, s_abort_mark)) {
+            abort_box(index, now_ns, causes);
+            index = oldest_loaded();
+        }
+        s_abort_pending = false;
+    }
+
+    if (s_restart_pending) {
+        can_ctrl_request_restart(&s_ctrl, now_ns);
+        s_restart_pending = false;
+    }
+
+    /* Into the model in load order, which is its order for equal arbitration keys. At the
+     * pass's now, not at the load's time: the model's time never goes back (can_ctrl.h, TIME). */
+    index = oldest_loaded();
+    while (index < PLAT_CAN_TX_MAILBOXES) {
+        if (can_ctrl_tx_submit(&s_ctrl, &s_mailboxes[index].frame, index, now_ns)) {
+            s_mailboxes[index].state = BOX_SUBMITTED;
+        } else {
+            /* Not a valid CAN frame: the model has a mailbox for every one of the driver's. */
+            abort_box(index, now_ns, causes);
+        }
+        index = oldest_loaded();
+    }
+}
+
+/* The pass's step 5: every action due at `now_ns`. */
+static void run_model(uint64_t now_ns, uint32_t *causes)
+{
+    can_ctrl_action_t action;
+
+    while (can_ctrl_poll(&s_ctrl, now_ns, &action)) {
+        switch (action.kind) {
+        case CAN_CTRL_ACTION_TX_COMPLETE: {
+            const plat_can_event_t event = {.kind = PLAT_CAN_EVENT_TX_DONE,
+                                            .handle = s_mailboxes[action.handle].handle,
+                                            .submit_ns = action.submit_ns,
+                                            .start_ns = action.start_ns,
+                                            .eof_ns = action.time_ns};
+
+            /* The frame has reached its end of frame on the modelled bus: now the wire. */
+            mirror(&action.frame);
+            s_stats.tx_done++;
+            complete(action.handle, &event, causes);
+            break;
+        }
+
+        case CAN_CTRL_ACTION_STATE_CHANGED:
+            s_stats.state_changes++;
+            if (!tell_state((uint8_t)action.state, action.tec, action.rec, action.time_ns,
+                            causes)) {
+                s_stats.state_events_merged++;
+            }
+            break;
+
+        case CAN_CTRL_ACTION_TX_ABORTED:
+            abort_box(action.handle, action.time_ns, causes);
+            break;
+
+        case CAN_CTRL_ACTION_RX_DELIVER: /* never: no frame is handed in (THE LINK'S RECEIVE
+                                            SIDE in cm3_can.h) */
+        case CAN_CTRL_ACTION_NONE:
+        default:
+            break;
+        }
+    }
+
+    /* A state change that found no room, in this pass or one before: the state now. */
+    (void)tell_state((uint8_t)can_ctrl_state(&s_ctrl), can_ctrl_tec(&s_ctrl), can_ctrl_rec(&s_ctrl),
+                     now_ns, causes);
+}
+
+/* The pass's step 6: the status for plat_can_get_status(), and the model's counts. The receive
+ * FIFO's overruns are not the model's: plat_can_get_status() reads them from the counts. */
+static void publish(void)
+{
+    const can_ctrl_stats_t *const stats = can_ctrl_stats(&s_ctrl);
+
+    s_status.state = (uint8_t)can_ctrl_state(&s_ctrl);
+    s_status.tec = can_ctrl_tec(&s_ctrl);
+    s_status.rec = can_ctrl_rec(&s_ctrl);
+
+    s_stats.model_tx_frames = (uint32_t)stats->tx_frames;
+    s_stats.tx_attempts_failed = (uint32_t)stats->tx_attempts_failed;
+    s_stats.late_resyncs = (uint32_t)stats->late_resyncs;
+}
+
+/* ------------------------------------------------------------------------------------ the pass */
+
+/* One pass at plat_time_ns() (THE PASS in cm3_can.h): every entry point at CM3_PRIO_CAN but
+ * UART1's receive interrupt ends in one. */
+static void pass(void)
+{
+    const uint64_t now_ns = plat_time_ns();
+    uint32_t causes = 0U;
+
+    s_stats.passes++;
+    serve_driver(now_ns, &causes);
+    run_model(now_ns, &causes);
+    publish();
+    repeat_online(now_ns);
+    wake_at(WAKE_MODEL, can_ctrl_next_wakeup(&s_ctrl));
+    wake_arm(now_ns);
+
+    if ((causes != 0U) && (s_isr != NULL)) {
         BaseType_t woken = pdFALSE;
 
-        s_isr(s_isr_context, PLAT_CAN_IRQ_EVENT, &woken);
+        s_isr(s_isr_context, causes, &woken);
         /* What portYIELD_FROM_ISR() does (its register literal lacks a U suffix, MISRA rule
          * 7.2): pend PendSV, which switches tasks once no interrupt is active. */
         if (woken != pdFALSE) {
             SCB_ICSR = ICSR_PENDSVSET;
         }
     }
+}
+
+void IRQ31_Handler(void)
+{
+    pass();
+}
+
+void TIMER1_Handler(void)
+{
+    /* Stopped first, which makes it a one-shot; the pass arms it again. */
+    TIMER1_CTRL = 0U;
+    TIMER1_INTSTATUS = 1U;
+    s_armed_ns = WAKE_NEVER;
+    s_stats.timer_wakeups++;
+    pass();
 }
 
 /* ------------------------------------------------------------------------ plat_can.h, task side */
@@ -398,7 +628,6 @@ void plat_can_set_isr(plat_can_isr_t isr, void *context)
 
 bool plat_can_tx(const can_frame_t *frame, uint32_t handle)
 {
-    const uint64_t now_ns = plat_time_ns();
     bool accepted = false;
 
     taskENTER_CRITICAL();
@@ -406,12 +635,11 @@ bool plat_can_tx(const can_frame_t *frame, uint32_t handle)
     if (s_outstanding < PLAT_CAN_TX_MAILBOXES) {
         /* Fewer frames outstanding than mailboxes, so one is free. */
         for (uint32_t i = 0U; (i < PLAT_CAN_TX_MAILBOXES) && !accepted; i++) {
-            if (!s_mailboxes[i].loaded) {
+            if (s_mailboxes[i].state == BOX_FREE) {
                 s_mailboxes[i].frame = *frame;
                 s_mailboxes[i].handle = handle;
                 s_mailboxes[i].serial = s_next_serial;
-                s_mailboxes[i].submit_ns = now_ns;
-                s_mailboxes[i].loaded = true;
+                s_mailboxes[i].state = BOX_LOADED;
                 s_next_serial++;
                 s_outstanding++;
                 accepted = true;
@@ -460,16 +688,19 @@ void plat_can_abort_tx(void)
 
 void plat_can_request_restart(void)
 {
-    /* Never bus off: nothing to recover from. */
+    taskENTER_CRITICAL();
+    s_restart_pending = true;
+    taskEXIT_CRITICAL();
+    NVIC_ISPR0 = NVIC_BIT_SOFT;
 }
 
 void plat_can_get_status(plat_can_status_t *out)
 {
-    out->state = (uint8_t)PLAT_CAN_ERROR_ACTIVE;
-    out->tec = 0U;
-    out->rec = 0U;
-    /* One word, written only by UART1's receive interrupt: read whole. */
+    taskENTER_CRITICAL();
+    *out = s_status;
+    /* Written by UART1's receive interrupt, which the critical section holds off as well. */
     out->rx_fifo_overruns = s_stats.rx_fifo_overruns;
+    taskEXIT_CRITICAL();
 }
 
 /* -------------------------------------------------------------------------------- start, counts */
@@ -477,14 +708,23 @@ void plat_can_get_status(plat_can_status_t *out)
 void cm3_can_start(void)
 {
     static const uint8_t DELIMITER = 0U;
+    const can_ctrl_config_t config = {.bitrate = CM3_CAN_BITRATE};
     /* Names this start: the reset count tells two starts of one power-on apart, the time two
      * power-ons (THE EPOCH). */
     const uint32_t nonce = cm3_retained_info()->resets ^ (uint32_t)plat_time_ns();
 
+    /* Everything the handlers touch is set up before any CM3_PRIO_CAN source is enabled: main()
+     * runs this before the scheduler, and an enabled source would preempt it at once. */
     (void)spsc_ring_init(&s_events, s_event_storage, (uint32_t)sizeof(plat_can_event_t),
                          PLAT_CAN_EVENT_FIFO_DEPTH);
     (void)spsc_ring_init(&s_rx, s_rx_storage, (uint32_t)sizeof(plat_can_rx_t),
                          PLAT_CAN_RX_FIFO_DEPTH);
+    can_ctrl_init(&s_ctrl, &config, plat_time_ns());
+    s_told_state = (uint8_t)PLAT_CAN_ERROR_ACTIVE;
+    for (uint32_t i = 0U; i < WAKE_USERS; i++) {
+        s_wake_ns[i] = WAKE_NEVER;
+    }
+    publish();
     /* The decoder and the gate before the interrupt that feeds them: bytes may be waiting the
      * moment the receiver is on (a socket keeps what the host wrote). */
     cm3_link_decoder_init(&s_link_rx);
@@ -499,20 +739,25 @@ void cm3_can_start(void)
 
     /* THE START-UP RULE: the lone delimiter and the first ONLINE go into the ring before any
      * source at CM3_PRIO_CAN is enabled. This runs in main(), before the scheduler, where no
-     * critical section masks those sources: enabled earlier, IRQ 31 or timer 1 could write to
+     * critical section masks those sources: enabled earlier, IRQ 31 or TIMER1 could write to
      * the ring while this function does, and the ring takes one producer priority at a time
      * (WHO TOUCHES WHAT). */
     wire_out(&DELIMITER, 1U);
     send_online();
+    wake_at(WAKE_ONLINE, plat_time_ns() + ONLINE_REPEAT_NS);
+
+    /* Armed for the next ONLINE (the model has nothing due before a request). */
+    TIMER1_CTRL = 0U;
+    TIMER1_INTSTATUS = 1U;
+    NVIC_IPR(TIMER1_IRQ) = (uint8_t)CM3_PRIO_CAN;
+    NVIC_ICPR0 = NVIC_BIT_TIMER1;
+    NVIC_ISER0 = NVIC_BIT_TIMER1;
+    s_armed_ns = WAKE_NEVER;
+    wake_arm(plat_time_ns());
 
     NVIC_IPR(CM3_SOFT_IRQ) = (uint8_t)CM3_PRIO_CAN;
     NVIC_ICPR0 = NVIC_BIT_SOFT;
     NVIC_ISER0 = NVIC_BIT_SOFT;
-
-    NVIC_IPR(TIMER1_IRQ) = (uint8_t)CM3_PRIO_CAN;
-    NVIC_ICPR0 = NVIC_BIT_TIMER1;
-    NVIC_ISER0 = NVIC_BIT_TIMER1;
-    timer1_arm(ONLINE_REPEAT_COUNTS);
 
     cm3_uart_enable_rx(UART1_BASE);
     NVIC_IPR(UART1_RX_IRQ) = (uint8_t)CM3_PRIO_CAN;
