@@ -64,7 +64,7 @@ typedef struct {
     image_validator_t image;        /* lib/image's validation of the slot */
     sha256_ctx_t id_hash;           /* the id, as far as the header has been hashed */
     uint32_t target;                /* the target lib/image is asked to expect */
-    uint32_t steps;                 /* step() calls since start() */
+    uint32_t steps;                 /* steps the last check took (bootimg_steps()) */
     image_status_t status;          /* lib/image's last result; IMAGE_PENDING before the end */
     boot_check_t result;            /* the result, once it is known */
     uint8_t phase;                  /* see bootimg.c */
@@ -90,7 +90,10 @@ image_status_t bootimg_status(const bootimg_t *v);
  *  argument. The context that owns `v`. */
 bool bootimg_header(const bootimg_t *v, image_header_t *header);
 
-/** step() calls since the last start(); 0 for a NULL `v`. The context that owns `v`. */
+/** The steps of the check begun by the last start(), as counted in STEPS: those taken so far
+ *  while it runs, and once the result is known the steps it took to that result (later step()
+ *  calls are not counted), so 0 for a slot lib/image refuses at start(). 0 before the first
+ *  start() and for a NULL `v`. The context that owns `v`. */
 uint32_t bootimg_steps(const bootimg_t *v);
 
 /** The device's status of the read that failed when the result was BOOT_CHECK_ERROR

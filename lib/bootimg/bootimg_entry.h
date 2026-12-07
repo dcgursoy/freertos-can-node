@@ -76,7 +76,7 @@
 /** The result of a check: OK, or the first check that failed (see the lists above). */
 typedef enum {
     BOOTIMG_ENTRY_OK = 0,
-    BOOTIMG_ENTRY_E_ARG,          /**< a NULL pointer, or a slot the device cannot hold */
+    BOOTIMG_ENTRY_E_ARG,          /**< a bad argument: see each function's list */
     BOOTIMG_ENTRY_E_FLASH,        /**< a read of the device failed */
     BOOTIMG_ENTRY_E_TABLE_ALIGN,  /**< 1: the table is not 256-aligned */
     BOOTIMG_ENTRY_E_PAYLOAD_SIZE, /**< 2: the payload is not larger than the table */
@@ -135,8 +135,11 @@ bootimg_entry_status_t bootimg_entry_check_table(const uint32_t words[BOOTIMG_EN
 /**
  * Read the vector table of the image in the slot at device address `slot_addr` of `dev` and
  * run checks 1 to 6 on it, for a payload of `payload_size` bytes (from the header the caller
- * validated). BOOTIMG_ENTRY_E_ARG for a NULL pointer, or a slot whose table does not lie inside
- * the device; BOOTIMG_ENTRY_E_FLASH if the read fails. Reads BOOTIMG_ENTRY_TABLE_SIZE bytes.
+ * validated). BOOTIMG_ENTRY_E_ARG for a NULL pointer (a device without a read function too), a
+ * slot whose table does not lie inside the device, or a map whose cpu_base makes the table's
+ * address (map->cpu_base + slot_addr + 256) wrap past 2^32; BOOTIMG_ENTRY_E_FLASH if the read
+ * fails. A table that starts below 2^32 is left to the checks (1 refuses one that is not
+ * 256-aligned). Reads BOOTIMG_ENTRY_TABLE_SIZE bytes.
  */
 bootimg_entry_status_t bootimg_entry_check_slot(const flash_dev_t *dev, uint32_t slot_addr,
                                                 uint32_t payload_size,
@@ -145,8 +148,9 @@ bootimg_entry_status_t bootimg_entry_check_slot(const flash_dev_t *dev, uint32_t
 
 /**
  * The jump check, a to e above, on `in`. Fills `out` (when not NULL) on BOOTIMG_ENTRY_OK, and
- * with what was found so far otherwise. BOOTIMG_ENTRY_E_ARG for a NULL pointer, or a slot that
- * does not lie inside the device or cannot hold a header and a table.
+ * with what was found so far otherwise. BOOTIMG_ENTRY_E_ARG for a NULL pointer (a device
+ * without a read function too), or a slot that does not lie inside the device or cannot hold a
+ * header and a table; check d also gives bootimg_entry_check_slot()'s BOOTIMG_ENTRY_E_ARG.
  */
 bootimg_entry_status_t bootimg_entry_check_jump(const bootimg_entry_jump_t *in,
                                                 const bootimg_entry_map_t *map,

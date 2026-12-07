@@ -145,7 +145,8 @@ static void test_a_valid_image_validates_with_the_digest_of_its_header_as_id(voi
 }
 
 /* What lib/image refuses is INVALID: an erased slot and a damaged header after the header's 4
- * steps, a damaged payload after the payload's; another target too. */
+ * steps, a damaged payload after the payload's; another target too. The checks reuse one
+ * validator, as lib/boot does for every slot, so bootimg_steps() counts from each start(). */
 static void test_what_lib_image_refuses_is_invalid(void)
 {
     bootimg_t v;
@@ -156,18 +157,21 @@ static void test_what_lib_image_refuses_is_invalid(void)
     TEST_ASSERT_TRUE(bootimg_init(&v, IMAGE_TARGET_HOST, &validator));
     TEST_ASSERT_EQUAL(BOOT_CHECK_INVALID, check(&validator, 0U, &info, &steps));
     TEST_ASSERT_EQUAL_UINT32(4U, steps);
+    TEST_ASSERT_EQUAL_UINT32(steps, bootimg_steps(&v));
     TEST_ASSERT_EQUAL(IMAGE_E_MAGIC, bootimg_status(&v));
 
     (void)put_image(s_ram.mem, 1000U, 1U, 7U);
     s_ram.mem[IMAGE_PAYLOAD_OFFSET + 999U] ^= 0x01U;
     TEST_ASSERT_EQUAL(BOOT_CHECK_INVALID, check(&validator, 0U, &info, &steps));
     TEST_ASSERT_EQUAL_UINT32(4U + 16U, steps);
+    TEST_ASSERT_EQUAL_UINT32(steps, bootimg_steps(&v));
     TEST_ASSERT_EQUAL(IMAGE_E_DIGEST, bootimg_status(&v));
 
     (void)put_image(s_ram.mem, 1000U, 1U, 7U);
     s_ram.mem[IMAGE_OFFSET_IMAGE_VERSION] ^= 0x80U;
     TEST_ASSERT_EQUAL(BOOT_CHECK_INVALID, check(&validator, 0U, &info, &steps));
     TEST_ASSERT_EQUAL_UINT32(4U, steps);
+    TEST_ASSERT_EQUAL_UINT32(steps, bootimg_steps(&v));
     TEST_ASSERT_EQUAL(IMAGE_E_HEADER_CRC, bootimg_status(&v));
     /* The header of a refused check is still there to look at. */
     image_header_t back;
@@ -196,16 +200,22 @@ static void test_a_failed_read_is_an_error(void)
     for (size_t i = 0U; i < (sizeof(places) / sizeof(places[0])); i++) {
         s_ram.fail_at = places[i];
         TEST_ASSERT_EQUAL(BOOT_CHECK_ERROR, check(&validator, 0U, &info, &steps));
+        TEST_ASSERT_EQUAL_UINT32(steps, bootimg_steps(&v)); /* this check's steps only */
         TEST_ASSERT_EQUAL(IMAGE_E_FLASH, bootimg_status(&v));
         TEST_ASSERT_EQUAL(FLASH_E_POWER_LOST, bootimg_flash_status(&v));
     }
 }
 
-/* After the result a step returns it again and reads nothing; a VALID one fills the info again.
- * A validator never started answers INVALID. A slot lib/image refuses to look at is INVALID at
- * the first step. */
+/* After the result a step returns it again, reads nothing and is not counted by bootimg_steps();
+ * a VALID one fills the info again. A validator never started answers INVALID. A slot lib/image
+ * refuses to look at (beyond the device, too small) is INVALID from start() on: its steps read
+ * nothing and count none. */
 static void test_after_the_result_and_before_a_start(void)
 {
+    static const uint32_t refused[][2] = {
+        {RAM_SIZE - 128U, SLOT_SIZE}, /* beyond the device */
+        {0U, IMAGE_HEADER_SIZE},      /* no room for a payload */
+    };
     bootimg_t v;
     boot_validator_t validator;
     boot_image_info_t info;
@@ -225,13 +235,19 @@ static void test_after_the_result_and_before_a_start(void)
     (void)memset(&again, 0, sizeof(again));
     TEST_ASSERT_EQUAL(BOOT_CHECK_VALID, validator.step(validator.ctx, &again));
     TEST_ASSERT_EQUAL_UINT32(reads, s_ram.reads);
+    TEST_ASSERT_EQUAL_UINT32(steps, bootimg_steps(&v));
     TEST_ASSERT_EQUAL_HEX8_ARRAY(info.id, again.id, sizeof(info.id));
     TEST_ASSERT_EQUAL_UINT32(9U, again.version);
 
-    validator.start(validator.ctx, &s_dev, RAM_SIZE - 128U, SLOT_SIZE); /* beyond the device */
-    TEST_ASSERT_EQUAL(BOOT_CHECK_INVALID, validator.step(validator.ctx, &info));
-    TEST_ASSERT_EQUAL(IMAGE_E_ARG, bootimg_status(&v));
-    TEST_ASSERT_EQUAL_UINT32(reads, s_ram.reads);
+    for (size_t i = 0U; i < (sizeof(refused) / sizeof(refused[0])); i++) {
+        validator.start(validator.ctx, &s_dev, refused[i][0], refused[i][1]);
+        TEST_ASSERT_EQUAL(BOOT_CHECK_INVALID, validator.step(validator.ctx, &info));
+        TEST_ASSERT_EQUAL(IMAGE_E_ARG, bootimg_status(&v));
+        TEST_ASSERT_EQUAL_UINT32(0U, bootimg_steps(&v));
+        TEST_ASSERT_EQUAL(BOOT_CHECK_INVALID, validator.step(validator.ctx, &info));
+        TEST_ASSERT_EQUAL_UINT32(0U, bootimg_steps(&v));
+        TEST_ASSERT_EQUAL_UINT32(reads, s_ram.reads);
+    }
 }
 
 /* Two images that differ only in the version, or only in a payload byte, have different ids. */

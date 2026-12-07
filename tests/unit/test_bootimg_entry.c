@@ -97,9 +97,14 @@ static bootimg_entry_jump_t jump_input(void)
     return in;
 }
 
+static bootimg_entry_status_t table_check_at(uint32_t table)
+{
+    return bootimg_entry_check_table(s_words, table, PAYLOAD_SIZE, &MAP, NULL);
+}
+
 static bootimg_entry_status_t table_check(void)
 {
-    return bootimg_entry_check_table(s_words, TABLE, PAYLOAD_SIZE, &MAP, NULL);
+    return table_check_at(TABLE);
 }
 
 void setUp(void)
@@ -248,10 +253,18 @@ static void test_the_slot_check_reads_the_table_little_endian(void)
 
 static void test_the_slot_check_reports_a_failed_read_and_bad_arguments(void)
 {
+    flash_dev_t no_read;
+
     put_image(s_words, PAYLOAD_SIZE, IMAGE_TARGET_MPS2_AN385);
     s_ram.fail_at = SLOT_ADDR + IMAGE_PAYLOAD_OFFSET + 100U;
     TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_FLASH,
                       bootimg_entry_check_slot(&s_dev, SLOT_ADDR, PAYLOAD_SIZE, &MAP, NULL));
+    s_ram.fail_at = UINT32_MAX;
+    /* A device without a read function, the image on it otherwise good: refused, not called. */
+    no_read = s_dev;
+    no_read.read = NULL;
+    TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_ARG,
+                      bootimg_entry_check_slot(&no_read, SLOT_ADDR, PAYLOAD_SIZE, &MAP, NULL));
     TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_ARG,
                       bootimg_entry_check_slot(NULL, SLOT_ADDR, PAYLOAD_SIZE, &MAP, NULL));
     TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_ARG,
@@ -260,6 +273,39 @@ static void test_the_slot_check_reports_a_failed_read_and_bad_arguments(void)
                       bootimg_entry_check_slot(&s_dev, RAM_SIZE - 256U, PAYLOAD_SIZE, &MAP, NULL));
     TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_ARG,
                       bootimg_entry_check_slot(&s_dev, UINT32_MAX - 16U, PAYLOAD_SIZE, &MAP, NULL));
+}
+
+/* The table's CPU address, map->cpu_base + slot address + 256, has to fit in 32 bits. These
+ * bases put it at 2^32 and at 2^32 + 256, so that it wraps to 0 and to 0x100; the table is
+ * linked for the wrapped address, so it passes checks 1 to 6 and only the guard against the
+ * wrap can refuse it. The largest base that does not wrap, 0xFFFFDEFF, gets past the guard. */
+static void test_the_slot_check_refuses_a_cpu_base_that_wraps(void)
+{
+    static const uint32_t bases[] = {0xFFFFDF00U, 0xFFFFE000U};
+    bootimg_entry_map_t map = MAP;
+
+    for (size_t k = 0U; k < (sizeof(bases) / sizeof(bases[0])); k++) {
+        const uint32_t table = bases[k] + SLOT_ADDR + IMAGE_PAYLOAD_OFFSET; /* wraps on purpose */
+
+        s_words[0] = STACK_LIMIT;
+        for (uint32_t i = 1U; i < BOOTIMG_ENTRY_TABLE_WORDS; i++) {
+            s_words[i] = (table + BOOTIMG_ENTRY_TABLE_SIZE + (4U * i)) | 1U;
+        }
+        TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_OK, table_check_at(table));
+        put_image(s_words, PAYLOAD_SIZE, IMAGE_TARGET_MPS2_AN385);
+        map.cpu_base = bases[k];
+        TEST_ASSERT_EQUAL_MESSAGE(
+            BOOTIMG_ENTRY_E_ARG,
+            bootimg_entry_check_slot(&s_dev, SLOT_ADDR, PAYLOAD_SIZE, &map, NULL),
+            "a table address that wraps");
+    }
+
+    /* 0xFFFFDEFF puts the table at 0xFFFFFFFF: the guard lets it through, and check 1, which
+     * comes before any word of the table is looked at, refuses it. */
+    map.cpu_base = 0xFFFFDEFFU;
+    TEST_ASSERT_EQUAL_MESSAGE(BOOTIMG_ENTRY_E_TABLE_ALIGN,
+                              bootimg_entry_check_slot(&s_dev, SLOT_ADDR, PAYLOAD_SIZE, &map, NULL),
+                              "the largest base that does not wrap");
 }
 
 /* ------------------------------------------------------------------------------ the jump check */
@@ -386,15 +432,54 @@ static void test_a_flash_written_outside_the_metadata_is_refused(void)
     TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_WRITTEN, bootimg_entry_check_jump(&in, &MAP, NULL));
 }
 
+/* e is the last check: when the guard saw a write and an earlier check fails as well, the result
+ * is the earlier one, so that the bootloader's log names the first check that failed. */
+static void test_the_write_guard_is_the_last_check_of_the_jump(void)
+{
+    bootimg_entry_jump_t in;
+    image_header_t header;
+    uint8_t *reset = &s_ram.mem[SLOT_ADDR + IMAGE_PAYLOAD_OFFSET + 4U];
+
+    put_image(s_words, PAYLOAD_SIZE, IMAGE_TARGET_MPS2_AN385);
+    in = jump_input();
+    in.written_outside_meta = true;
+
+    s_ram.fail_at = SLOT_ADDR + 8U; /* a */
+    TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_FLASH, bootimg_entry_check_jump(&in, &MAP, NULL));
+    s_ram.fail_at = UINT32_MAX;
+    s_ram.mem[SLOT_ADDR + 100U] ^= 0x01U; /* a */
+    TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_HEADER, bootimg_entry_check_jump(&in, &MAP, NULL));
+    s_ram.mem[SLOT_ADDR + 100U] ^= 0x01U;
+    in.version = VERSION + 1U; /* b */
+    TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_VERSION, bootimg_entry_check_jump(&in, &MAP, NULL));
+    in.version = VERSION;
+    reset[0] &= (uint8_t)~1U; /* d */
+    TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_RESET, bootimg_entry_check_jump(&in, &MAP, NULL));
+    reset[0] |= 1U;
+    TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_WRITTEN, bootimg_entry_check_jump(&in, &MAP, NULL));
+
+    TEST_ASSERT_EQUAL(IMAGE_OK, image_header_decode(&s_ram.mem[SLOT_ADDR], &header));
+    header.payload_sha256[0] ^= 0x80U; /* c */
+    TEST_ASSERT_TRUE(image_header_encode(&header, &s_ram.mem[SLOT_ADDR]));
+    TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_ID, bootimg_entry_check_jump(&in, &MAP, NULL));
+
+    put_image(s_words, PAYLOAD_SIZE, IMAGE_TARGET_HOST); /* b */
+    TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_TARGET, bootimg_entry_check_jump(&in, &MAP, NULL));
+}
+
 static void test_the_jump_check_refuses_bad_arguments(void)
 {
     bootimg_entry_jump_t in;
+    flash_dev_t no_read = s_dev;
 
+    no_read.read = NULL;
     put_image(s_words, PAYLOAD_SIZE, IMAGE_TARGET_MPS2_AN385);
     in = jump_input();
     TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_ARG, bootimg_entry_check_jump(NULL, &MAP, NULL));
     TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_ARG, bootimg_entry_check_jump(&in, NULL, NULL));
     in.dev = NULL;
+    TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_ARG, bootimg_entry_check_jump(&in, &MAP, NULL));
+    in.dev = &no_read; /* the image is good: only the missing read function can refuse it */
     TEST_ASSERT_EQUAL(BOOTIMG_ENTRY_E_ARG, bootimg_entry_check_jump(&in, &MAP, NULL));
     in = jump_input();
     in.validated_id = NULL;
@@ -437,6 +522,7 @@ int main(void)
     RUN_TEST(test_the_table_check_refuses_null_arguments);
     RUN_TEST(test_the_slot_check_reads_the_table_little_endian);
     RUN_TEST(test_the_slot_check_reports_a_failed_read_and_bad_arguments);
+    RUN_TEST(test_the_slot_check_refuses_a_cpu_base_that_wraps);
     RUN_TEST(test_the_jump_check_passes_the_validated_image);
     RUN_TEST(test_a_header_that_no_longer_decodes_is_refused);
     RUN_TEST(test_a_header_that_cannot_be_read_is_refused);
@@ -446,6 +532,7 @@ int main(void)
     RUN_TEST(test_another_image_than_the_validated_one_is_refused);
     RUN_TEST(test_a_table_that_changed_after_the_validation_is_refused);
     RUN_TEST(test_a_flash_written_outside_the_metadata_is_refused);
+    RUN_TEST(test_the_write_guard_is_the_last_check_of_the_jump);
     RUN_TEST(test_the_jump_check_refuses_bad_arguments);
     RUN_TEST(test_every_status_has_a_name);
     return UNITY_END();
