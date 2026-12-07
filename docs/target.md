@@ -115,8 +115,9 @@ the host, so a tester that sent the image linked for the wrong slot over UDS wou
 that completes and a trial the bootloader rejects at its next start, without an attempt used.
 The flasher refuses such an image before its erase only when asked to (`--slot-a/--slot-b` or
 `--check-linked-slot`, [diagnostics.md](diagnostics.md#the-programming-sequence-and-the-tester)).
-That stays a limit of this phase; the download over the bus is not part of it (see
-[the CAN stand-in](#the-can-stand-in-and-its-uart1-mirror)).
+That stays a limit of the node. The update over the bus of
+[test_update_cm3.py](../tests/target/test_update_cm3.py) gives the flasher both images, so its
+check runs there (see [the CAN stand-in](#the-can-stand-in-and-its-uart1-mirror)).
 
 ## Boot and jump
 
@@ -476,10 +477,23 @@ NodeInfo, BootInfo and TaskStats, decoded, the protected ones E2E-checked
 ([tests/target/test_node_cm3.py](../tests/target/test_node_cm3.py):330).
 
 The reception of frames, the receive task, ISO-TP and UDS run on the Cortex-M3 too, through the
-bridge ([tests/target/test_link_cm3.py](../tests/target/test_link_cm3.py), above). What it does
-not test: a download over the bus, bus faults and bus off, and reception as a controller does it
-(the stand-in hands on what the bridge writes, at the link's rate, with no arbitration against
-the node's own frames and no error counting).
+bridge ([tests/target/test_link_cm3.py](../tests/target/test_link_cm3.py), above), and so does a
+whole update over the bus ([tests/target/test_update_cm3.py](../tests/target/test_update_cm3.py)):
+from a tester on the test's UDP bus, the host's flasher (`python -m fcn_tools.flasher
+--slow-link --slot-a A --slot-b B`, node 2.0.0 linked for each slot) downloads node B into slot
+B of node A 1.0.0, which checks and commits it, resets at the ECUReset and starts it as the
+trial; the flasher finds the trial over the bus and confirms it (or finds it confirmed by its
+own window, whichever comes first on the host), and the next power-on starts node B confirmed.
+The test asserts the report (the host's steps, with `linked_slot` after `boot_info`), the
+console of both starts, both starts' counts (nothing bad, lost or left in UART1's ring at the
+reset), the bridge's counters, the stream on UART1 (every frame in the DBC, no bad block) and
+the flash read both ways. It prints the rate of the bytes the bridge wrote to the guest during
+the transfer, a figure of the harness on the host that runs it (QEMU un-icounted, the link's
+bytes paced by the host), never asserted: 3.1-11.8 kB/s over the transfer in 22 runs on the
+development laptop, shared with other work at a load average of 4-28 on its 8 CPUs. What these
+tests do not test: bus faults and bus off, and reception as a controller does it (the stand-in
+hands on what the bridge writes, at the link's rate, with no arbitration against the node's own
+frames and no error counting).
 The confirm of a trial needs CAN conditions (error active, no bus off, an acknowledged frame in
 every health period, [app/update.h](../app/update.h)), and the stand-in makes them true by
 construction, so a confirm on the target proves the supervision part only. The bench's runs
@@ -644,11 +658,16 @@ and runs every test labelled for the target, in two parts:
    flag after its reads stalling the link where node A does not, each start synced first; node A's
    telemetry read from a UDP bus through the bridge, equal frame for frame to UART1's stream, none
    lost while the bridge's reader stops until more than two of the node's 8 KiB rings wait in its
-   connection, or 6 s pass; the harness's repeat of a bridged run after a host-load watchdog start,
-   checked with fakes ([test_bridged_repeat_cm3.py](../tests/target/test_bridged_repeat_cm3.py));
-   and the node scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror
-   decoded with the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's,
-   nothing received on UART1 without a bridge; node B staged, confirmed after its window and started
+   connection, or 6 s pass; an update over that bus, the host's flasher downloading node B into slot
+   B and resetting the node into the trial, the trial confirmed (by the flasher's routine or by its
+   own window, whichever comes first on the host), and node B starting confirmed at the next
+   power-on, with the transfer's inbound byte rate printed
+   ([test_update_cm3.py](../tests/target/test_update_cm3.py)); the harness's repeat of a bridged run
+   after a host-load watchdog start or after a flasher step failed by a stall of the host, checked
+   with fakes ([test_bridged_repeat_cm3.py](../tests/target/test_bridged_repeat_cm3.py)); and the
+   node scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror decoded
+   with the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's, nothing
+   received on UART1 without a bridge; node B staged, confirmed after its window and started
    confirmed after a power-off; a faulting trial rolled back behind node A. The flash files are made
    by the host's flash tool (the release preset's, which the script builds).
 
@@ -657,7 +676,8 @@ above what it needs. Without the cross toolchain, newlib or QEMU the script says
 with `FCN_REQUIRE_TARGET=1` it fails instead. The reports are in
 `$FCN_BUILD_ROOT/cm3/test-results/`: the JUnit files, each unit-test program's QEMU command line
 and output, and each scenario's UART0 log and UART1 file, with a bridge's counters
-(canbridge.json) for a run on a bus (and its flash files when it failed).
+(canbridge.json) for a run on a bus, the flasher's report (flash_report.json) and the inbound
+rate (inbound_rate.json) for an update over it (and its flash files when it failed).
 `scripts/test-system.sh` leaves the `target` marker out.
 
 **CI's `target` job** ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) runs on
@@ -679,11 +699,20 @@ bootloader bug. Node A's 40 s run, the longest, is repeated once when its only f
 reset, with a warning in pytest's summary and the first attempt's files kept; a second one fails
 (test_node_cm3.py:12-19, :32-42). A bridged run on the bus is repeated the same way
 (`TargetBoard.repeat_on_watchdog()`, which writes repeated.txt); a run that resets the node itself
-names its own start's cause (the ECUReset case: REQUESTED), which does not rule the repetition out.
-The self-test's contention phase waits for enough lines from timer 1's interrupt and gives the same
-hint when a loaded host holds it off to its cap. The bench does the same with a start after a
-WATCHDOG reset no workload causes: the run is repeated once and recorded (`repeated`), and a second
-one writes no result.
+names the starts it causes, in their order (`expected_starts`: one REQUESTED start, for
+test_link_cm3.py's ECUReset case and for the update), which then do not rule the repetition out, so
+that a WATCHDOG start before or after them is repeated too (a run may end before the starts it
+would have caused); a start the run does not name, one out of their order, or one more than it
+names, still does. A run that updates the node with the flasher is also repeated once
+(`TargetBoard.repeat_on_host_stall()`) when both of these hold: the flasher's failed step has an
+error a stall gives (a timeout, an unexpected response, or can-isotp's blocking send that failed or
+did not end), and the bridge saw the guest's bytes pause for more than 0.3 s and then resume during
+that step or the one before it. A wedged node never resumes, and a link too slow for one of the
+flasher's waits, with no pause in it, is a limit of the link to fix (the waits of `--slow-link`), so
+neither is repeated. The self-test's contention phase waits for enough lines from timer 1's
+interrupt and gives the same hint when a loaded host holds it off to its cap. The bench does the
+same with a start after a WATCHDOG reset no workload causes: the run is repeated once and recorded
+(`repeated`), and a second one writes no result.
 
 ## Deviations from the phase 7 plan
 

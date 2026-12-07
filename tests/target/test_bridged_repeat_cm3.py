@@ -4,25 +4,46 @@ the bridge: a start after a WATCHDOG reset that the scenario does not cause turn
 the block into UnexpectedWatchdog, which repeat_on_watchdog() repeats the run once for. Not only
 an assertion: a node reset while a test talks UDS to it surfaces as udsoncan's TimeoutException
 (fcn_tools.diag's P2client of 1 s is shorter than a restart), and the run must be repeated for
-that too. A failure with no such start is the test's own, and stays as it is. A scenario that
-resets the node itself (test_link_cm3.py's ECUReset) names its own start's cause, which then does
-not rule the repetition out; a start of a cause it does not name still does.
+that too. A failure with no such start is the test's own, and stays as it is. A run whose
+scenario resets the node itself (an ECUReset's REQUESTED start, named in expected_starts as
+test_link_cm3.py's ECUReset case and test_update_cm3.py name it) is repeated for a WATCHDOG start
+after that one too, by both repeats, and for one before it (the run ended before the start it
+would have caused) or after two named starts in their order; not without expected_starts (a
+start of a cause the scenario does not name rules the repetition out), not after the named
+starts out of their order, not beside one more REQUESTED start than named or another FATAL line,
+and a REQUESTED start alone, with no WATCHDOG start, repeats nothing.
+
+TargetBoard.flasher() and repeat_on_host_stall(), with a fake flasher (tester.run_flasher) and a
+fake bridge that has the real one's guest_silences(): a flasher step that failed as a stall
+makes one fail, with a pause of the guest longer than GUEST_SILENCE_S that it resumed from in
+that step or the one before (also wholly in the one before), is repeated once; a pause too
+short, one before those steps, or a failure of another kind (a negative response) is returned
+for the test to judge; a second stall fails; and repeat_on_watchdog() does not repeat a stall.
 
 No QEMU runs here; the module is in tests/target because the `board` fixture is.
 """
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 import udsoncan.exceptions
 
-from fcn_tools import canbridge, qemu
+from fcn_tools import canbridge, qemu, tester
 
 pytestmark = pytest.mark.target
 
 _POWER_ON = "I boot: fcn_boot 1.0.0 starting: reset cause POWER_ON\n"
+_REQUESTED = "I boot: fcn_boot 1.0.0 starting: reset cause REQUESTED\n"
+_FATAL_WATCHDOG = "FATAL watchdog: pc 0x21004ef8\n"
+_WATCHDOG_START = "I boot: fcn_boot 1.0.0 starting: reset cause WATCHDOG\n"
 #: A first attempt's console: the power-on, the watchdog's FATAL line, a start after it.
-_WATCHDOG = (_POWER_ON + "FATAL watchdog: pc 0x21004ef8\n"
-             + "I boot: fcn_boot 1.0.0 starting: reset cause WATCHDOG\n")
+_WATCHDOG = _POWER_ON + _FATAL_WATCHDOG + _WATCHDOG_START
+#: A first attempt of a scenario that resets the node itself (an ECUReset): its REQUESTED start,
+#: then the watchdog's FATAL line and a start after it.
+_WATCHDOG_AFTER_RESET = _POWER_ON + _REQUESTED + _FATAL_WATCHDOG + _WATCHDOG_START
+_IMAGE_FAULT = "I boot: fcn_boot 1.0.0 starting: reset cause IMAGE_FAULT\n"
 
 
 class _FakeBridge:
@@ -89,8 +110,200 @@ def test_a_failed_block_after_an_unexpected_watchdog_start_is_repeated_once(
     assert (board.dir / "repeated.txt").exists()
 
 
-def test_a_failed_block_without_a_watchdog_start_fails_as_it_is(board, ports, monkeypatch):
+def _failing_once(board, ports, made):
+    """An attempt whose block fails in the first run (as a node reset while the tester waits
+    makes it fail) and passes in the second."""
+    def attempt() -> str:
+        with board.bridged(ports):
+            if len(made) == 1:
+                raise udsoncan.exceptions.TimeoutException("no answer in P2")
+        return "passed"
+    return attempt
+
+
+@pytest.mark.parametrize("repeat", ["repeat_on_watchdog", "repeat_on_host_stall"])
+def test_a_watchdog_start_after_the_scenarios_own_reset_is_repeated_once(
+        board, ports, monkeypatch, repeat):
+    fake, made = _fake_board([_WATCHDOG_AFTER_RESET, _POWER_ON + _REQUESTED])
+    monkeypatch.setattr(canbridge, "Bridge", _FakeBridge)
+    monkeypatch.setattr(qemu, "Board", fake)
+
+    with pytest.warns(UserWarning, match=r"repeated once: .*host load\?"):
+        assert getattr(board, repeat)(_failing_once(board, ports, made),
+                                      expected_starts=("REQUESTED",)) == "passed"
+    assert len(made) == 2
+    assert (board.dir / "repeated.txt").exists()
+
+
+@pytest.mark.parametrize("console, expected_starts", [
+    # A WATCHDOG start in node A's part of an update, before its ECUReset: the run ended before
+    # the start it would have caused.
+    (_WATCHDOG, ("REQUESTED",)),
+    # Two starts the scenario causes, in the order it names them, then a WATCHDOG start.
+    (_POWER_ON + _REQUESTED + _IMAGE_FAULT + _FATAL_WATCHDOG + _WATCHDOG_START,
+     ("REQUESTED", "IMAGE_FAULT")),
+], ids=["before-the-scenarios-start", "after-two-in-order"])
+def test_a_watchdog_start_before_or_after_the_scenarios_starts_is_repeated_once(
+        board, ports, monkeypatch, console, expected_starts):
+    fake, made = _fake_board([console, _POWER_ON])
+    monkeypatch.setattr(canbridge, "Bridge", _FakeBridge)
+    monkeypatch.setattr(qemu, "Board", fake)
+
+    with pytest.warns(UserWarning, match=r"repeated once: .*host load\?"):
+        assert board.repeat_on_host_stall(_failing_once(board, ports, made),
+                                          expected_starts=expected_starts) == "passed"
+    assert len(made) == 2
+
+
+@pytest.mark.parametrize("console, expected_starts", [
+    (_WATCHDOG_AFTER_RESET, ()),
+    (_WATCHDOG_AFTER_RESET + _REQUESTED, ("REQUESTED",)),
+    (_POWER_ON + _REQUESTED + "FATAL hard fault: pc 0x21004ef8\n" + _FATAL_WATCHDOG
+     + _WATCHDOG_START, ("REQUESTED",)),
+    # The scenario's two starts, but not in the order it names them.
+    (_POWER_ON + _IMAGE_FAULT + _REQUESTED + _FATAL_WATCHDOG + _WATCHDOG_START,
+     ("REQUESTED", "IMAGE_FAULT")),
+], ids=["requested-not-named", "one-more-requested", "another-fatal-line", "out-of-order"])
+def test_a_watchdog_start_beside_what_the_scenario_does_not_cause_is_not_repeated(
+        board, ports, monkeypatch, console, expected_starts):
+    fake, made = _fake_board([console, _POWER_ON + _REQUESTED])
+    monkeypatch.setattr(canbridge, "Bridge", _FakeBridge)
+    monkeypatch.setattr(qemu, "Board", fake)
+
+    with pytest.raises(pytest.fail.Exception, match=r"start after a WATCHDOG reset"):
+        board.repeat_on_host_stall(_failing_once(board, ports, made),
+                                   expected_starts=expected_starts)
+    assert len(made) == 1
+    assert not (board.dir / "repeated.txt").exists()
+
+
+class _SilentBridge(_FakeBridge):
+    """_FakeBridge with the guest's silences of the real bridge's guest_silences(), set by the
+    test (begin, end in time.monotonic())."""
+    silences: list[tuple[float, float]] = []   # one list, filled in place
+
+    def __init__(self, spec: str, path) -> None:
+        super().__init__(spec, path)
+        self._lock = threading.Lock()
+        self._silences = _SilentBridge.silences   # the list the fake flasher fills
+
+    guest_silences = canbridge.Bridge.guest_silences
+
+
+def _failed_report(error: str, previous_start_s: float = 0.0,
+                   previous_s: float = 0.05) -> dict:
+    """A flasher's report whose step transfer failed with `error`, after request_download,
+    which started `previous_start_s` after the flasher's first request and took `previous_s`."""
+    return {"result": "failed", "failed_step": "transfer", "steps": [
+        {"name": "request_download", "start_s": previous_start_s, "ok": True,
+         "duration_s": previous_s},
+        {"name": "transfer", "start_s": previous_start_s + previous_s, "ok": False,
+         "error": error, "duration_s": 1.0}]}
+
+
+def _fake_flasher(monkeypatch, results: list[tuple[int, dict]], silence_s: float,
+                  silence_at_s: float = 0.0, runs_s: float = 0.0):
+    """tester.run_flasher() giving results[n] at its n-th call, which lasts `runs_s`, the bridge
+    then seeing a pause of the guest of `silence_s` that it resumed from, `silence_at_s` after
+    the call began: with both 0, inside any window of the call's steps that starts at the
+    flasher's start."""
+    calls = []
+
+    def run_flasher(can_spec, image, report, *options):
+        now = time.monotonic()
+        _SilentBridge.silences[:] = [(now + silence_at_s, now + silence_at_s + silence_s)]
+        calls.append(options)
+        status, loaded = results[len(calls) - 1]
+        time.sleep(runs_s)
+        return status, loaded, ""
+
+    monkeypatch.setattr(tester, "run_flasher", run_flasher)
+    monkeypatch.setattr(canbridge, "Bridge", _SilentBridge)
+    return calls
+
+
+def _flash_once(board, ports) -> int:
+    with board.bridged(ports) as run:
+        return board.flasher(run, "--slow-link").status
+
+
+@pytest.mark.parametrize("error", ["timeout: no answer in P2", "unexpected response: 62 FD 00",
+                                   "BlockingSendFailure: Error while sending IsoTP frame",
+                                   "BlockingSendTimeout: no end within 47.0 s"])
+def test_a_flasher_stall_with_a_resumed_guest_silence_is_repeated_once(
+        board, ports, monkeypatch, error):
     fake, made = _fake_board([_POWER_ON, _POWER_ON])
+    monkeypatch.setattr(qemu, "Board", fake)
+    calls = _fake_flasher(monkeypatch, [(2, _failed_report(error)), (0, {"result": "confirmed"})],
+                          silence_s=0.5)
+
+    with pytest.warns(UserWarning, match=r"repeated once: .*stall of the host"):
+        assert board.repeat_on_host_stall(lambda: _flash_once(board, ports)) == 0
+    assert len(made) == len(calls) == 2
+    assert "transfer failed" in (board.dir / "repeated.txt").read_text()
+
+
+def test_a_stall_wholly_in_the_step_before_the_failed_one_is_repeated_once(
+        board, ports, monkeypatch):
+    # request_download from 0 to 1.0 s, transfer failed from 1.0 s; the guest paused from 0.1 s
+    # to 0.5 s, inside request_download alone: its late frames reach the transfer.
+    fake, made = _fake_board([_POWER_ON, _POWER_ON])
+    monkeypatch.setattr(qemu, "Board", fake)
+    failed = _failed_report("timeout: no answer in P2", previous_s=1.0)
+    calls = _fake_flasher(monkeypatch, [(2, failed), (0, {"result": "confirmed"})],
+                          silence_s=0.4, silence_at_s=0.1, runs_s=1.1)
+
+    with pytest.warns(UserWarning, match=r"repeated once: .*stall of the host"):
+        assert board.repeat_on_host_stall(lambda: _flash_once(board, ports)) == 0
+    assert len(made) == len(calls) == 2
+
+
+@pytest.mark.parametrize("error, silence_s, previous_start_s", [
+    ("timeout: no answer in P2", 0.25, 0.0),          # no pause longer than GUEST_SILENCE_S
+    ("timeout: no answer in P2", 0.5, 5.0),           # the pause was before the window
+    ("negative response: requestOutOfRange", 0.5, 0.0),  # no stall's error
+], ids=["short-silence", "silence-before-the-steps", "nrc"])
+def test_a_flasher_failure_without_a_stall_is_the_tests_to_judge(
+        board, ports, monkeypatch, error, silence_s, previous_start_s):
+    fake, made = _fake_board([_POWER_ON, _POWER_ON])
+    monkeypatch.setattr(qemu, "Board", fake)
+    calls = _fake_flasher(monkeypatch, [(2, _failed_report(error, previous_start_s))],
+                          silence_s=silence_s)
+
+    assert board.repeat_on_host_stall(lambda: _flash_once(board, ports)) == 2
+    assert len(made) == len(calls) == 1
+    assert not (board.dir / "repeated.txt").exists()
+
+
+def test_a_second_flasher_stall_fails(board, ports, monkeypatch):
+    fake, made = _fake_board([_POWER_ON, _POWER_ON])
+    monkeypatch.setattr(qemu, "Board", fake)
+    stalled = (2, _failed_report("timeout: no answer in P2"))
+    _fake_flasher(monkeypatch, [stalled, stalled], silence_s=0.5)
+
+    with pytest.warns(UserWarning, match=r"repeated once"):
+        with pytest.raises(pytest.fail.Exception, match=r"step transfer failed .* stall of the "):
+            board.repeat_on_host_stall(lambda: _flash_once(board, ports))
+    assert len(made) == 2
+
+
+def test_repeat_on_watchdog_does_not_repeat_a_flasher_stall(board, ports, monkeypatch):
+    fake, made = _fake_board([_POWER_ON, _POWER_ON])
+    monkeypatch.setattr(qemu, "Board", fake)
+    _fake_flasher(monkeypatch, [(2, _failed_report("timeout: no answer in P2"))], silence_s=0.5)
+
+    with pytest.raises(pytest.fail.Exception, match=r"stall of the host"):
+        board.repeat_on_watchdog(lambda: _flash_once(board, ports))
+    assert len(made) == 1
+
+
+@pytest.mark.parametrize("console, repeat, expected_starts", [
+    (_POWER_ON, "repeat_on_watchdog", ()),
+    (_POWER_ON + _REQUESTED, "repeat_on_host_stall", ("REQUESTED",)),
+], ids=["power-on", "requested-alone"])
+def test_a_failed_block_without_a_watchdog_start_fails_as_it_is(
+        board, ports, monkeypatch, console, repeat, expected_starts):
+    fake, made = _fake_board([console, console])
     monkeypatch.setattr(canbridge, "Bridge", _FakeBridge)
     monkeypatch.setattr(qemu, "Board", fake)
 
@@ -99,20 +312,16 @@ def test_a_failed_block_without_a_watchdog_start_fails_as_it_is(board, ports, mo
             raise udsoncan.exceptions.TimeoutException("no answer in P2")
 
     with pytest.raises(udsoncan.exceptions.TimeoutException):
-        board.repeat_on_watchdog(attempt)
+        getattr(board, repeat)(attempt, expected_starts=expected_starts)
     assert len(made) == 1
     assert not (board.dir / "repeated.txt").exists()
 
 
-#: A first attempt's console in a scenario that resets the node itself (an ECUReset): the start
-#: it requested, then the watchdog's FATAL line and a start after it.
-_REQUESTED_THEN_WATCHDOG = (_POWER_ON + "I boot: fcn_boot 1.0.0 starting: reset cause REQUESTED\n"
-                            + _WATCHDOG[len(_POWER_ON):])
-
-
 def test_a_start_the_scenario_causes_itself_does_not_rule_out_the_repetition(board, ports,
                                                                              monkeypatch):
-    fake, made = _fake_board([_REQUESTED_THEN_WATCHDOG, _POWER_ON])
+    # test_link_cm3.py's ECUReset case through repeat_on_watchdog(): the block fails by its own
+    # assertion (no new start's ONLINE), not by a library's timeout as in _failing_once().
+    fake, made = _fake_board([_WATCHDOG_AFTER_RESET, _POWER_ON])
     monkeypatch.setattr(canbridge, "Bridge", _FakeBridge)
     monkeypatch.setattr(qemu, "Board", fake)
 
@@ -123,13 +332,13 @@ def test_a_start_the_scenario_causes_itself_does_not_rule_out_the_repetition(boa
         return "passed"
 
     with pytest.warns(UserWarning, match=r"repeated once: .*host load\?"):
-        assert board.repeat_on_watchdog(attempt, expected=("REQUESTED",)) == "passed"
+        assert board.repeat_on_watchdog(attempt, expected_starts=("REQUESTED",)) == "passed"
     assert len(made) == 2
 
 
 def test_a_start_of_a_cause_the_scenario_does_not_name_rules_out_the_repetition(board, ports,
                                                                                monkeypatch):
-    fake, made = _fake_board([_REQUESTED_THEN_WATCHDOG, _POWER_ON])
+    fake, made = _fake_board([_WATCHDOG_AFTER_RESET, _POWER_ON])
     monkeypatch.setattr(canbridge, "Bridge", _FakeBridge)
     monkeypatch.setattr(qemu, "Board", fake)
 

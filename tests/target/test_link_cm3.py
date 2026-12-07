@@ -578,7 +578,7 @@ def test_through_the_bridge_an_ecu_reset_is_answered_and_the_new_start_takes_no_
     image = elf.read(board.build["node_a.elf"])
     # The ECUReset's own start (REQUESTED) does not rule out the repetition for a watchdog's.
     got = board.repeat_on_watchdog(lambda: _across_a_reset(board, ports, image),
-                                   expected=("REQUESTED",))
+                                   expected_starts=("REQUESTED",))
     run, stats = got.run, got.stats
     counters = json.loads((run.path / canbridge.COUNTERS_FILE).read_text())
     console = run.board.uart0()

@@ -550,9 +550,11 @@ node's times stay those of phase 6.
   UART1, so that the DBC decoder and its E2E check judge the telemetry offline
   ([tools/fcn_tools/canmirror.py](tools/fcn_tools/canmirror.py)). UART1 also receives: through a
   bridge to a UDP bus of the host, reception, ISO-TP and UDS run on the target
-  ([tests/target/test_link_cm3.py](tests/target/test_link_cm3.py)). A download over the bus does
-  not run there yet, and the stand-in makes the confirm's CAN conditions true by construction, so
-  a confirm there proves the supervision part only.
+  ([tests/target/test_link_cm3.py](tests/target/test_link_cm3.py)), and so does an update over
+  the bus through the host's flasher, from the download to node B confirmed
+  ([tests/target/test_update_cm3.py](tests/target/test_update_cm3.py)). The stand-in makes the
+  confirm's CAN conditions true by construction, so a confirm there proves the supervision part
+  only.
 - **The target's own stack marks** ([bench/target.py](bench/target.py),
   [results/target.json](results/target.json) and [its plot](results/target.png)), by two
   methods: the kernel's high-water mark of each task, which the node sends in BMS_TaskStats

@@ -172,8 +172,10 @@ jobs:
     # results depend on.
     runs-on: ubuntu-24.04
     # Stops a run that hangs. On the laptop the target's unit tests take about 30 s and the
-    # pytest part (link contract, self-test, boot and node scenarios; node A alone runs 40 s of
-    # guest time), serially, about 75 s, after the builds; the runner's time is not measured yet.
+    # pytest part (link contract, self-test, boot, bus, update and node scenarios; node A alone
+    # runs 40 s of guest time), serially, 183-291 s in eleven passing runs while the laptop was
+    # shared with other work (load average 4-28), after the builds; the runner's time is not
+    # measured yet.
     timeout-minutes: 30
     env:
       FCN_BUILD_ROOT: ${{ github.workspace }}/build
@@ -231,8 +233,9 @@ jobs:
           if-no-files-found: warn
           # test-results/ holds the JUnit files, the runner's reports (decoded FATAL lines), and
           # target-logs/: each scenario's UART0 logs and UART1 files (the node's CAN mirror),
-          # a bridge's counters (canbridge.json) for a run on a bus, and its flash files when it
-          # failed.
+          # a bridge's counters (canbridge.json) for a run on a bus, the flasher's report
+          # (flash_report.json) and the inbound byte rate (inbound_rate.json, also in the step's
+          # log) for the update over it, and its flash files when it failed.
           path: |
             build/cm3/test-results/
             build/analysis-cm3/*.log

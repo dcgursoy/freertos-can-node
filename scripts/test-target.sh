@@ -36,20 +36,25 @@
 #     A built in tests/cm3 (<build>/test-node) that clears the receive flag after its reads stalls
 #     the link, node A does not), node A on a UDP bus through the CAN bridge
 #     (tests/target/test_bridged_telemetry_cm3.py: its telemetry read off the bus is UART1's stream,
-#     none lost across a pause of the bridge's reader; the harness's repeat of a bridged run after a
-#     host-load watchdog start, checked with fakes in tests/target/test_bridged_repeat_cm3.py), and
-#     the node scenarios (the node linked for slot A and for slot B, <build>/node: node A adopted
-#     for 40 s across the tick wrap, its CAN frames read back from the UART1 mirror and decoded with
-#     the DBC and E2E, its stacks read by the node and from the stopped guest; node B staged and
-#     confirmed; a faulting trial rolled back behind node A). Serially, because QEMU runs without
-#     -icount: a loaded host can let a watchdog expire (the tests say "host load?" when one does
-#     unexpectedly).
+#     none lost across a pause of the bridge's reader), an update over that bus
+#     (tests/target/test_update_cm3.py: the host's flasher with --slow-link downloads node B into
+#     slot B, the ECUReset starts it as the trial, which is confirmed (by the flasher's routine or
+#     its own window), the next power-on starts it confirmed; the transfer's inbound byte rate
+#     printed, never asserted), the harness's repeat of a bridged run after a host-load watchdog
+#     start or after a flasher step failed by a stall of the host (checked with fakes in
+#     tests/target/test_bridged_repeat_cm3.py), and the node scenarios (the node linked for slot A
+#     and for slot B, <build>/node: node A adopted for 40 s across the tick wrap, its CAN frames
+#     read back from the UART1 mirror and decoded with the DBC and E2E, its stacks read by the node
+#     and from the stopped guest; node B staged and confirmed; a faulting trial rolled back behind
+#     node A). Serially, because QEMU runs without -icount: a loaded host can let a watchdog expire
+#     (the tests say "host load?" when one does unexpectedly).
 #
 # Reports in <build>/test-results/: ctest-cm3.xml and pytest-target.xml (JUnit); per unit-test
 # program the QEMU command line, the program's output and the runner's report in cm3-runs/; per
 # boot or node scenario the UART0 log and the UART1 file (the node's CAN mirror) of every QEMU run
-# in target-logs/<test>/, with the bridge's counters (canbridge.json) for a run on a bus (and the
-# flash files, if the test failed).
+# in target-logs/<test>/, with the bridge's counters (canbridge.json) for a run on a bus, the
+# flasher's report (flash_report.json) and the inbound rate (inbound_rate.json) for the update
+# over it (and the flash files, if the test failed).
 #
 # Without the cross toolchain, newlib for it or QEMU the script says so and exits 0; with
 # FCN_REQUIRE_TARGET=1 (CI's target job) it fails instead. The same holds for pytest and the

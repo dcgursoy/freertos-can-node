@@ -890,12 +890,15 @@ and one in the factory state is not adopted
 `bad_vector_table:reset` (the case "linked for slot B" of
 `test_factory_refuses_an_image_the_bootloader_cannot_start_from_slot_a`, and
 `test_stage_refuses_an_image_linked_for_the_other_slot_before_writing`, in
-[test_flash_target.py](../tests/python/test_flash_target.py)). Two parts stay open. The node's
+[test_flash_target.py](../tests/python/test_flash_target.py)). One part stays open. The node's
 own slot writer still accepts such an image, since it validates with lib/bootimg alone (the
 `bootimg_init` of `flash_task` in [app/app.c](../app/app.c)), so a download of the wrong build would
-complete and be rejected at the next start. And no tester sends an image to the Cortex-M3:
-QEMU's AN385 has no CAN controller, the node runs without a bus ([target.md](target.md#the-can-stand-in-and-its-uart1-mirror)), and
-a download over a bus to the target is left to a later, optional milestone.
+complete and be rejected at the next start. A tester does send an image to the Cortex-M3: QEMU's
+AN385 has no CAN controller, but the node is on a UDP bus through UART1 and the host's CAN bridge
+([target.md](target.md#the-can-stand-in-and-its-uart1-mirror)), and
+[test_update_cm3.py](../tests/target/test_update_cm3.py) downloads node B over it with the host's
+flasher, given the image linked for each slot (`--slot-a/--slot-b`), so there the flasher's check
+of the linked slot, not the node, refuses an image linked for the other slot.
 
 All calls on one boot_t, and on the writers that use it, come from one task: nothing locks.
 
