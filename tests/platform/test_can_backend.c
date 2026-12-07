@@ -195,15 +195,107 @@ static void test_udp_decoding_rejects_everything_that_is_not_a_frame(void)
                                   "non-zero padding");
     }
 
-    (void)memcpy(bad, good, sizeof(good));
-    bad[8U + 4U] = 0x55U; /* a data byte beyond the length of 4 */
-    TEST_ASSERT_FALSE_MESSAGE(can_udp_decode(bad, CAN_UDP_DATAGRAM_LEN, &decoded),
-                              "data beyond the length");
+    /* Every data byte beyond the length of 4, up to the last byte of the datagram. */
+    for (size_t data = 4U; data < CAN_MAX_DLC; data++) {
+        (void)memcpy(bad, good, sizeof(good));
+        bad[8U + data] = 0x55U;
+        TEST_ASSERT_FALSE_MESSAGE(can_udp_decode(bad, CAN_UDP_DATAGRAM_LEN, &decoded),
+                                  "data beyond the length");
+    }
 
     (void)memcpy(bad, good, sizeof(good));
     bad[3] |= 0x40U; /* remote request, but the data bytes are still there */
     TEST_ASSERT_FALSE_MESSAGE(can_udp_decode(bad, CAN_UDP_DATAGRAM_LEN, &decoded),
                               "remote frame with data");
+
+    /* A remote frame of DLC 8 has a length byte of 8 but no data: its last byte, too, has to
+     * be zero. */
+    const can_frame_t remote = make_frame(0x7FFU, CAN_FLAG_RTR, 8U, 0U);
+
+    can_udp_encode(&remote, bad);
+    TEST_ASSERT_TRUE(can_udp_decode(bad, CAN_UDP_DATAGRAM_LEN, &decoded));
+    bad[CAN_UDP_DATAGRAM_LEN - 1U] = 0x01U;
+    TEST_ASSERT_FALSE_MESSAGE(can_udp_decode(bad, CAN_UDP_DATAGRAM_LEN, &decoded),
+                              "remote frame with data in its last byte");
+}
+
+static void test_udp_encoding_keeps_29_bits_of_the_identifier(void)
+{
+    /* Bits 29..31 of can_id are flags. They come from the frame's flags only: identifier bits
+     * above the 29 never reach them, so they can neither mark an error frame (which every
+     * receiver drops) nor turn a base frame into a remote or an extended one. */
+    const struct {
+        uint32_t id;
+        uint8_t flags;
+        uint32_t can_id;
+    } cases[] = {{0xFFFFFFFFU, 0U, 0x1FFFFFFFU},
+                 {0xFFFFFFFFU, CAN_FLAG_EXT, 0x9FFFFFFFU},
+                 {0xE0000123U, CAN_FLAG_RTR, 0x40000123U},
+                 {0x20000123U, CAN_FLAG_EXT, 0x80000123U}};
+
+    for (size_t i = 0U; i < (sizeof(cases) / sizeof(cases[0])); i++) {
+        const can_frame_t frame = make_frame(cases[i].id, cases[i].flags, 1U, 0x5AU);
+        uint8_t datagram[CAN_UDP_DATAGRAM_LEN];
+
+        can_udp_encode(&frame, datagram);
+        const uint32_t can_id = (uint32_t)datagram[0] | ((uint32_t)datagram[1] << 8U) |
+                                ((uint32_t)datagram[2] << 16U) | ((uint32_t)datagram[3] << 24U);
+
+        TEST_ASSERT_EQUAL_HEX32(cases[i].can_id, can_id);
+        TEST_ASSERT_EQUAL_UINT8(1U, datagram[4]);
+    }
+
+    /* What arrives is the identifier masked to 29 bits, as an extended frame. */
+    const can_frame_t frame = make_frame(0x20000123U, CAN_FLAG_EXT, 1U, 0x5AU);
+    uint8_t datagram[CAN_UDP_DATAGRAM_LEN];
+    can_frame_t decoded;
+
+    can_udp_encode(&frame, datagram);
+    TEST_ASSERT_TRUE(can_udp_decode(datagram, sizeof(datagram), &decoded));
+    TEST_ASSERT_EQUAL_HEX32(0x123U, decoded.id);
+    TEST_ASSERT_EQUAL_HEX8(CAN_FLAG_EXT, decoded.flags);
+}
+
+static void test_udp_encoding_clamps_a_length_above_8(void)
+{
+    /* The controller never hands the backend a DLC above 8, but the encoding must not depend on
+     * that: it writes a length of 8 and 8 data bytes, never more (the bytes after the datagram
+     * are a guard), so the frame stays one that every receiver takes. */
+    struct {
+        uint8_t datagram[CAN_UDP_DATAGRAM_LEN];
+        uint8_t guard[4];
+    } wire;
+    const uint8_t expected_data[CAN_UDP_DATAGRAM_LEN] = {0x23, 0x01, 0x00, 0x00, 0x08, 0x00,
+                                                         0x00, 0x00, 0x40, 0x41, 0x42, 0x43,
+                                                         0x44, 0x45, 0x46, 0x47};
+    const uint8_t expected_remote[CAN_UDP_DATAGRAM_LEN] = {0x23, 0x01, 0x00, 0x40, 0x08, 0x00,
+                                                           0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                                           0x00, 0x00, 0x00, 0x00};
+    const uint8_t guard[4] = {0xEE, 0xEE, 0xEE, 0xEE};
+    const uint8_t lengths[] = {9U, 12U, 0xFFU};
+    can_frame_t decoded;
+
+    for (size_t i = 0U; i < (sizeof(lengths) / sizeof(lengths[0])); i++) {
+        can_frame_t frame = make_frame(0x123U, 0U, CAN_MAX_DLC, 0x40U);
+
+        frame.dlc = lengths[i];
+        (void)memset(&wire, 0xEE, sizeof(wire));
+        can_udp_encode(&frame, wire.datagram);
+        TEST_ASSERT_EQUAL_HEX8_ARRAY(expected_data, wire.datagram, CAN_UDP_DATAGRAM_LEN);
+        TEST_ASSERT_EQUAL_HEX8_ARRAY(guard, wire.guard, sizeof(guard));
+        TEST_ASSERT_TRUE(can_udp_decode(wire.datagram, CAN_UDP_DATAGRAM_LEN, &decoded));
+        TEST_ASSERT_EQUAL_UINT8(CAN_MAX_DLC, decoded.dlc);
+        TEST_ASSERT_EQUAL_HEX8_ARRAY(frame.data, decoded.data, CAN_MAX_DLC);
+    }
+
+    /* A remote frame: the length is clamped as well, and there is still no data. */
+    can_frame_t remote = make_frame(0x123U, CAN_FLAG_RTR, 0U, 0U);
+
+    remote.dlc = 15U;
+    (void)memset(&wire, 0xEE, sizeof(wire));
+    can_udp_encode(&remote, wire.datagram);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected_remote, wire.datagram, CAN_UDP_DATAGRAM_LEN);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(guard, wire.guard, sizeof(guard));
 }
 
 /* ------------------------------------------------------------------------- the UDP bus */
@@ -419,6 +511,232 @@ static void test_udp_drops_datagrams_from_a_bus_port_of_another_loopback_address
     TEST_ASSERT_EQUAL_INT(0, receive_within(&node, &received, 100));
     TEST_ASSERT_EQUAL_UINT64(1U, node.rx_malformed);
     TEST_ASSERT_EQUAL_UINT64(0U, node.rx_frames);
+    node.close(&node);
+}
+
+/* A plain UDP socket bound to 127.0.0.1:port, or -1 if the port is taken. */
+static int bind_loopback(uint16_t port)
+{
+    struct sockaddr_in address;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+
+    TEST_ASSERT_TRUE(fd >= 0);
+    (void)memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    if (bind(fd, (const struct sockaddr *)&address, sizeof(address)) != 0) {
+        (void)close(fd);
+        fd = -1;
+    }
+
+    return fd;
+}
+
+/* Send a frame's datagram from a plain socket to 127.0.0.1:port. */
+static void send_from(int fd, uint16_t port, const can_frame_t *frame)
+{
+    uint8_t datagram[CAN_UDP_DATAGRAM_LEN];
+    struct sockaddr_in to;
+
+    can_udp_encode(frame, datagram);
+    (void)memset(&to, 0, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_port = htons(port);
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    TEST_ASSERT_EQUAL_INT(
+        (int)sizeof(datagram),
+        (int)sendto(fd, datagram, sizeof(datagram), 0, (const struct sockaddr *)&to, sizeof(to)));
+}
+
+static void test_udp_drops_datagrams_from_the_ports_next_to_the_bus(void)
+{
+    /* base-1 and base+16 are on 127.0.0.1, one port away from the bus: the last slot of the
+     * bus below and the first slot of the bus above, not slots of this one. */
+    const can_frame_t from_below = make_frame(0x325U, 0U, 2U, 0x7AU);
+    const can_frame_t from_above = make_frame(0x326U, 0U, 2U, 0x7BU);
+    const can_frame_t from_last_slot = make_frame(0x327U, 0U, 2U, 0x7CU);
+    uint16_t base = 0U;
+    int below = -1;
+    int above = -1;
+    can_backend_t node;
+    can_frame_t received = {0};
+
+    /* The neighbouring ports are in the blocks of other tests, which may hold them; then the
+     * test takes another block. */
+    for (int tries = 0; (tries < 20) && (above < 0); tries++) {
+        base = test_bus_fresh_base_port();
+        below = bind_loopback((uint16_t)(base - 1U));
+        above = bind_loopback((uint16_t)(base + CAN_UDP_SLOTS));
+
+        if ((below < 0) || (above < 0)) {
+            if (below >= 0) {
+                (void)close(below);
+            }
+
+            if (above >= 0) {
+                (void)close(above);
+            }
+
+            below = -1;
+            above = -1;
+        }
+    }
+
+    TEST_ASSERT_TRUE_MESSAGE(above >= 0, "no free block of UDP ports with free neighbours");
+    TEST_ASSERT_TRUE_MESSAGE(can_backend_udp_open(&node, base, s_error, sizeof(s_error)), s_error);
+    TEST_ASSERT_EQUAL_UINT16(base, node.udp_own_port);
+
+    const int last_slot = bind_loopback((uint16_t)(base + CAN_UDP_SLOTS - 1U));
+
+    TEST_ASSERT_TRUE(last_slot >= 0);
+
+    /* On the loopback interface a datagram is queued at the receiver before sendto() returns,
+     * so the frame from the last slot, sent third, is the first one the node may take. */
+    send_from(above, base, &from_above);
+    send_from(below, base, &from_below);
+    send_from(last_slot, base, &from_last_slot);
+    (void)close(above);
+    (void)close(below);
+    (void)close(last_slot);
+
+    TEST_ASSERT_EQUAL_INT(1, receive_within(&node, &received, RECEIVE_TIMEOUT_MS));
+    assert_frames_equal(&from_last_slot, &received);
+    TEST_ASSERT_EQUAL_INT(0, node.recv(&node, &received));
+    TEST_ASSERT_EQUAL_UINT64(2U, node.rx_malformed);
+    TEST_ASSERT_EQUAL_UINT64(1U, node.rx_frames);
+    node.close(&node);
+}
+
+static void test_a_udp_frame_goes_once_to_each_of_the_other_fifteen_slots(void)
+{
+    /* Plain sockets in all slots but one, the first and the last among them; the participant
+     * takes the free slot between them. */
+    enum { OWN_SLOT = 5 };
+    const uint16_t base = test_bus_fresh_base_port();
+    const can_frame_t frame = make_frame(0x124U, 0U, 3U, 0x11U);
+    uint8_t expected[CAN_UDP_DATAGRAM_LEN];
+    int listeners[CAN_UDP_SLOTS];
+    can_backend_t node;
+    can_frame_t received = {0};
+
+    for (uint16_t slot = 0U; slot < (uint16_t)OWN_SLOT; slot++) {
+        listeners[slot] = bind_loopback((uint16_t)(base + slot));
+        TEST_ASSERT_TRUE(listeners[slot] >= 0);
+    }
+
+    TEST_ASSERT_TRUE_MESSAGE(can_backend_udp_open(&node, base, s_error, sizeof(s_error)), s_error);
+    TEST_ASSERT_EQUAL_UINT16(base + OWN_SLOT, node.udp_own_port);
+    listeners[OWN_SLOT] = -1;
+
+    for (uint16_t slot = (uint16_t)(OWN_SLOT + 1); slot < CAN_UDP_SLOTS; slot++) {
+        listeners[slot] = bind_loopback((uint16_t)(base + slot));
+        TEST_ASSERT_TRUE(listeners[slot] >= 0);
+    }
+
+    can_udp_encode(&frame, expected);
+    TEST_ASSERT_TRUE(node.send(&node, &frame));
+
+    for (uint16_t slot = 0U; slot < CAN_UDP_SLOTS; slot++) {
+        if (slot != (uint16_t)OWN_SLOT) {
+            struct pollfd ready = {.fd = listeners[slot], .events = POLLIN, .revents = 0};
+            uint8_t datagram[CAN_UDP_DATAGRAM_LEN + 1U];
+            struct sockaddr_in from;
+            socklen_t from_len = sizeof(from);
+            char message[32];
+
+            (void)snprintf(message, sizeof(message), "slot %u", (unsigned int)slot);
+            (void)memset(&from, 0, sizeof(from));
+            TEST_ASSERT_EQUAL_INT_MESSAGE(1, poll(&ready, 1U, RECEIVE_TIMEOUT_MS), message);
+            TEST_ASSERT_EQUAL_INT_MESSAGE((int)CAN_UDP_DATAGRAM_LEN,
+                                          (int)recvfrom(listeners[slot], datagram, sizeof(datagram),
+                                                        MSG_DONTWAIT, (struct sockaddr *)&from,
+                                                        &from_len),
+                                          message);
+            TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expected, datagram, CAN_UDP_DATAGRAM_LEN, message);
+            TEST_ASSERT_EQUAL_HEX32_MESSAGE(INADDR_LOOPBACK, ntohl(from.sin_addr.s_addr), message);
+            TEST_ASSERT_EQUAL_UINT16_MESSAGE(base + OWN_SLOT, ntohs(from.sin_port), message);
+
+            /* One datagram per slot, not two. */
+            TEST_ASSERT_EQUAL_INT_MESSAGE(
+                -1, (int)recv(listeners[slot], datagram, sizeof(datagram), MSG_DONTWAIT), message);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(EAGAIN, errno, message);
+            (void)close(listeners[slot]);
+        }
+    }
+
+    TEST_ASSERT_EQUAL_UINT64(1U, node.tx_frames);
+    TEST_ASSERT_EQUAL_UINT64(0U, node.tx_failed);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, receive_within(&node, &received, 50), "it heard itself");
+    node.close(&node);
+}
+
+static void test_close_makes_rx_overflow_final(void)
+{
+    /* The node writes its statistics after it has closed its backend, and the kernel's drops
+     * since the last refresh belong in them. Nothing here refreshes but close(). */
+    enum { SENT = 20000 };
+    const uint16_t base = test_bus_fresh_base_port();
+    const can_frame_t frame = make_frame(0x301U, 0U, 1U, 0x01U);
+    can_backend_t sender;
+    can_backend_t receiver;
+    can_frame_t received = {0};
+    uint32_t arrived = 0U;
+
+    TEST_ASSERT_TRUE_MESSAGE(can_backend_udp_open(&sender, base, s_error, sizeof(s_error)),
+                             s_error);
+    TEST_ASSERT_TRUE_MESSAGE(can_backend_udp_open(&receiver, base, s_error, sizeof(s_error)),
+                             s_error);
+
+    for (uint32_t n = 0U; n < (uint32_t)SENT; n++) {
+        TEST_ASSERT_TRUE(sender.send(&sender, &frame));
+    }
+
+    while (receiver.recv(&receiver, &received) == 1) {
+        arrived++;
+    }
+
+    receiver.close(&receiver);
+    TEST_ASSERT_EQUAL_INT(-1, receiver.fd);
+    TEST_ASSERT_TRUE_MESSAGE(receiver.rx_overflow > 0U,
+                             "no drops counted: close() did not refresh rx_overflow, or 20,000 "
+                             "unread frames fitted the buffer");
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)SENT, (uint64_t)arrived + receiver.rx_overflow);
+    sender.close(&sender);
+}
+
+static void test_a_udp_participant_asks_for_a_large_receive_buffer(void)
+{
+    /* The kernel caps the request at net.core.rmem_max and doubles what it grants (socket(7)).
+     * On a stock system rmem_max equals the default size, so a participant that did not ask
+     * would hold half as many frames before the kernel dropped them. */
+    FILE *file = fopen("/proc/sys/net/core/rmem_max", "r");
+    char line[32];
+    unsigned long rmem_max = 0UL;
+    can_backend_t node;
+    int granted = 0;
+    socklen_t granted_len = sizeof(granted);
+
+    if (file != NULL) {
+        if (fgets(line, (int)sizeof(line), file) != NULL) {
+            rmem_max = strtoul(line, NULL, 10);
+        }
+
+        (void)fclose(file);
+    }
+
+    if (rmem_max == 0UL) {
+        TEST_IGNORE_MESSAGE("net.core.rmem_max cannot be read here");
+    }
+
+    const unsigned long asked = (unsigned long)CAN_UDP_RECEIVE_BUFFER_BYTES;
+    const unsigned long expected = 2UL * ((asked < rmem_max) ? asked : rmem_max);
+
+    TEST_ASSERT_TRUE_MESSAGE(
+        can_backend_udp_open(&node, test_bus_fresh_base_port(), s_error, sizeof(s_error)), s_error);
+    TEST_ASSERT_EQUAL_INT(0, getsockopt(node.fd, SOL_SOCKET, SO_RCVBUF, &granted, &granted_len));
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)expected, (uint64_t)granted);
     node.close(&node);
 }
 
@@ -708,12 +1026,18 @@ int main(void)
     RUN_TEST(test_udp_datagram_has_the_documented_layout);
     RUN_TEST(test_udp_decoding_restores_what_was_encoded);
     RUN_TEST(test_udp_decoding_rejects_everything_that_is_not_a_frame);
+    RUN_TEST(test_udp_encoding_keeps_29_bits_of_the_identifier);
+    RUN_TEST(test_udp_encoding_clamps_a_length_above_8);
     RUN_TEST(test_three_udp_participants_hear_each_other_but_not_themselves);
+    RUN_TEST(test_a_udp_frame_goes_once_to_each_of_the_other_fifteen_slots);
     RUN_TEST(test_a_burst_arrives_complete_and_in_order);
     RUN_TEST(test_frames_that_do_not_fit_the_socket_buffer_are_dropped_and_counted);
+    RUN_TEST(test_close_makes_rx_overflow_final);
+    RUN_TEST(test_a_udp_participant_asks_for_a_large_receive_buffer);
     RUN_TEST(test_a_seventeenth_udp_participant_is_refused_and_a_freed_slot_is_reused);
     RUN_TEST(test_udp_drops_datagrams_that_do_not_come_from_the_bus);
     RUN_TEST(test_udp_drops_datagrams_from_a_bus_port_of_another_loopback_address);
+    RUN_TEST(test_udp_drops_datagrams_from_the_ports_next_to_the_bus);
     RUN_TEST(test_a_send_and_a_receive_the_socket_refuses_are_counted_with_their_error);
     RUN_TEST(test_transport_specifications_are_taken_apart);
     RUN_TEST(test_backend_specification_strings);

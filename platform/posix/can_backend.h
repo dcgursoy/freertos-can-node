@@ -51,6 +51,13 @@
 #define CAN_UDP_DATAGRAM_LEN 16U
 #define CAN_UDP_DEFAULT_PORT 29500U
 
+/* What a UDP participant asks of the kernel for its receive buffer. The kernel grants at most
+ * net.core.rmem_max, which on a stock system is far less than this (room for a few hundred
+ * frames). The controller thread reads promptly, so that is enough for a bus that is paced at
+ * its bit rate, and whatever the kernel has to drop is counted (can_backend_refresh_counters).
+ * Public so that the test can check that the request is made. */
+#define CAN_UDP_RECEIVE_BUFFER_BYTES (4 * 1024 * 1024)
+
 typedef struct can_backend can_backend_t;
 
 struct can_backend {

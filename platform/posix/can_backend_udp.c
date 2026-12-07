@@ -15,12 +15,6 @@
 #define UDP_RTR_FLAG 0x40000000U
 #define UDP_EFF_FLAG 0x80000000U
 
-/* Asked of the kernel for the receive buffer. The kernel grants at most net.core.rmem_max,
- * which on a stock system is far less than this (room for a few hundred frames). The
- * controller thread reads promptly, so that is enough for a bus that is paced at its bit
- * rate, and whatever the kernel has to drop is counted (can_backend_refresh_counters). */
-#define UDP_RECEIVE_BUFFER_BYTES (4 * 1024 * 1024)
-
 void can_udp_encode(const can_frame_t *frame, uint8_t datagram[CAN_UDP_DATAGRAM_LEN])
 {
     uint32_t can_id = frame->id & UDP_ID_MASK;
@@ -186,7 +180,7 @@ static void udp_close(can_backend_t *self)
 
 bool can_backend_udp_open(can_backend_t *backend, uint16_t base_port, char *error, size_t error_len)
 {
-    const int receive_buffer = UDP_RECEIVE_BUFFER_BYTES;
+    const int receive_buffer = CAN_UDP_RECEIVE_BUFFER_BYTES;
     int fd;
 
     /* A bus is the ports B .. B+15, so the last possible base port is 65520. */
