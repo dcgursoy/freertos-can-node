@@ -991,6 +991,26 @@ static void test_a_wrong_hang_command_is_refused(void)
     EXPECT_TIMED_OK("k9 sensor.hang off", "k9 ok hang=off");
 }
 
+/* A start begins the model from the beginning, and that includes a front end that does not
+ * hang: a hang that outlived the start would hold the first read after it. */
+static void test_a_new_start_ends_a_hang(void)
+{
+    static const char *const modes[] = {"on", "spin"};
+    char request[48];
+    char status[POSIX_SIM_MAX_DATAGRAM];
+
+    for (size_t i = 0U; i < (sizeof(modes) / sizeof(modes[0])); i++) {
+        (void)snprintf(request, sizeof(request), "m1 sensor.hang %s", modes[i]);
+        EXPECT_PREFIX(request, "m1 ok hang=");
+        start(SEED);
+        (void)snprintf(status, sizeof(status), "%s", exchange("m2 sensor.status"));
+        /* End the hang before the verdict, so that a failure leaves none to block the reads
+         * of the tests after this one. */
+        (void)exchange("m3 sensor.hang off");
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(status, " hang=off hung=0"), modes[i]);
+    }
+}
+
 /* ------------------------------------------------------------------- from another thread */
 
 static atomic_bool s_serving;
@@ -1156,6 +1176,7 @@ int main(void)
     RUN_TEST(test_without_a_wait_function_a_hang_still_holds_the_read);
     RUN_TEST(test_the_hang_and_the_offline_state_are_independent);
     RUN_TEST(test_a_wrong_hang_command_is_refused);
+    RUN_TEST(test_a_new_start_ends_a_hang);
     RUN_TEST(test_commands_from_another_thread_reach_the_reader);
 
     (void)close(s_client);

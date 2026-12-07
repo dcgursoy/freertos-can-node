@@ -150,6 +150,19 @@ static void test_an_unknown_command_is_an_error_and_reaches_no_handler(void)
     TEST_ASSERT_EQUAL_UINT(0U, s_handler_calls);
 }
 
+/* A command belongs to a prefix only if it begins with the whole prefix, its dot included. A
+ * command that differs only in the dot, or that stops before it, reaches no handler: the bare
+ * "demo" would hand the handler a verb that starts past the end of the command. */
+static void test_a_command_has_to_begin_with_the_whole_prefix_and_its_dot(void)
+{
+    TEST_ASSERT_EQUAL_STRING("p1 err unknown command 'demoXecho'",
+                             exchange_text("p1 demoXecho hi"));
+    TEST_ASSERT_EQUAL_STRING("p2 err unknown command 'demos.echo'",
+                             exchange_text("p2 demos.echo hi"));
+    TEST_ASSERT_EQUAL_STRING("p3 err unknown command 'demo'", exchange_text("p3 demo"));
+    TEST_ASSERT_EQUAL_UINT(0U, s_handler_calls);
+}
+
 static void test_requests_that_are_not_token_and_command_are_refused(void)
 {
     char long_token[80];
@@ -259,6 +272,36 @@ static void test_serving_with_nothing_waiting_does_nothing(void)
     TEST_ASSERT_NULL(receive_reply());
 }
 
+/* The socket can break the node on purpose, so only this machine may reach it: it is bound to
+ * 127.0.0.1, not to every interface. Seen from here, a socket bound to every interface also
+ * takes what is sent to any other local address, such as 127.0.0.2 (on Linux all of
+ * 127.0.0.0/8 is local); this one must not. */
+static void test_the_socket_is_bound_to_127_0_0_1_only(void)
+{
+    struct sockaddr_in bound;
+    struct sockaddr_in to;
+    socklen_t len = sizeof(bound);
+    const char *const request = "w1 ping";
+
+    (void)memset(&bound, 0, sizeof(bound));
+    TEST_ASSERT_EQUAL_INT(0, getsockname(posix_sim_fd(), (struct sockaddr *)&bound, &len));
+    TEST_ASSERT_EQUAL_HEX32(INADDR_LOOPBACK, ntohl(bound.sin_addr.s_addr));
+    TEST_ASSERT_EQUAL_UINT16(s_port, ntohs(bound.sin_port));
+
+    (void)memset(&to, 0, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_port = htons(s_port);
+    to.sin_addr.s_addr = htonl(0x7F000002U); /* 127.0.0.2 */
+    TEST_ASSERT_EQUAL_INT((int)strlen(request),
+                          (int)sendto(s_client, request, strlen(request), 0,
+                                      (const struct sockaddr *)&to, sizeof(to)));
+    posix_sim_service();
+    TEST_ASSERT_NULL(receive_reply());
+
+    /* The socket itself still serves 127.0.0.1. */
+    TEST_ASSERT_EQUAL_STRING_LEN("w2 ok pid=", exchange_text("w2 ping"), 10U);
+}
+
 static bool other_handler(const char *verb, const char *args, char *reply, size_t reply_len)
 {
     (void)verb;
@@ -344,6 +387,7 @@ int main(void)
     RUN_TEST(test_a_reply_without_values_is_just_ok);
     RUN_TEST(test_a_failing_handler_produces_an_error_reply_with_its_message);
     RUN_TEST(test_an_unknown_command_is_an_error_and_reaches_no_handler);
+    RUN_TEST(test_a_command_has_to_begin_with_the_whole_prefix_and_its_dot);
     RUN_TEST(test_requests_that_are_not_token_and_command_are_refused);
     RUN_TEST(test_a_token_of_31_characters_comes_back_and_one_of_32_is_refused);
     RUN_TEST(test_the_longest_token_with_the_longest_reply_fits_one_datagram);
@@ -351,6 +395,7 @@ int main(void)
     RUN_TEST(test_an_oversized_request_is_cut_and_still_answered);
     RUN_TEST(test_every_waiting_request_is_served_in_one_call_in_order);
     RUN_TEST(test_serving_with_nothing_waiting_does_nothing);
+    RUN_TEST(test_the_socket_is_bound_to_127_0_0_1_only);
     RUN_TEST(test_the_port_is_taken_while_the_socket_is_open);
     RUN_TEST(test_registering_a_prefix_again_replaces_its_handler);
 

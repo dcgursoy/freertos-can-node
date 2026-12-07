@@ -26,6 +26,9 @@
  *                                      task runs at once, not at the next tick
  *   irq-lines <mode>                   several lines and contexts, raised singly and together;
  *                                      lines without an ISR or out of range do nothing
+ *   irq-entry <rounds>                 the interrupt handler is entered with the tick blocked:
+ *                                      a tick pending with the interrupt is taken after the
+ *                                      ISR, not on top of the handler
  *   stack                              stack painting measures real depth: each task's start
  *                                      and peak agree with what the task measures itself;
  *                                      plat_stack_task() gives each task its entry of
@@ -1901,6 +1904,150 @@ static int cmd_irq_lines(irq_test_mode_t mode)
     return status;
 }
 
+/* ---------------------------------------------------------------------------- irq-entry */
+
+/*
+ * The interrupt handler is entered with every signal blocked (its sa_mask), as the port's tick
+ * handler is, and not only once it has reached vPortEnterCritical(). In between, a tick that
+ * is not blocked would be taken on top of the handler before its first instruction: the
+ * port's tick handler may switch context there, with the interrupt handler's frame parked
+ * underneath, and the tick hook's safety net serves the line before the signal handler does.
+ *
+ * Each round makes both signals pending on the task's thread at the moment it unblocks them.
+ * Inside a critical section the task raises the line, which sends SIGUSR2 to the process,
+ * sends SIGUSR2 to its own thread as well, and waits until the tick (SIGALRM, which the port
+ * sends to the thread of the running task) is pending too. Linux takes a signal sent to the
+ * thread before one sent to the process, and of those the lowest number first (from general
+ * knowledge of its signal delivery), so the frame of the interrupt handler (SIGUSR2, 12) is
+ * set up before the tick's (SIGALRM, 14). From there its mask decides: with the tick blocked,
+ * the ISR runs before the tick, at the tick count the task read inside the critical section,
+ * and the signal handler serves the line; without, the kernel sets up the tick's frame at once
+ * on top of it, and the ISR sees a later count, called from the tick hook. That order does not
+ * depend on how the host runs the process. Only the wait for the tick does: a round in which
+ * no tick became pending within ENTRY_WAIT_NS is a timing miss (75).
+ */
+#define ENTRY_WAIT_NS 1000000000ULL
+
+static uint32_t s_entry_rounds = 20U;
+static uint32_t s_entry_done;        /* rounds the task completed */
+static uint32_t s_entry_no_tick;     /* rounds in which the tick did not become pending */
+static uint32_t s_entry_wrong_calls; /* rounds without exactly one ISR call */
+static uint32_t s_entry_tick_first;  /* rounds in which a tick was taken before the ISR ran */
+static _Atomic uint32_t s_entry_isr_calls;
+static _Atomic uint64_t s_entry_isr_tick;
+
+/* NOLINTNEXTLINE(readability-non-const-parameter): the type posix_irq_attach() takes */
+static void entry_isr(void *context, BaseType_t *woken)
+{
+    (void)context;
+    (void)woken;
+    atomic_store(&s_entry_isr_tick, (uint64_t)xTaskGetTickCountFromISR());
+    (void)atomic_fetch_add(&s_entry_isr_calls, 1U);
+}
+
+static void entry_task(void *arg)
+{
+    (void)arg;
+    plat_task_enter("entry");
+
+    for (uint32_t round = 0U; round < s_entry_rounds; round++) {
+        bool pending = false;
+
+        vTaskDelay(2U);
+
+        const uint32_t calls_before = atomic_load(&s_entry_isr_calls);
+        const uint64_t give_up_ns = plat_time_ns() + ENTRY_WAIT_NS;
+
+        taskENTER_CRITICAL();
+        posix_irq_raise(IRQ_TEST_LINE);
+        (void)pthread_kill(pthread_self(), SIGUSR2);
+
+        while (!pending && (plat_time_ns() < give_up_ns)) {
+            pending = alarm_pending_here();
+        }
+
+        const uint64_t tick = (uint64_t)xTaskGetTickCount();
+
+        taskEXIT_CRITICAL(); /* the pending signals are taken here, before it returns */
+
+        if (atomic_load(&s_entry_isr_calls) != (calls_before + 1U)) {
+            s_entry_wrong_calls++;
+        } else if (!pending) {
+            s_entry_no_tick++;
+        } else if (atomic_load(&s_entry_isr_tick) != tick) {
+            s_entry_tick_first++;
+        } else {
+            /* the ISR ran first */
+        }
+
+        s_entry_done++;
+    }
+
+    plat_end_scheduler();
+
+    for (;;) {
+    }
+}
+
+static int cmd_irq_entry(void)
+{
+    struct sigaction installed;
+    posix_irq_stats_t irq;
+    int status = EXIT_SUCCESS;
+
+    init_irq_platform(MODE_SIGNAL);
+    posix_irq_attach(IRQ_TEST_LINE, entry_isr, NULL);
+    (void)memset(&installed, 0, sizeof(installed));
+    (void)sigaction(SIGUSR2, NULL, &installed);
+    create_task(entry_task, "entry", 4U, NULL);
+    posix_platform_run();
+    posix_platform_shutdown();
+    posix_irq_get_stats(&irq);
+
+    print_report_head("irq-entry");
+    (void)printf("\"rounds\": %u, \"completed\": %u, \"without_one_isr_call\": %u, "
+                 "\"tick_not_pending\": %u, \"tick_before_the_isr\": %u, "
+                 "\"serviced_by_signal\": %llu, \"serviced_by_tick\": %llu}\n",
+                 (unsigned int)s_entry_rounds, (unsigned int)s_entry_done,
+                 (unsigned int)s_entry_wrong_calls, (unsigned int)s_entry_no_tick,
+                 (unsigned int)s_entry_tick_first, (unsigned long long)irq.serviced_by_signal,
+                 (unsigned long long)irq.serviced_by_tick);
+
+    /* The handler's mask has to hold every signal: the tick (SIGALRM) above all, and SIGUSR1,
+     * the port's other signal (it wakes the scheduler's main thread when the scheduler ends),
+     * stands for the rest. */
+    if ((sigismember(&installed.sa_mask, SIGALRM) != 1) ||
+        (sigismember(&installed.sa_mask, SIGUSR1) != 1)) {
+        (void)fprintf(stderr, "the interrupt handler's sa_mask leaves SIGALRM or SIGUSR1 open\n");
+        status = EXIT_FAILURE;
+    }
+
+    if ((s_entry_done != s_entry_rounds) || (s_entry_wrong_calls != 0U) ||
+        (s_entry_tick_first != 0U) || (irq.serviced_by_tick != 0U) ||
+        (irq.serviced_by_signal != (uint64_t)s_entry_rounds)) {
+        (void)fprintf(stderr,
+                      "%u of %u rounds completed: %u without exactly one ISR call, %u with a "
+                      "tick taken before the ISR; %llu dispatch passes by the signal handler "
+                      "(expected %u), %llu by the tick hook (expected 0)\n",
+                      (unsigned int)s_entry_done, (unsigned int)s_entry_rounds,
+                      (unsigned int)s_entry_wrong_calls, (unsigned int)s_entry_tick_first,
+                      (unsigned long long)irq.serviced_by_signal, (unsigned int)s_entry_rounds,
+                      (unsigned long long)irq.serviced_by_tick);
+        status = EXIT_FAILURE;
+    } else if (s_entry_no_tick != 0U) {
+        (void)fprintf(stderr,
+                      "in %u of %u rounds no tick became pending within %llu ms: the host did "
+                      "not run the tick thread\n",
+                      (unsigned int)s_entry_no_tick, (unsigned int)s_entry_rounds,
+                      (unsigned long long)(ENTRY_WAIT_NS / 1000000ULL));
+        status = worse(status, TIMING_MISSED);
+    } else {
+        /* every round: the ISR before the tick, served by the signal handler */
+    }
+
+    return status;
+}
+
 /* -------------------------------------------------------------------------------- stack */
 
 /*
@@ -2799,6 +2946,7 @@ static int usage(void)
                   "       plat_selftest irq <mode> <period_us, 0: storm> <seconds> <load 0|1>\n"
                   "       plat_selftest irq-rounds <mode> <rounds>\n"
                   "       plat_selftest irq-lines <mode>\n"
+                  "       plat_selftest irq-entry <rounds, at least 1>\n"
                   "       plat_selftest log <path> | log-preempt <path> | reset-log <path>\n"
                   "       plat_selftest stack | assert | malloc-fail | stack-overflow | reset |\n"
                   "                     guard | run | --version\n"
@@ -2874,6 +3022,16 @@ int main(int argc, char **argv)
 
     if ((strcmp(command, "irq-lines") == 0) && (argc == 3) && parse_irq_mode(argv[2], &mode)) {
         return cmd_irq_lines(mode);
+    }
+
+    if ((strcmp(command, "irq-entry") == 0) && (argc == 3)) {
+        s_entry_rounds = (uint32_t)strtoul(argv[2], NULL, 10);
+
+        if (s_entry_rounds == 0U) {
+            return usage();
+        }
+
+        return cmd_irq_entry();
     }
 
     if (strcmp(command, "stack") == 0) {

@@ -21,8 +21,9 @@
 
 /**
  * Start the model from the beginning: every channel follows the model, the front end is on
- * line, every read counter is 0, and the noise comes from `seed` (any value; the same seed
- * gives the same readings). Registers the "sensor." commands with simulation control.
+ * line and does not hang, every read counter is 0, and the noise comes from `seed` (any
+ * value; the same seed gives the same readings). Registers the "sensor." commands with
+ * simulation control.
  *
  * Call before the thread that serves simulation control starts (posix_sim_register()), and
  * before the first read. Calling it again is allowed while neither thread uses the model, as

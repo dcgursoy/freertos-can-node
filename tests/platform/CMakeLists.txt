@@ -247,6 +247,11 @@ fcn_add_platform_test(irq_rounds_poll STATUS 0 LABELS platform timing ARGS irq-r
 fcn_add_platform_test(irq_lines_signal STATUS 0 LABELS platform ARGS irq-lines signal)
 fcn_add_platform_test(irq_lines_poll STATUS 0 LABELS platform ARGS irq-lines poll)
 
+# The interrupt handler is entered with the tick blocked: a tick pending with the interrupt is
+# taken after the ISR, not on top of the handler. Linux fixes the order of the two signals;
+# "timing" only because a host that runs no tick within a second is status 75.
+fcn_add_platform_test(irq_entry STATUS 0 LABELS platform timing ARGS irq-entry 20)
+
 fcn_add_platform_test(stack STATUS 0 LABELS platform ARGS stack)
 # Both log tests arm the shutdown guard: producers stuck in the log sink end the run with
 # status 70 about 5 s later. A ring damaged by two producers at once can also hang the logger

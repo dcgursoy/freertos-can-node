@@ -256,6 +256,30 @@ static void test_a_wrong_health_command_is_refused_and_changes_nothing(void)
     expect_timed_ok("e9 health.hold  on ", "e9 ok hold=on");
 }
 
+/* The handlers copy the argument into a buffer of 8 characters (ARG_CHARS in posix_job.c)
+ * with its terminating zero, so 7 characters are the most that fit; 8 have to be refused
+ * before the copy. No mode name is that long, so an argument of 8 characters is refused either
+ * way, and the reply cannot show a copy that writes its zero one byte past the buffer: the
+ * AddressSanitizer build (scripts/test-unit.sh asan, run by CI) reports that write. */
+static void test_an_argument_of_7_or_8_characters_is_refused_and_changes_nothing(void)
+{
+    TEST_ASSERT_EQUAL_STRING("f1 err usage: process.hang on|spin|off",
+                             exchange("f1 process.hang spinspi"));
+    TEST_ASSERT_EQUAL_STRING("f2 err usage: process.hang on|spin|off",
+                             exchange("f2 process.hang spinspin"));
+    TEST_ASSERT_EQUAL_STRING("f3 err usage: process.status", exchange("f3 process.status 1234567"));
+    TEST_ASSERT_EQUAL_STRING("f4 err usage: process.status",
+                             exchange("f4 process.status 12345678"));
+    TEST_ASSERT_EQUAL_STRING("f5 err usage: health.hold on|off",
+                             exchange("f5 health.hold offoffo"));
+    TEST_ASSERT_EQUAL_STRING("f6 err usage: health.hold on|off",
+                             exchange("f6 health.hold offoffof"));
+    TEST_ASSERT_EQUAL_STRING("f7 err usage: health.status", exchange("f7 health.status 1234567"));
+    TEST_ASSERT_EQUAL_STRING("f8 err usage: health.status", exchange("f8 health.status 12345678"));
+    TEST_ASSERT_EQUAL_STRING("f9 ok hang=off hung=0 passes=0", exchange("f9 process.status"));
+    TEST_ASSERT_EQUAL_STRING("g1 ok hold=off held=0 periods=0", exchange("g1 health.status"));
+}
+
 int main(void)
 {
     struct sockaddr_in any;
@@ -292,6 +316,7 @@ int main(void)
     RUN_TEST(test_a_wrong_command_is_refused_and_changes_nothing);
     RUN_TEST(test_the_verdicts_are_held_from_on_to_off_and_every_period_is_counted);
     RUN_TEST(test_a_wrong_health_command_is_refused_and_changes_nothing);
+    RUN_TEST(test_an_argument_of_7_or_8_characters_is_refused_and_changes_nothing);
 
     (void)close(s_client);
     posix_sim_close();
