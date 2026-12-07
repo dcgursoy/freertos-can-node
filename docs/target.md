@@ -117,7 +117,9 @@ The flasher refuses such an image before its erase only when asked to (`--slot-a
 `--check-linked-slot`, [diagnostics.md](diagnostics.md#the-programming-sequence-and-the-tester)).
 That stays a limit of the node. The update over the bus of
 [test_update_cm3.py](../tests/target/test_update_cm3.py) gives the flasher both images, so its
-check runs there (see [the CAN stand-in](#the-can-stand-in-and-its-uart1-mirror)).
+check runs there (see [the CAN stand-in](#the-can-stand-in-and-its-uart1-mirror)); the same
+module's negative case gives one positional image without the option, as an operator would, and
+the node's own digest check refuses it.
 
 ## Boot and jump
 
@@ -490,8 +492,16 @@ reset), the bridge's counters, the stream on UART1 (every frame in the DBC, no b
 the flash read both ways. It prints the rate of the bytes the bridge wrote to the guest during
 the transfer, a figure of the harness on the host that runs it (QEMU un-icounted, the link's
 bytes paced by the host), never asserted: 3.1-11.8 kB/s over the transfer in 22 runs on the
-development laptop, shared with other work at a load average of 4-28 on its 8 CPUs. What these
-tests do not test: bus faults and bus off, and reception as a controller does it (the stand-in
+development laptop, shared with other work at a load average of 4-28 on its 8 CPUs. The module's
+second case, `test_a_bad_image_is_refused_at_the_check`, downloads, over the same bus but as one
+positional image without `--check-linked-slot`, an image that does not validate: the test payload
+linked for slot B with one bit of its last payload byte flipped, so that its digest breaks and its
+vector table does not. Node A erases slot B, takes the transfer and refuses the image at the check
+routine with `7F 31 72` (generalProgrammingFailure, as on the host in
+[test_download_faults.py](../tests/system/test_download_faults.py)); the flasher stops there, with
+no ECUReset, the node, watched for 5 of its seconds with no second start, still answers on the bus
+from slot A, confirmed, slot B stays WRITING in the flash, and the next power-on starts slot A. What
+these tests do not test: bus faults and bus off, and reception as a controller does it (the stand-in
 hands on what the bridge writes, at the link's rate, with no arbitration against the node's own
 frames and no error counting).
 The confirm of a trial needs CAN conditions (error active, no bus off, an acknowledged frame in
@@ -662,14 +672,16 @@ and runs every test labelled for the target, in two parts:
    B and resetting the node into the trial, the trial confirmed (by the flasher's routine or by its
    own window, whichever comes first on the host), and node B starting confirmed at the next
    power-on, with the transfer's inbound byte rate printed
-   ([test_update_cm3.py](../tests/target/test_update_cm3.py)); the harness's repeat of a bridged run
-   after a host-load watchdog start or after a flasher step failed by a stall of the host, checked
-   with fakes ([test_bridged_repeat_cm3.py](../tests/target/test_bridged_repeat_cm3.py)); and the
-   node scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror decoded
-   with the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's, nothing
-   received on UART1 without a bridge; node B staged, confirmed after its window and started
-   confirmed after a power-off; a faulting trial rolled back behind node A. The flash files are made
-   by the host's flash tool (the release preset's, which the script builds).
+   ([test_update_cm3.py](../tests/target/test_update_cm3.py)); an image that does not validate
+   refused at the check routine with `7F 31 72`, the node staying on slot A; the harness's repeat of
+   a bridged run after a host-load watchdog start or after a flasher step failed by a stall of the
+   host, checked with fakes
+   ([test_bridged_repeat_cm3.py](../tests/target/test_bridged_repeat_cm3.py)); and the node
+   scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror decoded with
+   the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's, nothing received
+   on UART1 without a bridge; node B staged, confirmed after its window and started confirmed after
+   a power-off; a faulting trial rolled back behind node A. The flash files are made by the host's
+   flash tool (the release preset's, which the script builds).
 
 A test asserts what happened, never how long it took, and waits for an outcome with a timeout far
 above what it needs. Without the cross toolchain, newlib or QEMU the script says so and exits 0;

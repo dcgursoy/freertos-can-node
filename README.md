@@ -551,7 +551,8 @@ node's times stay those of phase 6.
   ([tools/fcn_tools/canmirror.py](tools/fcn_tools/canmirror.py)). UART1 also receives: through a
   bridge to a UDP bus of the host, reception, ISO-TP and UDS run on the target
   ([tests/target/test_link_cm3.py](tests/target/test_link_cm3.py)), and so does an update over
-  the bus through the host's flasher, from the download to node B confirmed
+  the bus through the host's flasher, from the download to node B confirmed, and the refusal at
+  the check routine of an image that does not validate, the node staying on slot A
   ([tests/target/test_update_cm3.py](tests/target/test_update_cm3.py)). The stand-in makes the
   confirm's CAN conditions true by construction, so a confirm there proves the supervision part
   only.

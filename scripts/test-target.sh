@@ -40,7 +40,8 @@
 #     (tests/target/test_update_cm3.py: the host's flasher with --slow-link downloads node B into
 #     slot B, the ECUReset starts it as the trial, which is confirmed (by the flasher's routine or
 #     its own window), the next power-on starts it confirmed; the transfer's inbound byte rate
-#     printed, never asserted), the harness's repeat of a bridged run after a host-load watchdog
+#     printed, never asserted; an image that does not validate refused at the check routine, the
+#     node staying on slot A), the harness's repeat of a bridged run after a host-load watchdog
 #     start or after a flasher step failed by a stall of the host (checked with fakes in
 #     tests/target/test_bridged_repeat_cm3.py), and the node scenarios (the node linked for slot A
 #     and for slot B, <build>/node: node A adopted for 40 s across the tick wrap, its CAN frames
