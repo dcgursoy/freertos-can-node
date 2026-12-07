@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include <stdio.h>
 #include <string.h>
 
 #include "log/log.h"
@@ -117,6 +118,50 @@ static void test_overlong_tag_still_yields_one_terminated_line(void)
     TEST_ASSERT_EQUAL_UINT(1U, s_calls);
     TEST_ASSERT_EQUAL_size_t(LOG_LINE_MAX, s_len);
     TEST_ASSERT_EQUAL_CHAR('\n', s_line[LOG_LINE_MAX - 1U]);
+    /* The byte before the newline is the last tag byte that fits, not a terminator. */
+    TEST_ASSERT_EQUAL_CHAR('T', s_line[LOG_LINE_MAX - 2U]);
+    TEST_ASSERT_NULL(memchr(s_line, 0, s_len));
+}
+
+/* Around the length where the header alone fills the line, the line is the header and the
+ * message cut to LOG_LINE_MAX - 1 bytes, then the newline: no byte that fits is lost or turned
+ * into a terminator. At time 0 the header is "[     0.000000] I ", the tag and ": ", 20 bytes
+ * besides the tag, so the tags of LOG_LINE_MAX - 24 to LOG_LINE_MAX - 19 bytes leave the
+ * message "AB" room to spare, exactly its two bytes, one byte, none, and none with the header
+ * itself cut by one or two bytes. */
+static void test_a_header_that_fills_the_line_keeps_every_byte_that_fits(void)
+{
+    static const char prefix[] = "[     0.000000] I ";
+    static const char rest[] = ": AB";
+    char tag[LOG_LINE_MAX];
+    char want[2U * LOG_LINE_MAX];
+    char what[32];
+
+    for (size_t tag_len = LOG_LINE_MAX - 24U; tag_len <= (LOG_LINE_MAX - 19U); tag_len++) {
+        size_t len = 0U;
+
+        (void)memset(tag, 'T', tag_len);
+        tag[tag_len] = '\0';
+
+        /* The line as it would be without a limit, then cut to the limit and ended. */
+        (void)memcpy(&want[len], prefix, sizeof(prefix) - 1U);
+        len += sizeof(prefix) - 1U;
+        (void)memcpy(&want[len], tag, tag_len);
+        len += tag_len;
+        (void)memcpy(&want[len], rest, sizeof(rest) - 1U);
+        len += sizeof(rest) - 1U;
+        len = (len < (LOG_LINE_MAX - 1U)) ? len : (LOG_LINE_MAX - 1U);
+        want[len] = '\n';
+        len++;
+
+        s_calls = 0U;
+        LOG_INF(tag, "AB");
+
+        (void)snprintf(what, sizeof(what), "tag of %u bytes", (unsigned int)tag_len);
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(1U, s_calls, what);
+        TEST_ASSERT_EQUAL_size_t_MESSAGE(len, s_len, what);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(want, s_line, len, what);
+    }
 }
 
 int main(void)
@@ -129,5 +174,6 @@ int main(void)
     RUN_TEST(test_missing_time_source_and_tag_are_tolerated);
     RUN_TEST(test_overlong_message_is_truncated_to_one_full_line);
     RUN_TEST(test_overlong_tag_still_yields_one_terminated_line);
+    RUN_TEST(test_a_header_that_fills_the_line_keeps_every_byte_that_fits);
     return UNITY_END();
 }

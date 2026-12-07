@@ -1061,6 +1061,46 @@ static void test_the_same_seed_leaves_the_same_result_and_other_seeds_others(voi
     TEST_ASSERT_TRUE(differ > 40U);
 }
 
+/* nor.h: the record is the latest cut's, also when the power came back without nor_init()
+ * since the cut before: its transitions and the bits done are that cut's alone, never a sum. */
+static void test_the_record_of_a_cut_after_the_power_comes_back_counts_that_cut_alone(void)
+{
+    const uint8_t zeros[UNIT] = {0U};
+    uint32_t first_left_some = 0U;
+
+    for (uint32_t seed = 0U; seed < 50U; seed++) {
+        /* A first cut, which leaves some bits done for most seeds. */
+        cut_program(0U, zeros, UNIT, 0U, seed);
+        first_left_some += (check_torn_program(0U, zeros, UNIT) > 0U) ? 1U : 0U;
+
+        /* The erase of a sector that is erased already: no transition, so none done. */
+        nor_power_on(&s_nor);
+        snapshot();
+        nor_arm_cut(&s_nor, 1U, 0U, seed);
+        TEST_ASSERT_EQUAL_INT(FLASH_E_POWER_LOST, nor_erase(&s_nor, SECTOR));
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(0U, check_torn_erase(1U), at("seed", seed));
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(0U, last_cut().transitions, at("seed", seed));
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(0U, last_cut().done, at("seed", seed));
+
+        /* The program of the next unit: the bits done are the bits that unit lost. */
+        uint32_t lost = 0U;
+
+        nor_power_on(&s_nor);
+        nor_arm_cut(&s_nor, 1U, 0U, seed + 1000U);
+        TEST_ASSERT_EQUAL_INT(FLASH_E_POWER_LOST, nor_program(&s_nor, UNIT, zeros, UNIT));
+
+        for (uint32_t i = UNIT; i < (2U * UNIT); i++) {
+            lost += popcount8(~(uint32_t)s_mem[i] & 0xFFU);
+        }
+
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(UNIT * 8U, last_cut().transitions, at("seed", seed));
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(lost, last_cut().done, at("seed", seed));
+    }
+
+    /* Enough first cuts left bits done for a count carried over to show. */
+    TEST_ASSERT_TRUE(first_left_some > 20U);
+}
+
 static void test_a_seeded_position_takes_every_position_of_the_operation(void)
 {
     uint8_t data[PAGE];
@@ -1253,6 +1293,124 @@ static void test_a_torn_erase_is_the_one_the_procedure_in_nor_h_gives(void)
     }
 }
 
+/* The window [a, b] over a timeline of `span` + 1 steps, from the next two draws. */
+static void ref_window(uint32_t span, uint32_t *a, uint32_t *b)
+{
+    const uint32_t first = ref_below(span + 1U);
+    const uint32_t second = ref_below(span + 1U);
+
+    *a = (first < second) ? first : second;
+    *b = (first < second) ? second : first;
+}
+
+/* The moments of `n` transitions in [a, b], from the next `n` draws: done[i] tells whether the
+ * i-th is done at a cut at t. Returns how many of them fall on t itself. */
+static uint32_t ref_moments(uint32_t a, uint32_t b, uint32_t t, uint32_t n, bool *done)
+{
+    uint32_t on_t = 0U;
+
+    for (uint32_t i = 0U; i < n; i++) {
+        const uint32_t moment = a + ref_below((b - a) + 1U);
+
+        done[i] = moment < t;
+        on_t += (moment == t) ? 1U : 0U;
+    }
+
+    return on_t;
+}
+
+/* nor.h: the transitions before t are done, so one whose moment is t itself is not. A moment
+ * is one of many steps, so few seeds draw one equal to t, and the tests above, on a few seeds,
+ * meet none. The seeds that do are found here with the procedure, and the result of each is
+ * compared with it: the bit of that transition is left as it was, and not counted as done. */
+static void test_a_transition_whose_moment_is_the_cut_moment_is_not_done(void)
+{
+    const uint8_t zeros[UNIT] = {0U};
+    const uint32_t steps = NOR_ERASE_POSITIONS * NOR_CUT_RESOLUTION;
+    bool done[SECTOR * 8U];
+    uint8_t expect[SIZE];
+    uint32_t found = 0U;
+
+    /* A program of one unit of 0x00 bytes, cut at its one position: every bit is a transition.
+     * The position is armed, not drawn, so the draws start with the cut moment. */
+    for (uint32_t seed = 0U; (seed < 20000U) && (found < 3U); seed++) {
+        uint32_t a = 0U;
+        uint32_t b = 0U;
+
+        s_ref_state = seed;
+        const uint32_t t = ref_below(NOR_CUT_RESOLUTION + 1U);
+
+        ref_window(NOR_CUT_RESOLUTION, &a, &b);
+
+        if (ref_moments(a, b, t, UNIT * 8U, done) > 0U) {
+            uint32_t count = 0U;
+
+            found++;
+            cut_program(0U, zeros, UNIT, 0U, seed);
+            (void)memset(expect, 0xFF, sizeof(expect));
+
+            for (uint32_t i = 0U; i < (UNIT * 8U); i++) {
+                const uint32_t mask = (uint32_t)1U << (i % 8U);
+
+                if (done[i]) {
+                    expect[i / 8U] = (uint8_t)((uint32_t)expect[i / 8U] & ~mask);
+                    count++;
+                }
+            }
+
+            TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expect, s_mem, SIZE, at("program, seed", seed));
+            TEST_ASSERT_EQUAL_UINT32_MESSAGE(count, last_cut().done, at("program, seed", seed));
+        }
+    }
+
+    TEST_ASSERT_EQUAL_UINT32(3U, found);
+
+    /* An erase of a sector of 0x00 bytes, its position drawn. A moment can be t only if t lies
+     * in the window, so the moments are drawn only then. */
+    found = 0U;
+
+    for (uint32_t seed = 0U; (seed < 50000U) && (found < 3U); seed++) {
+        uint32_t a = 0U;
+        uint32_t b = 0U;
+
+        s_ref_state = seed;
+        const uint32_t position = ref_below(NOR_ERASE_POSITIONS);
+        const uint32_t t = (position * NOR_CUT_RESOLUTION) + ref_below(NOR_CUT_RESOLUTION);
+
+        ref_window(steps, &a, &b);
+
+        if ((t >= a) && (t <= b)) {
+            if (ref_moments(a, b, t, SECTOR * 8U, done) > 0U) {
+                uint32_t count = 0U;
+
+                found++;
+                (void)memset(s_mem, 0xFF, sizeof(s_mem));
+                (void)memset(&s_mem[SECTOR], 0x00, SECTOR);
+                start();
+                snapshot();
+                nor_arm_cut(&s_nor, 1U, NOR_CUT_SEEDED_POSITION, seed);
+                TEST_ASSERT_EQUAL_INT(FLASH_E_POWER_LOST, nor_erase(&s_nor, SECTOR));
+                (void)memcpy(expect, s_before, sizeof(expect));
+
+                for (uint32_t i = 0U; i < (SECTOR * 8U); i++) {
+                    const uint32_t mask = (uint32_t)1U << (i % 8U);
+
+                    if (done[i]) {
+                        expect[SECTOR + (i / 8U)] =
+                            (uint8_t)((uint32_t)expect[SECTOR + (i / 8U)] | mask);
+                        count++;
+                    }
+                }
+
+                TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expect, s_mem, SIZE, at("erase, seed", seed));
+                TEST_ASSERT_EQUAL_UINT32_MESSAGE(count, last_cut().done, at("erase, seed", seed));
+            }
+        }
+    }
+
+    TEST_ASSERT_EQUAL_UINT32(3U, found);
+}
+
 /* ------------------------------------------------------------------------------------------
  * The host's geometry
  * ---------------------------------------------------------------------------------------- */
@@ -1335,12 +1493,14 @@ int main(void)
     RUN_TEST(test_an_erase_can_be_cut_at_every_position_and_only_sets_some_0_bits);
     RUN_TEST(test_for_one_seed_a_later_erase_cut_leaves_a_superset);
     RUN_TEST(test_the_same_seed_leaves_the_same_result_and_other_seeds_others);
+    RUN_TEST(test_the_record_of_a_cut_after_the_power_comes_back_counts_that_cut_alone);
     RUN_TEST(test_a_seeded_position_takes_every_position_of_the_operation);
     RUN_TEST(test_across_seeds_every_subset_of_a_torn_units_transitions_occurs);
     RUN_TEST(test_across_seeds_every_subset_of_a_torn_sectors_0_bits_occurs);
     RUN_TEST(test_the_generator_is_splitmix64);
     RUN_TEST(test_a_torn_program_is_the_one_the_procedure_in_nor_h_gives);
     RUN_TEST(test_a_torn_erase_is_the_one_the_procedure_in_nor_h_gives);
+    RUN_TEST(test_a_transition_whose_moment_is_the_cut_moment_is_not_done);
     RUN_TEST(test_on_the_hosts_geometry_every_position_of_a_page_and_an_erase_can_be_cut);
     return UNITY_END();
 }
