@@ -108,6 +108,10 @@ void bt_fail_next(flash_status_t status);
 /* Every read returns `status` until bt_power_on() or bt_fail_reads(FLASH_OK). */
 void bt_fail_reads(flash_status_t status);
 
+/* `ok` more reads reach the device, then every read returns `status` as after
+ * bt_fail_reads(status): reads that start failing partway through an operation. */
+void bt_fail_reads_after(uint32_t ok, flash_status_t status);
+
 /* ------------------------------------------------------------------ test images */
 
 #define BT_IMAGE_HEADER 32U

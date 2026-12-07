@@ -38,6 +38,9 @@ typedef struct {
     uint32_t fail_left;
     flash_status_t fail_status;
     flash_status_t read_status;
+    bool reads_limited;          /* bt_fail_reads_after() is armed */
+    uint32_t reads_left;         /* reads that still reach the device */
+    flash_status_t reads_failed; /* what every read returns after them */
     bt_op_t *log;
     uint32_t log_cap;
     uint32_t log_len;
@@ -54,7 +57,15 @@ static flash_status_t traced_read(void *ctx, uint32_t addr, uint8_t *dst, uint32
         /* status stays FLASH_E_POWER_LOST */
     } else if (s_tracer.read_status != FLASH_OK) {
         status = s_tracer.read_status;
+    } else if (s_tracer.reads_limited && (s_tracer.reads_left == 0U)) {
+        /* the allowed reads are used up: from now on as after bt_fail_reads() */
+        s_tracer.reads_limited = false;
+        s_tracer.read_status = s_tracer.reads_failed;
+        status = s_tracer.read_status;
     } else {
+        if (s_tracer.reads_limited) {
+            s_tracer.reads_left--;
+        }
         s_tracer.counts.reads++;
         status = s_flash.dev.read(s_flash.dev.ctx, addr, dst, len);
     }
@@ -182,6 +193,7 @@ void bt_power_on(void)
     s_tracer.fired = false;
     s_tracer.fail_left = 0U;
     s_tracer.read_status = FLASH_OK;
+    s_tracer.reads_limited = false;
 }
 
 void bt_power_off(void)
@@ -199,6 +211,15 @@ void bt_fail_next(flash_status_t status)
 void bt_fail_reads(flash_status_t status)
 {
     s_tracer.read_status = status;
+    s_tracer.reads_limited = false;
+}
+
+void bt_fail_reads_after(uint32_t ok, flash_status_t status)
+{
+    s_tracer.read_status = FLASH_OK;
+    s_tracer.reads_limited = true;
+    s_tracer.reads_left = ok;
+    s_tracer.reads_failed = status;
 }
 
 /* ------------------------------------------------------------------ test images */

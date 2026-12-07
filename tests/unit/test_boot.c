@@ -663,7 +663,7 @@ typedef struct {
     uint8_t reserved;
     uint32_t seq;
     uint8_t state[2];
-    uint8_t slot_reserved[2];
+    uint8_t slot_reserved[2][3];
     uint32_t version[2];
     uint8_t id[2][BOOT_IMAGE_ID_SIZE];
 } raw_record_t;
@@ -688,23 +688,31 @@ static void raw_encode(const raw_record_t *r, uint8_t body[96])
         uint8_t *slot = &body[12U + (40U * s)];
 
         slot[0] = r->state[s];
-        slot[1] = r->slot_reserved[s];
+        (void)memcpy(&slot[1], r->slot_reserved[s], 3U);
         raw_put32(&slot[4], r->version[s]);
         (void)memcpy(&slot[8], r->id[s], BOOT_IMAGE_ID_SIZE);
     }
     raw_put32(&body[92], crc32_compute(body, 92U));
 }
 
-/* The commit field of an 8-byte field geometry: zero bits, counted bit by bit, and inverted. */
-static void raw_commit(const uint8_t body[96], uint8_t field[8])
+/* The 0 bits of `len` bytes, counted bit by bit. */
+static uint32_t raw_zero_bits(const uint8_t *p, uint32_t len)
 {
     uint32_t zeros = 0U;
 
-    for (uint32_t i = 0U; i < 96U; i++) {
+    for (uint32_t i = 0U; i < len; i++) {
         for (uint32_t bit = 0U; bit < 8U; bit++) {
-            zeros += (((uint32_t)body[i] >> bit) & 1U) ^ 1U;
+            zeros += (((uint32_t)p[i] >> bit) & 1U) ^ 1U;
         }
     }
+    return zeros;
+}
+
+/* The commit field of an 8-byte field geometry: zero bits and inverted. */
+static void raw_commit(const uint8_t body[96], uint8_t field[8])
+{
+    const uint32_t zeros = raw_zero_bits(body, 96U);
+
     raw_put32(&field[0], zeros);
     raw_put32(&field[4], ~zeros);
 }
@@ -915,6 +923,58 @@ static void test_a_record_without_its_commit_field_does_not_count(void)
     TEST_ASSERT_EQUAL_UINT32(2U, describe().seq);
 }
 
+/* With units wider than 8 bytes the commit field is a unit, and its bytes after the two words
+ * are 0xFF (boot.h, THE COMMIT FIELD). The host and the Cortex-M3 use 8-byte units, where the
+ * field is the two words alone, so only these geometries show the padding; a build that wrote
+ * it otherwise would not read the records of a correct one, nor they its records. */
+static void test_the_commit_field_of_a_wide_unit_is_padded_with_ff(void)
+{
+    /* unit, page, sector, slot sectors (slots large enough for X1) */
+    static const uint32_t cases[][4] = {
+        {16U, 64U, 512U, 4U}, {32U, 32U, 1024U, 2U}, {64U, 512U, 4096U, 2U}};
+
+    for (uint32_t i = 0U; i < (uint32_t)(sizeof(cases) / sizeof(cases[0])); i++) {
+        const bt_shape_t shape = {.sector_size = cases[i][2],
+                                  .page_size = cases[i][1],
+                                  .unit_size = cases[i][0],
+                                  .meta_sectors = 3U,
+                                  .slot_sectors = cases[i][3],
+                                  .spare_sectors = 0U};
+        const unsigned long unit = cases[i][0];
+        uint8_t words[8];
+        boot_description_t d;
+        boot_selection_t sel;
+        uint32_t entry;
+        uint32_t field;
+
+        bt_setup(&shape);
+        factory(0U, X1);
+        sel = select_expect(BOOT_OK);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(BOOT_EVENT_ADOPT, sel.event, at("adopt, unit", unit));
+        TEST_ASSERT_EQUAL_INT_MESSAGE(BOOT_OK, sel.write_status, at("adopt, unit", unit));
+        d = describe();
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(cases[i][0], d.field_size, at("field, unit", unit));
+        entry = bt_entry_addr(0U, 0U);
+        field = entry + d.record_body;
+
+        raw_put32(&words[0], raw_zero_bits(&bt_mem[entry], d.record_body));
+        raw_put32(&words[4], ~raw_zero_bits(&bt_mem[entry], d.record_body));
+        TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(words, &bt_mem[field], 8U, at("words, unit", unit));
+        TEST_ASSERT_EACH_EQUAL_UINT8_MESSAGE(0xFFU, &bt_mem[field + 8U], d.field_size - 8U,
+                                             at("padding, unit", unit));
+        TEST_ASSERT_EACH_EQUAL_UINT8_MESSAGE(0xFFU, &bt_mem[field + d.field_size],
+                                             3U * d.field_size, at("attempt fields, unit", unit));
+
+        /* The same field with its padding programmed to 0x00 is not this record's: the entry
+         * does not count, and the state is the factory state again. */
+        (void)memset(&bt_mem[field + 8U], 0x00, d.field_size - 8U);
+        bt_reboot();
+        d = describe();
+        TEST_ASSERT_FALSE_MESSAGE(d.have_record, at("padded with 0x00, unit", unit));
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(0U, d.records_valid, at("padded with 0x00, unit", unit));
+    }
+}
+
 static void test_a_record_must_be_well_formed(void)
 {
     raw_record_t good = raw_record((uint8_t)BOOT_EVENT_BEGIN, 1U, 2U);
@@ -943,7 +1003,12 @@ static void test_a_record_must_be_well_formed(void)
     MALFORMED("sequence number 0", r.seq = 0U);
     MALFORMED("sequence number 0xFFFFFFFF", r.seq = 0xFFFFFFFFU);
     MALFORMED("state 6", r.state[1] = 6U);
-    MALFORMED("slot reserved byte", r.slot_reserved[0] = 0x7FU);
+    MALFORMED("slot A reserved byte 1", r.slot_reserved[0][0] = 0x7FU);
+    MALFORMED("slot A reserved byte 2", r.slot_reserved[0][1] = 0xFEU);
+    MALFORMED("slot A reserved byte 3", r.slot_reserved[0][2] = 0x00U);
+    MALFORMED("slot B reserved byte 1", r.slot_reserved[1][0] = 0x00U);
+    MALFORMED("slot B reserved byte 2", r.slot_reserved[1][1] = 0x7FU);
+    MALFORMED("slot B reserved byte 3", r.slot_reserved[1][2] = 0xFEU);
     MALFORMED("two CONFIRMED", r.state[1] = (uint8_t)BOOT_SLOT_CONFIRMED);
     MALFORMED("no CONFIRMED", r.state[0] = (uint8_t)BOOT_SLOT_PREVIOUS);
     MALFORMED("two TRIAL",
@@ -1019,6 +1084,45 @@ static void test_the_newest_valid_record_wins_wherever_it_is(void)
     TEST_ASSERT_EQUAL_UINT32(9U, d.seq);
     TEST_ASSERT_EQUAL_UINT32(3U, d.records_valid);
     TEST_ASSERT_EQUAL_UINT32(4U, d.next_index);
+}
+
+/* No sequence of operations writes two valid records with one sequence number, but a log
+ * written by a tool or restored from elsewhere can hold them. Of two in different sectors the
+ * one met first, in the lower sector, counts (scan() in boot.c, and read_metadata() in
+ * tools/fcn_tools/flash.py), in the description and in the scan of the operations alike. */
+static void test_of_two_records_with_one_sequence_number_the_lower_sector_wins(void)
+{
+    raw_record_t r = raw_record((uint8_t)BOOT_EVENT_ADOPT, 0U, 9U);
+    boot_description_t d;
+
+    /* Sector 0 entry 0: seq 9, B EMPTY. Sector 1 entry 0: seq 9, B WRITING. */
+    raw_slot(&r, 0U, BOOT_SLOT_CONFIRMED, X1);
+    raw_slot(&r, 1U, BOOT_SLOT_EMPTY, -1);
+    raw_put_entry(0U, 0U, &r);
+    r.event = (uint8_t)BOOT_EVENT_BEGIN;
+    r.event_slot = 1U;
+    r.state[1] = (uint8_t)BOOT_SLOT_WRITING;
+    raw_put_entry(1U, 0U, &r);
+
+    d = describe();
+    TEST_ASSERT_EQUAL_UINT32(9U, d.seq);
+    TEST_ASSERT_EQUAL_UINT32(2U, d.records_valid);
+    TEST_ASSERT_EQUAL_UINT32(0U, d.record_sector);
+    TEST_ASSERT_EQUAL_UINT32(0U, d.record_index);
+    TEST_ASSERT_EQUAL_INT(BOOT_SLOT_EMPTY, d.slot[1].state);
+    TEST_ASSERT_EQUAL_UINT32(0U, d.next_sector);
+    TEST_ASSERT_EQUAL_UINT32(1U, d.next_index);
+    TEST_ASSERT_FALSE(d.next_write_erases);
+
+    /* The scan of a begin takes the same record: B is EMPTY there, so the begin writes its BEGIN
+     * record, seq 10, after it. */
+    factory(0U, X1);
+    TEST_ASSERT_EQUAL_INT(BOOT_OK, boot_writer_begin(&bt_writer, &bt_boot, 1U, 100U));
+    d = describe();
+    TEST_ASSERT_EQUAL_UINT32(10U, d.seq);
+    TEST_ASSERT_EQUAL_UINT32(0U, d.record_sector);
+    TEST_ASSERT_EQUAL_UINT32(1U, d.record_index);
+    TEST_ASSERT_EQUAL_INT(BOOT_EVENT_BEGIN, d.event);
 }
 
 /* ------------------------------------------------------------------ every operation in every
@@ -1852,9 +1956,15 @@ static void test_an_image_that_does_not_validate_is_not_committed(void)
     TEST_ASSERT_EQUAL_INT(BOOT_E_SEQUENCE, boot_writer_finish_step(&bt_writer));
     (void)select_expect(BOOT_OK);
 
-    /* A validator that stalls fails the writer after image-size steps. */
+    /* A validator that stalls fails the writer once it has returned BUSY more than image-size
+     * times (boot.h, THE VALIDATOR): image-size BUSY steps are still allowed. */
     bt_checker.stall = true;
+    bt_checker.steps = 0U;
     TEST_ASSERT_EQUAL_INT(BOOT_E_INVALID, bt_update(&bt_boot, 1U, s_image[X3], 40U, 0U));
+    TEST_ASSERT_EQUAL_UINT32(40U + 1U, bt_checker.steps);
+    boot_writer_progress(&bt_writer, &p);
+    TEST_ASSERT_EQUAL_INT(BOOT_WRITER_FAILED, p.phase);
+    TEST_ASSERT_EQUAL_INT(BOOT_SLOT_WRITING, describe().slot[1].state);
     bt_checker.stall = false;
     bt_checker.fail_reads = true;
     TEST_ASSERT_EQUAL_INT(BOOT_E_FLASH, bt_update(&bt_boot, 1U, s_image[X3], s_len[X3], 0U));
@@ -1946,6 +2056,117 @@ static void test_a_writer_fails_when_its_slot_stops_being_written(void)
     TEST_ASSERT_EQUAL_INT(BOOT_OK, bt_update(&bt_boot, 1U, s_image[X2], s_len[X2], 0U));
     TEST_ASSERT_EQUAL_INT(BOOT_E_STATE, boot_writer_finish_step(&other));
     TEST_ASSERT_EQUAL_MEMORY(s_image[X2], describe().slot[1].id, BOOT_IMAGE_ID_SIZE);
+}
+
+/* A scan that fails partway leaves the boot_t with no view of the metadata, not with the records
+ * it read before the failure: those can be older than the newest one, which may have made the
+ * writer's slot TRIAL. The writer's next erase or program, which goes by that view, must fail. */
+static void test_a_scan_that_fails_partway_leaves_the_writer_no_view_to_go_on(void)
+{
+    static boot_writer_t stale;
+
+    for (int round = 0; round < 2; round++) {
+        boot_writer_progress_t p;
+        boot_description_t d;
+        boot_status_t status;
+
+        bt_setup(&bt_shape_host_small);
+        adopted(); /* entry 0: ADOPT */
+        TEST_ASSERT_EQUAL_INT(BOOT_OK, boot_writer_begin(&stale, &bt_boot, 1U, s_len[X3]));
+        if (round == 1) {
+            while (boot_writer_erase_step(&stale) == BOOT_BUSY) {
+            }
+        }
+        /* entry 1: BEGIN of B; another writer on the same boot_t completes an update of B,
+         * entry 2: COMMIT, B TRIAL. */
+        TEST_ASSERT_EQUAL_INT(BOOT_OK, bt_update(&bt_boot, 1U, s_image[X2], s_len[X2], 0U));
+        TEST_ASSERT_TRUE(bt_image_check_mem(bt_slot_addr(1U), bt_slot_size(1U), NULL, NULL));
+
+        /* A description that reads entries 0 and 1, the BEGIN record the newest so far, and
+         * fails on entry 2. */
+        bt_fail_reads_after(2U, FLASH_E_RANGE);
+        TEST_ASSERT_EQUAL_INT(BOOT_E_FLASH, boot_describe(&bt_boot, &d));
+        bt_power_on();
+
+        /* Round 0 erases next, round 1 takes data. */
+        if (round == 0) {
+            status = boot_writer_erase_step(&stale);
+        } else {
+            status = boot_writer_write(&stale, 0U, s_image[X3], 10U);
+        }
+        TEST_ASSERT_EQUAL_INT_MESSAGE(BOOT_E_STATE, status, at("round", (unsigned long)round));
+        boot_writer_progress(&stale, &p);
+        TEST_ASSERT_EQUAL_INT(BOOT_WRITER_FAILED, p.phase);
+        TEST_ASSERT_TRUE(bt_image_check_mem(bt_slot_addr(1U), bt_slot_size(1U), NULL, NULL));
+        TEST_ASSERT_EQUAL_INT(BOOT_SLOT_TRIAL, describe().slot[1].state);
+    }
+}
+
+/* An erased slot B written with `image` and validated: `w` is COMMITTING. */
+static void writer_to_commit(boot_writer_t *w, int image)
+{
+    boot_writer_progress_t p;
+
+    TEST_ASSERT_EQUAL_INT(BOOT_OK, boot_writer_begin(w, &bt_boot, 1U, s_len[image]));
+    while (boot_writer_erase_step(w) == BOOT_BUSY) {
+    }
+    TEST_ASSERT_EQUAL_INT(BOOT_OK, boot_writer_write(w, 0U, s_image[image], s_len[image]));
+    do {
+        TEST_ASSERT_EQUAL_INT(BOOT_BUSY, boot_writer_finish_step(w));
+        boot_writer_progress(w, &p);
+    } while (p.phase != BOOT_WRITER_COMMITTING);
+}
+
+/* The COMMIT step reads the metadata again and decides on what it reads then, not on the
+ * boot_t's view from an earlier call (boot.c: every operation scans first). */
+static void test_the_commit_reads_the_metadata_again(void)
+{
+    static boot_writer_t other;
+    boot_description_t d;
+    bt_counts_t counts;
+
+    /* Reads that fail at the commit step: nothing is decided and nothing written, B stays
+     * WRITING and a new update of it may begin. */
+    adopted();
+    writer_to_commit(&bt_writer, X2);
+    bt_counts_reset();
+    bt_fail_reads(FLASH_E_RANGE);
+    TEST_ASSERT_EQUAL_INT(BOOT_E_FLASH, boot_writer_finish_step(&bt_writer));
+    bt_counts(&counts);
+    TEST_ASSERT_EQUAL_UINT32(0U, counts.programs + counts.erases);
+    bt_power_on();
+    TEST_ASSERT_EQUAL_INT(BOOT_SLOT_WRITING, describe().slot[1].state);
+    TEST_ASSERT_EQUAL_INT(BOOT_OK, boot_writer_begin(&bt_writer, &bt_boot, 1U, s_len[X2]));
+
+    /* A call whose reads failed in between leaves no view behind; the commit step's own scan,
+     * with the reads back, commits. */
+    bt_setup(&bt_shape_host_small);
+    adopted();
+    writer_to_commit(&bt_writer, X2);
+    bt_fail_reads(FLASH_E_RANGE);
+    TEST_ASSERT_EQUAL_INT(BOOT_E_FLASH, boot_describe(&bt_boot, &d));
+    bt_fail_reads(FLASH_OK);
+    TEST_ASSERT_EQUAL_INT(BOOT_OK, boot_writer_finish_step(&bt_writer));
+    TEST_ASSERT_EQUAL_INT(BOOT_SLOT_TRIAL, describe().slot[1].state);
+
+    /* Two writers of B on one boot_t, both COMMITTING, B holding the image of the second. The
+     * first one's COMMIT is cut after its record, before its commit field: a dead entry 2 that
+     * the boot_t's view, unchanged by the failed write, still names as the next one. The second
+     * one's COMMIT goes after the dead entry. */
+    bt_setup(&bt_shape_host_small);
+    adopted();
+    writer_to_commit(&bt_writer, X3);
+    writer_to_commit(&other, X2);
+    bt_counts_reset();
+    bt_cut_before(1U);
+    TEST_ASSERT_EQUAL_INT(BOOT_E_POWER_LOST, boot_writer_finish_step(&bt_writer));
+    bt_power_on();
+    TEST_ASSERT_EQUAL_INT(BOOT_OK, boot_writer_finish_step(&other));
+    d = describe();
+    TEST_ASSERT_EQUAL_INT(BOOT_SLOT_TRIAL, d.slot[1].state);
+    TEST_ASSERT_EQUAL_MEMORY(s_image[X2], d.slot[1].id, BOOT_IMAGE_ID_SIZE);
+    TEST_ASSERT_EQUAL_UINT32(3U, d.record_index);
+    TEST_ASSERT_EQUAL_UINT32(3U, d.seq);
 }
 
 /* ------------------------------------------------------------------ the log and its wear */
@@ -2372,8 +2593,10 @@ int main(void)
     RUN_TEST(test_every_damage_that_sets_bits_rejects_the_record);
     RUN_TEST(test_damage_the_commit_field_cannot_see_is_caught_by_the_crc);
     RUN_TEST(test_a_record_without_its_commit_field_does_not_count);
+    RUN_TEST(test_the_commit_field_of_a_wide_unit_is_padded_with_ff);
     RUN_TEST(test_a_record_must_be_well_formed);
     RUN_TEST(test_the_newest_valid_record_wins_wherever_it_is);
+    RUN_TEST(test_of_two_records_with_one_sequence_number_the_lower_sector_wins);
     RUN_TEST(test_every_operation_in_every_state_matches_the_reference_model);
     RUN_TEST(test_a_trial_gets_three_attempts_then_is_rolled_back);
     RUN_TEST(test_a_partly_written_attempt_counts_against_the_trial);
@@ -2393,6 +2616,8 @@ int main(void)
     RUN_TEST(test_an_image_that_does_not_validate_is_not_committed);
     RUN_TEST(test_an_image_must_lie_within_the_announced_size);
     RUN_TEST(test_a_writer_fails_when_its_slot_stops_being_written);
+    RUN_TEST(test_a_scan_that_fails_partway_leaves_the_writer_no_view_to_go_on);
+    RUN_TEST(test_the_commit_reads_the_metadata_again);
     RUN_TEST(test_the_log_fills_every_sector_of_the_ring_in_turn);
     RUN_TEST(test_programs_and_erases_per_operation);
     RUN_TEST(test_describe_reports_the_state);
