@@ -35,7 +35,7 @@ guest (QMP memsave), as fcn_tools.cm3node reads them:
                     handlers' peak since, from the paint of the copied main stack;
   counters          the log ring's lines, drops and peak, the CAN stand-in's counts and heap_4's
                     free and minimum ever free bytes: the node's own counters (those of
-                    plat_reset()'s "counts:" line), copied out for the same reason. heap_4 sets
+                    plat_reset()'s "counts:" lines), copied out for the same reason. heap_4 sets
                     its heap up at the first allocation: of a run that never allocated, the
                     result keeps the counters as read (0) and gives no minimum (HEAP_NOTE).
 For every task: the configured bytes, the peak by A and by B in each run, the maximum over all

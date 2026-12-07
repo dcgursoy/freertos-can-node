@@ -22,10 +22,11 @@
  *   [...] I main: CAN: the stand-in, frames mirrored to UART1 (no bus on the AN385)
  *   [...] I main: scheduler starting
  * and from then on the application's lines through the log ring (cm3_log.h). Before every reset
- * plat_reset() prints what the ring still holds, the stack report (cm3_stack.h), a line of
- * counts (reset_report()) and "reset: <REASON>". (A fault or the watchdog's NMI resets through
- * cm3_reset.c's exception path, which prints what the ring still holds and then its FATAL line,
- * but no stack report: cm3_reset.h says why.)
+ * plat_reset() sends what UART1's ring still holds (cm3_can.h, AT A RESET), then prints what the
+ * log ring still holds, the stack report (cm3_stack.h), three lines of counts (reset_report())
+ * and "reset: <REASON>". (A fault or the watchdog's NMI resets through cm3_reset.c's exception
+ * path, which prints what the log ring still holds and then its FATAL line, but no stack report:
+ * cm3_reset.h says why.)
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -106,11 +107,14 @@ static void flash_wait(uint32_t ns)
 }
 
 /* plat_reset()'s report, polled and without the C library (interrupts are masked, the caller
- * may be a handler): what the log ring still holds, every stack's peak, then one line with the
- * log ring's, the heap's and the CAN stand-in's counts:
+ * may be a handler): first what UART1's ring still holds (cm3_can.h, AT A RESET: the 51 01 of
+ * an ECUReset may be in it), then what the log ring still holds, every stack's peak, and three
+ * lines of counts, the log ring's and the heap's, the CAN stand-in's, and its link's (three, so
+ * that each fits a cm3_text_t's CM3_TEXT_MAX characters with every count at ten digits):
  *   "counts: log <lines> lines, <dropped> dropped, ring peak <bytes> of 4096 bytes; heap free
- *    <bytes>, minimum ever <bytes> of <total> bytes; can <done> done, <aborted> aborted,
- *    <refused> refused, mirror <dropped> dropped"
+ *    <bytes>, minimum ever <bytes> of <total> bytes"
+ *   "counts: can <done> done, <aborted> aborted, <refused> refused, mirror <dropped> dropped"
+ *   "counts: link <packets> received, <bad> bad; wire at reset <bytes> drained, <bytes> cut"
  * heap_4 sets up its heap at the first pvPortMalloc(): until then (the node allocates every
  * object statically) both heap figures read 0. */
 static void reset_report(plat_reset_reason_t reason)
@@ -120,6 +124,8 @@ static void reset_report(plat_reset_reason_t reason)
     cm3_text_t line;
 
     (void)reason;
+    /* UART1 first: its bytes may hold an answer a tester waits for; the console holds text. */
+    cm3_can_flush_bounded();
     cm3_log_panic();
     cm3_stack_print_report();
 
@@ -140,7 +146,11 @@ static void reset_report(plat_reset_reason_t reason)
     cm3_text_put_u32(&line, (uint32_t)xPortGetMinimumEverFreeHeapSize());
     cm3_text_put(&line, " of ");
     cm3_text_put_u32(&line, configTOTAL_HEAP_SIZE);
-    cm3_text_put(&line, " bytes; can ");
+    cm3_text_put(&line, " bytes");
+    cm3_text_write(&line);
+
+    cm3_text_init(&line);
+    cm3_text_put(&line, "counts: can ");
     cm3_text_put_u32(&line, can.tx_done);
     cm3_text_put(&line, " done, ");
     cm3_text_put_u32(&line, can.tx_aborted);
@@ -149,6 +159,18 @@ static void reset_report(plat_reset_reason_t reason)
     cm3_text_put(&line, " refused, mirror ");
     cm3_text_put_u32(&line, can.mirror_dropped);
     cm3_text_put(&line, " dropped");
+    cm3_text_write(&line);
+
+    cm3_text_init(&line);
+    cm3_text_put(&line, "counts: link ");
+    cm3_text_put_u32(&line, can.link_rx_packets);
+    cm3_text_put(&line, " received, ");
+    cm3_text_put_u32(&line, can.link_bad);
+    cm3_text_put(&line, " bad; wire at reset ");
+    cm3_text_put_u32(&line, can.wire_tx_drained_at_reset);
+    cm3_text_put(&line, " drained, ");
+    cm3_text_put_u32(&line, can.wire_tx_cut_at_reset);
+    cm3_text_put(&line, " cut");
     cm3_text_write(&line);
 }
 

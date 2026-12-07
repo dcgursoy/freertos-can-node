@@ -35,10 +35,20 @@
  *    start's and those of two one-shots in a row, so that the re-arming in the interrupt is
  *    shown to work, not only the first expiry. Nothing is received.
  *    "can epoch: onlines <n>, synced <n>, before sync <n>, bad <n>".
- *  - "can stats: done <n> aborted <n> refused <n> mirror dropped <n>; isr calls <n>", then
- *    "can: done" once UART1 has had time to send the mirror.
+ *  - "can stats: done <n> aborted <n> refused <n> mirror dropped <n>; isr calls <n>".
+ *  - FLUSH, once UART1 has had time to send the mirror. With UART1's transmit interrupt off at
+ *    the NVIC, so that the ring keeps what IRQ 31 mirrors, as under plat_reset()'s mask, 400
+ *    frames are sent one at a time (each event taken), 8,000 bytes on the wire: more than the
+ *    2 KiB the ring held before, less than CM3_CAN_MIRROR_RING_BYTES with room for the ONLINE
+ *    repeats meanwhile. Then, with every interrupt masked, cm3_can_flush_bounded() sends them,
+ *    as the node's reset report does, and the interrupt is turned on again. "can flush:
+ *    accepted <n>, onlines <n>, mirror dropped <n>, drained <n>, cut <n>", the last four the
+ *    change of the counts from the interrupt's turning off to the flush's end, each end read
+ *    with every interrupt masked.
+ *  - "can: done".
  *
- * Every frame with TX_DONE is on UART1, in the order IRQ 31 completed them, among the ONLINEs;
+ * Every frame with TX_DONE is on UART1, in the order IRQ 31 completed them, among the ONLINEs
+ * (FLUSH's too: the flush sends the ring's bytes in their order);
  * the test decodes the file with fcn_tools.canmirror and compares it with the frames the checks
  * expect, and the ONLINEs with the count above.
  * Test code, like the rest of tests/: out of the MISRA scope.
@@ -54,6 +64,7 @@
 
 #include "can/can_frame.h"
 #include "cm3_can.h"
+#include "cm3_cpu.h"
 #include "cm3_log.h"
 #include "cm3_regs.h"
 #include "cm3_reset.h"
@@ -287,6 +298,50 @@ static void check_epoch(void)
             (unsigned long)stats.rx_before_sync, (unsigned long)stats.link_bad);
 }
 
+/* ------------------------------------------------------------------------------------ FLUSH */
+/* 400 frames of 20 bytes on the wire: 8,000 of the ring's 8,192 bytes (see the text above). */
+#define FLUSH_FRAMES 400U
+#define FLUSH_HANDLE 1000U
+
+static void check_flush(void)
+{
+    cm3_can_stats_t before;
+    cm3_can_stats_t after;
+    plat_can_event_t event;
+    uint32_t accepted = 0U;
+    /* The counts are taken inside the masks, so that they cover exactly the window in which
+     * the ring has no other consumer: an ONLINE that timer 1 queued before the transmit
+     * interrupt went off, or one it queues at the end once the mask lifts, is sent by that
+     * interrupt, not by the flush, and must not be counted against it. */
+    uint32_t primask = cm3_irq_save();
+
+    NVIC_ICER0 = NVIC_BIT_UART1_TX;
+    cm3_can_stats(&before);
+    cm3_irq_restore(primask);
+    for (uint32_t i = 0U; i < FLUSH_FRAMES; i++) {
+        const spec_t spec = {FLUSH_HANDLE + i, 0x400U + (i & 0xFFU), 0U, 8U};
+
+        /* IRQ 31 completes the frame at once (no critical section holds it off): its event is
+         * there to take, and its bytes are in the ring. */
+        accepted += load(&spec) ? 1U : 0U;
+        while (plat_can_event(&event)) {
+            /* taken: the next frame finds a mailbox */
+        }
+    }
+
+    primask = cm3_irq_save();
+    cm3_can_flush_bounded();
+    cm3_can_stats(&after);
+    cm3_irq_restore(primask);
+    NVIC_ISER0 = NVIC_BIT_UART1_TX;
+
+    LOG_INF(TAG, "can flush: accepted %lu, onlines %lu, mirror dropped %lu, drained %lu, cut %lu",
+            (unsigned long)accepted, (unsigned long)(after.link_onlines - before.link_onlines),
+            (unsigned long)(after.mirror_dropped - before.mirror_dropped),
+            (unsigned long)(after.wire_tx_drained_at_reset - before.wire_tx_drained_at_reset),
+            (unsigned long)(after.wire_tx_cut_at_reset - before.wire_tx_cut_at_reset));
+}
+
 /* ---------------------------------------------------------------------------------- control */
 static StackType_t s_control_stack[CONTROL_STACK];
 static StaticTask_t s_control_tcb;
@@ -311,6 +366,7 @@ static void control_task(void *argument)
             (unsigned long)stats.tx_refused, (unsigned long)stats.mirror_dropped,
             (unsigned long)s_isr_calls);
     vTaskDelay(pdMS_TO_TICKS(100U)); /* UART1 sends the mirror */
+    check_flush();
     LOG_INF(TAG, "can: done");
     vTaskSuspend(NULL);
 }

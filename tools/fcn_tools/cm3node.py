@@ -23,7 +23,7 @@ COUNTERS. read_counters() copies the node's own counters out of the stopped gues
 (cm3_log_stats_t: lines, dropped, dropped bytes, peak), the CAN stand-in's (cm3_can_stats_t) and
 heap_4's free bytes, minimum ever free and size (its array ucHeap; heap_4 sets the heap up at the
 first pvPortMalloc(), and until then both counters read 0 and pxEnd is NULL). They are what
-plat_reset()'s report prints (its "counts:" line), read without a reset, because a run that ends
+plat_reset()'s report prints (its "counts:" lines), read without a reset, because a run that ends
 in a power-off has none. A static that several files define under one name (s_stats) is found
 among the symbols of its own file. read_can_stats() reads every word of cm3_can_stats_t by name
 (CAN_STATS), among them the link's receive and epoch counts, and refuses an ELF whose struct has
@@ -64,7 +64,7 @@ STACK_TOLERANCE = 64
 #: The words of cm3_can_stats_t (platform/cm3/cm3_can.h), in their order.
 CAN_STATS = ("tx_done", "tx_aborted", "tx_refused", "mirror_dropped", "link_rx_packets",
              "link_bad", "rx_before_sync", "link_onlines", "link_synced", "rx_delivered",
-             "rx_fifo_overruns", "rx_irqs")
+             "rx_fifo_overruns", "rx_irqs", "wire_tx_drained_at_reset", "wire_tx_cut_at_reset")
 
 
 class NodeImageError(LookupError):

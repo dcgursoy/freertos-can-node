@@ -1425,7 +1425,7 @@ At the end of each node run the bench stops the CPU over QMP and copies guest me
 - *The main stack (MSP)*: main()'s peak before the scheduler, as the node recorded it, and the
   handlers' peak since the first task started, from the paint of the copied main stack (the
   first task paints it again, [platform/cm3/cm3_stack.h](../platform/cm3/cm3_stack.h)).
-- *The node's counters*, those of plat_reset()'s "counts:" line, copied out for the same reason
+- *The node's counters*, those of plat_reset()'s "counts:" lines, copied out for the same reason
   as the stacks: the log ring's lines, dropped lines and bytes (expected 0) and its peak, the CAN
   stand-in's frames done, aborted and refused and the mirror's drops, and heap_4's free and
   minimum ever free bytes. heap_4 sets its heap up at the first pvPortMalloc(); a run in which

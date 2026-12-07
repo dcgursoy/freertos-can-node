@@ -79,14 +79,16 @@ class UnexpectedWatchdog(pytest.fail.Exception):
         self.console = console
 
 
-def _only_an_unexpected_watchdog(console: str) -> bool:
-    """Whether a run that starts once went wrong only by starts after WATCHDOG resets: every
-    start but the first is one, and nothing but the watchdog's own FATAL line reports a
-    failure (test_node_cm3.py's rule for node A's run)."""
+def _only_an_unexpected_watchdog(console: str, expected: tuple[str, ...] = ()) -> bool:
+    """Whether a run went wrong only by starts after WATCHDOG resets: its first start is the
+    power-on, at least one later start is such a one and every other has a cause in `expected`
+    (the starts its scenario makes itself, such as an ECUReset's REQUESTED), and nothing but the
+    watchdog's own FATAL line reports a failure (test_node_cm3.py's rule for node A's run, with
+    `expected` empty)."""
     starts = _CAUSE.findall(console)
     fatal = [line for line in console.splitlines() if "FATAL" in line]
-    return (len(starts) >= 2 and starts[0] == "POWER_ON"
-            and all(cause == "WATCHDOG" for cause in starts[1:])
+    return (len(starts) >= 2 and starts[0] == "POWER_ON" and "WATCHDOG" in starts[1:]
+            and all(cause == "WATCHDOG" or cause in expected for cause in starts[1:])
             and all(line.startswith("FATAL watchdog") for line in fatal))
 
 
@@ -307,9 +309,11 @@ class TargetBoard:
                 board.kill()
         self._check_watchdog(board.uart0(), watchdog_expected=False)
 
-    def repeat_on_watchdog(self, attempt: Callable[[], _T]) -> _T:
+    def repeat_on_watchdog(self, attempt: Callable[[], _T], expected: tuple[str, ...] = ()) -> _T:
         """attempt()'s result; attempt() once more if it failed only by a start after a WATCHDOG
-        reset (UnexpectedWatchdog, and nothing else wrong on the console: see TIMES). attempt()
+        reset (UnexpectedWatchdog, and nothing else wrong on the console: see TIMES). A scenario
+        that resets the node itself names the reset causes of the starts it makes in `expected`
+        (an ECUReset: "REQUESTED"); without them such a start rules the repetition out. attempt()
         makes its own flash file (factory(), which refuses an existing one): the first attempt's
         flash file moves to its run<N>/ with the run's other files, and is deleted with the
         board's flash files if the test passes. The repetition is a warning in pytest's summary
@@ -318,7 +322,7 @@ class TargetBoard:
         try:
             return attempt()
         except UnexpectedWatchdog as error:
-            if not _only_an_unexpected_watchdog(error.console):
+            if not _only_an_unexpected_watchdog(error.console, expected):
                 raise
             fatal = [line for line in error.console.splitlines()
                      if line.startswith("FATAL watchdog")]

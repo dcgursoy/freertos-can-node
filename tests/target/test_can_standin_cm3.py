@@ -8,6 +8,8 @@ mailboxes inside one critical section, fills all eight, aborts among loaded fram
 invalid ones; it prints the events in the order the FIFO gave them, and its UART1 is the mirror,
 read back with fcn_tools.canmirror. UART1 also carries the link's epoch (cm3_can.h, THE EPOCH):
 a lone delimiter, then ONLINE, repeated on timer 1 while no SYNC comes, which never does here.
+Last, the program fills the ring with UART1's transmit interrupt off and empties it with
+cm3_can_flush_bounded(), as the node's reset report does with every interrupt masked.
 
 The console and the mirror are in the artifacts directory, test_can_standin_cm3/. QEMU runs
 without -icount; nothing here is a figure.
@@ -41,6 +43,13 @@ ORDER_ON_BUS = [105, 103, 102, 104, 106, 101, 107]
 ABORT_FRAMES = {301: 0x310, 302: 0x050, 303: 0x320, 304: 0x010, 305: 0x400}
 #: In bus order (by identifier); the three loaded before the abort are aborted.
 ABORT_EVENTS = "304D 302A 301A 303A 305D"
+#: The FLUSH check's frames (can_selftest.c): handle 1000 + i, identifier 0x400 + i % 256, 8
+#: bytes, sent one at a time; 20 bytes each on the wire, 8,000 in all, which the ring of
+#: CM3_CAN_MIRROR_RING_BYTES (8 KiB) holds and the 2 KiB one before it did not.
+FLUSH = [(1000 + i, 0x400 + i % 256, False, False, 8) for i in range(400)]
+#: Bytes of a FRAME_OUT and of an ONLINE on the wire.
+FRAME_WIRE = canmirror.WIRE_LEN
+ONLINE_WIRE = len(canmirror.encode_online(0))
 
 
 class Console(str):
@@ -146,6 +155,19 @@ def test_the_link_opens_with_a_delimiter_and_online_repeated_by_two_timer_one_sh
     assert mirror.empty == 1, f"{mirror.empty} empty blocks, only the leading delimiter expected"
 
 
+def test_the_flush_sends_a_full_ring_with_the_transmit_interrupt_off(run):
+    console, _ = run
+    match = _line(console, r"can flush: accepted (\d+), onlines (\d+), mirror dropped (\d+), "
+                           r"drained (\d+), cut (\d+)")
+    accepted, onlines, dropped, drained, cut = (int(group) for group in match.groups())
+    # Every frame into the ring, none dropped: it holds them all, with the transmit interrupt
+    # off. Then the flush sent all of it, the ONLINEs that timer 1 added meanwhile too, and cut
+    # nothing (UART1 is a file here: there is always room). The frames themselves are on UART1,
+    # in their order (the test below).
+    assert (accepted, dropped, cut) == (len(FLUSH), 0, 0), match[0]
+    assert drained == len(FLUSH) * FRAME_WIRE + onlines * ONLINE_WIRE, match[0]
+
+
 def test_the_mirror_holds_every_done_frame_and_nothing_else_in_bus_order(run):
     _, mirror = run
     # A tail can only be a repeated ONLINE that the power-off cut short: the frames below are
@@ -157,6 +179,7 @@ def test_the_mirror_holds_every_done_frame_and_nothing_else_in_bus_order(run):
     expected += [(211, 0x20B, False, False, 8)]
     expected += [(304, ABORT_FRAMES[304], False, False, 4), (305, ABORT_FRAMES[305], False, False, 5)]
     expected += [(401, 0x123, False, False, 6), (503, 0x503, False, False, 3)]
+    expected += FLUSH
     found = [(message.arbitration_id, message.is_extended_id, message.is_remote_frame,
               message.dlc, bytes(message.data)) for message in mirror.frames]
     # Data byte i of each frame is the handle's low byte plus i (can_selftest.c); a remote frame

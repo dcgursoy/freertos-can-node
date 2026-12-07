@@ -276,7 +276,7 @@ no reset-cause register ([cm3_retained.h](../platform/cm3/cm3_retained.h),
 | Reset | What writes the reason | The next start reads |
 |---|---|---|
 | a new QEMU process (power-on) | nothing: RAM starts zeroed, which fails the magic | POWER_ON |
-| `plat_reset(reason)`: a request, an assert, a stack overflow, malloc failed | plat_reset(): the node's report (the log ring flushed, the stack report, a line of counts), `reset: <REASON>`, the reason into the cell, SYSRESETREQ (cm3_reset.c:44-68) | that reason |
+| `plat_reset(reason)`: a request, an assert, a stack overflow, malloc failed | plat_reset(): the node's report (UART1's ring sent, polled and bounded ([cm3_can.h](../platform/cm3/cm3_can.h), AT A RESET), the log ring flushed, the stack report, three lines of counts), `reset: <REASON>`, the reason into the cell, SYSRESETREQ (cm3_reset.c:44-68) | that reason |
 | HardFault, MemManage, BusFault, UsageFault, an unexpected exception | the handler: the log ring flushed, `FATAL <fault>: cfsr .. hfsr .. mmfar .. bfar .. pc .. lr ..` with the stacked PC and LR, IMAGE_FAULT into the cell, SYSRESETREQ (cm3_reset.c:126-169) | IMAGE_FAULT |
 | the watchdog's first expiry | the NMI handler: WATCHDOG into the cell and sealed **first**, then the ring flushed and `FATAL watchdog: ...`, SYSRESETREQ (cm3_reset.c:132-135) | WATCHDOG |
 | the watchdog's second expiry (the NMI handler failed before its write) | nothing: the watchdog resets with RESEN | POWER_ON (the known limit) |
@@ -341,15 +341,23 @@ the UDP bus's 16-byte frame layout (platform/posix/can_backend.h) and a CRC-8/SA
 encoded with COBS and ended by a zero byte, 20 bytes on the wire: the FRAME_OUT packet of
 [cm3_link.h](../platform/cm3/cm3_link.h), the codec of the link's six packet types, whose
 vectors [tests/cm3/test_cm3_link.c](../tests/cm3/test_cm3_link.c) checks in QEMU. The bytes go
-through a 2 KiB ring drained by UART1's transmit interrupt; a packet that does not fit is
-dropped whole and counted. [tools/fcn_tools/canmirror.py](../tools/fcn_tools/canmirror.py)
-reads the file back into python-can messages, so the DBC decoder and its E2E check judge the
-node's telemetry offline, as the system tests judge it on the host; a packet cut short or
-damaged is counted as bad, never turned into a frame. It is the host's codec of all six types
-too, with a stream decoder for a live link, and
-[tests/python/test_canlink_vectors.py](../tests/python/test_canlink_vectors.py) holds it to the
-vectors that test_cm3_link.c holds the C codec to in QEMU: their bytes, and the value each one
-means. A change to one codec's bytes that is not made to the other fails, and so does a change
+through an 8 KiB ring drained by UART1's transmit interrupt; a packet that does not fit is dropped
+whole and counted. At a reset, which masks every interrupt, the node's reset report sends what the
+ring still holds, polled, before its own lines, waiting for room on UART1 for at most 100 ms in all
+and counting what it could not send: an ECUReset's `51 01` is not to be lost with the reset, nor is
+a host that stopped reading to hold the reset off until the watchdog changes its cause. The report's
+third line of counts gives the link's packets received and bad and the bytes sent and cut at the
+reset. In every ECUReset run through the bridge on the development laptop the ring was already empty
+then (`0 drained, 0 cut`): the transmit interrupt runs before any task, so it had sent the `51 01`
+before the diagnostic task asked for the reset. The stand-in's own test fills the ring with that
+interrupt off and shows the flush sending all of it; test_link_cm3.py's stalled-host reset case
+(below) shows the bound. [tools/fcn_tools/canmirror.py](../tools/fcn_tools/canmirror.py) reads the
+file back into python-can messages, so the DBC decoder and its E2E check judge the node's telemetry
+offline, as the system tests judge it on the host; a packet cut short or damaged is counted as bad,
+never turned into a frame. It is the host's codec of all six types too, with a stream decoder for a
+live link, and [tests/python/test_canlink_vectors.py](../tests/python/test_canlink_vectors.py) holds
+it to the vectors that test_cm3_link.c holds the C codec to in QEMU: their bytes, and the value each
+one means. A change to one codec's bytes that is not made to the other fails, and so does a change
 to the fields the host reads out of a packet.
 
 **The epoch.** UART1's connection to the host survives a reset of the board (QEMU keeps the
@@ -407,20 +415,35 @@ non-zero pad byte) are counted as bad, none delivered, without taking the good p
 along. The CAN stand-in's own test shows the stream's start and three ONLINEs without a bridge:
 the start's and those of two timer 1 one-shots in a row.
 
-[tests/target/test_link_clear_order_cm3.py](../tests/target/test_link_clear_order_cm3.py) keeps
-the receive interrupt's order a regression check, over the same kind of TCP listener: a variant
-of node A built with `FCN_CM3_FAULT_RX_CLEAR_LATE` (tests/cm3/CMakeLists.txt; the shipped node
-is not changed by a byte) clears after its reads. Each start is synced first (SYNC with the
-nonce of its first ONLINE), since the gate would drop every packet before it; then within three
-starts of ten rounds of 50 FRAME_IN packets the variant stalls, at its SYNC or in a round,
-counting fewer than 50, with a byte held in DATA, INTSTATUS.RX clear and IRQ 2 neither pending
-nor active; the shipped node is synced at every start and counts all 50 of every round of three
-starts. Where the race falls is the host's: on a laptop at a load average of 11-16, before the
-node delivered the frames it received, of 70 synced starts of the variant 31 stalled at the SYNC,
-35 in the first round and 4 in the second or third; before the link had its epoch (no SYNC), one
-start of 70 went ten rounds without a stall. Now each round's 50 frames reach the CAN driver,
-and one of them, 0x6F0, is a ping the node answers; the other identifiers, `(i*37)&0x7FF`, are
-none the node consumes.
+Two cases of test_link_cm3.py reset the node. Across an ECUReset through the bridge the tester gets
+its `51 01`, and pings from the request until the bridge has the new start's ONLINE: the new start
+answers none of those the bridge had read before that ONLINE (each one the old start answered before
+its reset, or one the bridge wrote for the old start, which the new start's gate drops, or one the
+bridge emptied out of its queue at the ONLINE), and answers a ping sent after its SYNC. Which pings
+are stale follows from the bridge's counters, not from a time: one snapshot gives both the frames it
+has read and the starts it has answered. With UART1 a client of the test's own Unix socket, which
+the test answers with SYNC and then stops reading, the node's ring fills, and an ECUReset request
+written as a FRAME_IN resets the node with the cause REQUESTED, not WATCHDOG: the reset report's
+flush gave up at its bound, and its counts show what it cut and what it sent, together at least what
+the ring held when the request was written and at most the ring's size (8,181 B of 8,192 cut and
+none drained in the runs on the development laptop). A Unix socket, not TCP: in a scratch run on the
+development laptop TCP's buffers took about 240 KB, 40 s of the node's telemetry, before UART1 had
+no room, even with the listener's receive buffer and segment size set as small as Linux allows.
+
+[tests/target/test_link_clear_order_cm3.py](../tests/target/test_link_clear_order_cm3.py) keeps the
+receive interrupt's order a regression check, over its own TCP listener (no bridge), as
+test_link_cm3.py's gate, burst and bad-block cases use: a variant of node A built with
+`FCN_CM3_FAULT_RX_CLEAR_LATE` (tests/cm3/CMakeLists.txt; the shipped node is not changed by a byte)
+clears after its reads. Each start is synced first (SYNC with the nonce of its first ONLINE), since
+the gate would drop every packet before it; then within three starts of ten rounds of 50 FRAME_IN
+packets the variant stalls, at its SYNC or in a round, counting fewer than 50, with a byte held in
+DATA, INTSTATUS.RX clear and IRQ 2 neither pending nor active; the shipped node is synced at every
+start and counts all 50 of every round of three starts. Where the race falls is the host's: on a
+laptop at a load average of 11-16, before the node delivered the frames it received, of 70 synced
+starts of the variant 31 stalled at the SYNC, 35 in the first round and 4 in the second or third;
+before the link had its epoch (no SYNC), one start of 70 went ten rounds without a stall. Now each
+round's 50 frames reach the CAN driver, and one of them, 0x6F0, is a ping the node answers; the
+other identifiers, `(i*37)&0x7FF`, are none the node consumes.
 
 **On the bus.** [tools/fcn_tools/canbridge.py](../tools/fcn_tools/canbridge.py) joins a bus of
 the host (a UDP bus slot, which it sends from, or SocketCAN) as one participant and connects it
@@ -433,20 +456,23 @@ target test gets such a run from `TargetBoard.bridged()`
 reads node A's telemetry as a second participant of the test's UDP bus: the frames it received
 are, in their order, the FRAME_OUT packets of uart1.bin, decoded with the DBC and E2E-checked as
 test_node_cm3.py does from the file. Three seconds into the run the bridge's reader stops
-reading for 2 s while the node goes on transmitting, and no frame is lost: the node's
-`mirror_dropped` stays 0, although more bytes waited than the node's 2 KiB ring holds (the test
-asserts that too, so the pause shows something). TCP is why: the connection's buffers held what
-the node wrote meanwhile (8-13 KB in the first read after the pause on the development laptop, a
-host-dependent amount), where a Unix socket takes about 280 bytes of QEMU's one-byte writes: in a
-scratch run with the bridge on a Unix socket the node's ring overflowed and lost hundreds of
-frames (about 540 on that laptop, host-dependent).
+reading while the node goes on transmitting, until its socket holds more than two of the node's
+8 KiB rings (or 6 s pass), and no frame is lost: the node's `mirror_dropped` stays 0, although
+more bytes waited than its ring holds (the test asserts that too, so the pause shows
+something). The pause ends at an amount of bytes, not after a time, because a loaded host slows
+the guest: fixed pauses of 2 and 4 s on the development laptop left 8-26 KB, the least under
+load. TCP is why nothing is lost: the connection's buffers held what the node wrote meanwhile,
+where a Unix socket takes about 280 bytes of QEMU's one-byte writes: in a scratch run with the
+bridge on a Unix socket the node's ring, then 2 KiB, overflowed and lost hundreds of frames
+(about 540 on that laptop, host-dependent).
 
 What this tests on the Cortex-M3: can_tx, the transmit queue and the driver's ISR in a real NVIC
 interrupt; the event FIFO and the abort contract
 ([tests/target/test_can_standin_cm3.py](../tests/target/test_can_standin_cm3.py) with
 [tests/cm3/can_selftest.c](../tests/cm3/can_selftest.c): bus order, the ninth frame refused,
-the abort mark, invalid frames, a mirror that holds exactly the frames sent); and all telemetry,
-Heartbeat, PackStatus, NodeInfo, BootInfo and TaskStats, decoded, the protected ones E2E-checked
+the abort mark, invalid frames, a mirror that holds exactly the frames sent, a full ring sent by the
+reset report's flush with the transmit interrupt off); and all telemetry, Heartbeat, PackStatus,
+NodeInfo, BootInfo and TaskStats, decoded, the protected ones E2E-checked
 ([tests/target/test_node_cm3.py](../tests/target/test_node_cm3.py):330).
 
 The reception of frames, the receive task, ISO-TP and UDS run on the Cortex-M3 too, through the
@@ -603,24 +629,28 @@ and runs every test labelled for the target, in two parts:
    bootloaders; the FreeRTOS self-test (time across a wrap from a task and an interrupt, a
    critical section against IRQ 31, the log ring paced, flooded and with a task and an interrupt
    against each other, the high-water mark of a known 600-byte frame, every fatal path); the CAN
-   stand-in's test; UART1 as a TCP client of a listener on the host (QEMU connects as it starts,
-   and does not start without the listener); the link's epoch, node A's ONLINE answered by the
-   bridge's SYNC, and, over that connection, everything before the SYNC dropped and no ONLINE
-   after it; node A answering pings and UDS requests (`22 F1 89`, `22 FD 00`, `10 03`, `3E 00`)
-   from a tester on a UDP bus through the bridge, with 50 timed `22 FD 00` round trips printed;
-   UART1's receive side, node A counting the packets the test writes to it over its own
-   listener and delivering their frames, and the bad blocks, echoes and FRAME_INs that hold no
-   frame of the bus as bad; a variant of node A that clears the receive interrupt's flag after
-   its reads stalling the link where node A does not, each start synced first; node A's
-   telemetry read from a UDP bus through the bridge, equal frame for frame to UART1's stream,
-   none lost across a 2 s pause of the bridge's reader; the harness's repeat of a bridged run
-   after a host-load watchdog start, checked with fakes
-   ([test_bridged_repeat_cm3.py](../tests/target/test_bridged_repeat_cm3.py)); and the node
-   scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror decoded with
-   the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's, nothing
-   received on UART1 without a bridge; node B staged, confirmed after its window and started
-   confirmed after a power-off; a faulting trial rolled back behind node A. The flash files are
-   made by the host's flash tool (the release preset's, which the script builds).
+   stand-in's test, with a full ring sent by `cm3_can_flush_bounded()`, the reset report's polled
+   flush, with the transmit interrupt off; UART1 as a TCP client of a listener on the host (QEMU
+   connects as it starts, and does not start without the listener); the link's epoch, node A's
+   ONLINE answered by the bridge's SYNC, and, over that connection, everything before the SYNC
+   dropped and no ONLINE after it; node A answering pings and UDS requests (`22 F1 89`, `22 FD 00`,
+   `10 03`, `3E 00`) from a tester on a UDP bus through the bridge, with 50 timed `22 FD 00` round
+   trips printed; an ECUReset through the bridge answered with `51 01`, whose new start answers none
+   of the pings the bridge read before its ONLINE; an ECUReset written over a Unix socket that the
+   test stopped reading, whose reset report cuts what the full ring holds at its bound, so that the
+   reset's cause stays REQUESTED; UART1's receive side, node A counting the packets the test writes
+   to it over its own listener and delivering their frames, and the bad blocks, echoes and FRAME_INs
+   that hold no frame of the bus as bad; a variant of node A that clears the receive interrupt's
+   flag after its reads stalling the link where node A does not, each start synced first; node A's
+   telemetry read from a UDP bus through the bridge, equal frame for frame to UART1's stream, none
+   lost while the bridge's reader stops until more than two of the node's 8 KiB rings wait in its
+   connection, or 6 s pass; the harness's repeat of a bridged run after a host-load watchdog start,
+   checked with fakes ([test_bridged_repeat_cm3.py](../tests/target/test_bridged_repeat_cm3.py));
+   and the node scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror
+   decoded with the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's,
+   nothing received on UART1 without a bridge; node B staged, confirmed after its window and started
+   confirmed after a power-off; a faulting trial rolled back behind node A. The flash files are made
+   by the host's flash tool (the release preset's, which the script builds).
 
 A test asserts what happened, never how long it took, and waits for an outcome with a timeout far
 above what it needs. Without the cross toolchain, newlib or QEMU the script says so and exits 0;
@@ -640,19 +670,20 @@ qemu-system-arm, prints their versions, builds the cm3 preset, runs
 [013](bug-log.md#013-a-test-read-a-window-of-one-byte-enums-as-an-array-of-int) is the
 target's), and always uploads the test results.
 
-**Host load.** QEMU without -icount keeps its guest clock running while its CPU thread is held
-up, so a stall of the host can let a watchdog expire with nothing wrong in the guest: the
-bootloader's 2 s for an image's start, the node's 500 ms. The target tests therefore run
-serially, and a reset cause WATCHDOG that a test does not cause fails it with a "host load?" hint
+**Host load.** QEMU without -icount keeps its guest clock running while its CPU thread is held up,
+so a stall of the host can let a watchdog expire with nothing wrong in the guest: the bootloader's
+2 s for an image's start, the node's 500 ms. The target tests therefore run serially, and a reset
+cause WATCHDOG that a test does not cause fails it with a "host load?" hint
 ([tests/target/conftest.py](../tests/target/conftest.py)), so that it is not mistaken for a
 bootloader bug. Node A's 40 s run, the longest, is repeated once when its only fault is such a
 reset, with a warning in pytest's summary and the first attempt's files kept; a second one fails
 (test_node_cm3.py:12-19, :32-42). A bridged run on the bus is repeated the same way
-(`TargetBoard.repeat_on_watchdog()`, which writes repeated.txt). The self-test's contention
-phase waits for enough lines from timer 1's interrupt and gives the same hint when a loaded host
-holds it off to its cap. The bench
-does the same with a start after a WATCHDOG reset no workload causes: the run is repeated once and
-recorded (`repeated`), and a second one writes no result.
+(`TargetBoard.repeat_on_watchdog()`, which writes repeated.txt); a run that resets the node itself
+names its own start's cause (the ECUReset case: REQUESTED), which does not rule the repetition out.
+The self-test's contention phase waits for enough lines from timer 1's interrupt and gives the same
+hint when a loaded host holds it off to its cap. The bench does the same with a start after a
+WATCHDOG reset no workload causes: the run is repeated once and recorded (`repeated`), and a second
+one writes no result.
 
 ## Deviations from the phase 7 plan
 
@@ -718,7 +749,7 @@ hardware:
   ring never meet a UART slower than the code, so the log ring's peak of 143 B
   (`summary.log_ring_peak`) says nothing about what a UART at 115,200 baud would leave in it. A
   real part's UART takes 10 bit times a byte, about 87 µs at 115,200 baud (computed, not
-  measured): whether the log's 4 KiB ring and the mirror's 2 KiB ring keep up with the node at
+  measured): whether the log's 4 KiB ring and the mirror's 8 KiB ring keep up with the node at
   that rate is not shown here.
 
 Beyond these, every time (QEMU is not cycle-accurate, [above](#the-measured-figures)), the bus

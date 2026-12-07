@@ -53,8 +53,9 @@ _Noreturn void plat_reset(plat_reset_reason_t reason)
     }
     s_resetting = true;
 
-    /* The report first (the node's: what its log ring still holds, then the stack report), so
-     * that the reset's own line is the last one. */
+    /* The report first (the node's, reset_report() in node_main_cm3.c: UART1's ring sent, what
+     * its log ring still holds, the stack report, its counts), so that the reset's own line is
+     * the last one. */
     if (s_report != NULL) {
         s_report(reason);
     }

@@ -50,6 +50,8 @@ def test_every_word_is_read_by_its_name(tmp_path):
     assert stats["link_rx_packets"] == 15 and stats["link_bad"] == 16
     # The receive FIFO's words, appended after the link's (cm3_can.h's order).
     assert (stats["rx_delivered"], stats["rx_fifo_overruns"], stats["rx_irqs"]) == (20, 21, 22)
+    # The flush at a reset's, appended after those.
+    assert (stats["wire_tx_drained_at_reset"], stats["wire_tx_cut_at_reset"]) == (23, 24)
     assert not (tmp_path / "scratch.bin").exists()
 
 

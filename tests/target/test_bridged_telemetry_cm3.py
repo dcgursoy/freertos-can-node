@@ -10,9 +10,10 @@ opens the bus before QEMU starts and reads it in a thread of its own (fcn_tools.
 so that its socket does not overflow.
 
 Node A, adopted from lib/boot's factory state, runs RUN_SECONDS of guest time. Once it has run
-PAUSE_AT seconds, the bridge's guest reader stops reading for PAUSE_S of host time while the
-guest goes on transmitting: its bytes wait in the TCP connection's buffers, which hold far more
-than that (fcn_tools.canbridge, THE CONNECTION). Then the CPU is stopped over QMP, the stand-in's
+PAUSE_AT seconds, the bridge's guest reader stops reading while the guest goes on transmitting,
+until its socket holds more than BACKLOG_RINGS times the node's transmit ring, or PAUSE_MAX_S of
+host time pass: the bytes wait in the TCP connection's buffers, which hold far more than that
+(fcn_tools.canbridge, THE CONNECTION). Then the CPU is stopped over QMP, the stand-in's
 counts and the transmit queue's slot counters are copied out, and the board is powered off. The
 test asserts:
 
@@ -35,7 +36,10 @@ the artifacts directory.
 from __future__ import annotations
 
 import dataclasses
+import fcntl
 import json
+import struct
+import termios
 import threading
 import time
 
@@ -54,8 +58,14 @@ pytestmark = [pytest.mark.target, pytest.mark.timeout(600)]
 #: Guest seconds node A runs, and the second at which the bridge's reader pauses.
 RUN_SECONDS = 10
 PAUSE_AT = 3
-#: How long the bridge's guest reader does not read (host time; the harness's own pause).
-PAUSE_S = 2.0
+#: The bridge's guest reader does not read until its socket holds more than BACKLOG_RINGS times
+#: node A's transmit ring (an outcome, so that the backlog asserted below is not a near thing on
+#: a loaded host, whose guest writes less in a given time), or until PAUSE_MAX_S of host time
+#: pass, which keeps the pause inside the run (PAUSE_AT + PAUSE_MAX_S < RUN_SECONDS for a guest
+#: that keeps up with the host's time). The pause is the harness's own; its length is printed,
+#: never a figure.
+BACKLOG_RINGS = 2
+PAUSE_MAX_S = 6.0
 #: How long a run may take to show what the test waits for: far above what it needs; never a
 #: figure.
 RUN_TIMEOUT_S = RUN_SECONDS + 120.0
@@ -68,23 +78,36 @@ def _key(message: can.Message) -> tuple:
 
 
 class ReaderPause:
-    """Stops the bridge's guest reader for `seconds` once: the next bytes it has read wait until
-    then, and it reads nothing meanwhile. The bridge has no pause of its own, so this wraps its
-    reader's handler of the bytes read (Bridge._take_guest_bytes, which writes uart1.bin and
-    sends on the bus, and says that this test relies on it doing both), as only a test would. It
-    records how many bytes the reader took in its first read after the pause: what the guest
-    wrote meanwhile, up to one read's size (host-dependent)."""
+    """Stops the bridge's guest reader once, until the guest's socket holds more than `backlog`
+    bytes or `max_seconds` pass (`seconds`, how long it took): the next bytes it has read wait
+    until then, and it reads nothing meanwhile. The bridge has no pause of its own, so this wraps
+    its reader's handler of the bytes read (Bridge._take_guest_bytes, which writes uart1.bin and
+    sends on the bus, and says that this test relies on it doing both), and reads its socket
+    (Bridge._guest), as only a test would. It records how many bytes the reader took in its
+    first read after the pause: what the guest wrote meanwhile, up to one read's size
+    (host-dependent)."""
 
-    def __init__(self, bridge: canbridge.Bridge, seconds: float) -> None:
-        self.seconds = seconds
+    def __init__(self, bridge: canbridge.Bridge, backlog: int, max_seconds: float) -> None:
+        self.backlog = backlog
+        self.max_seconds = max_seconds
+        self.seconds = 0.0
         self.over = threading.Event()
         self.backlog_bytes: int | None = None
+        self._bridge = bridge
         self._take = bridge._take_guest_bytes
         bridge._take_guest_bytes = self._pausing
 
+    def _queued(self) -> int:
+        """The bytes waiting at the bridge's end of the guest's connection (FIONREAD)."""
+        guest = self._bridge._guest
+        return struct.unpack("i", fcntl.ioctl(guest.fileno(), termios.FIONREAD, bytes(4)))[0]
+
     def _pausing(self, data: bytes) -> None:
         if not self.over.is_set():
-            time.sleep(self.seconds)
+            start = time.monotonic()
+            while self._queued() <= self.backlog and time.monotonic() - start < self.max_seconds:
+                time.sleep(0.05)
+            self.seconds = time.monotonic() - start
             self.over.set()
         elif self.backlog_bytes is None:
             self.backlog_bytes = len(data)
@@ -103,7 +126,7 @@ class Attempt:
     slots: dict
 
 
-def _attempt(board, ports, image) -> Attempt:
+def _attempt(board, ports, image, ring_bytes: int) -> Attempt:
     board.factory(board.image("node", "a"))
     tester = bus_module.open_bus(f"udp:{ports.bus}")
     try:
@@ -111,7 +134,7 @@ def _attempt(board, ports, image) -> Attempt:
             with board.bridged(ports) as run:
                 started = run.board.wait_for(ALIVE.format(PAUSE_AT), RUN_TIMEOUT_S)
                 assert started.ended == "matched", f"node A not {PAUSE_AT} s alive; see {run.path}"
-                pause = ReaderPause(run.bridge, PAUSE_S)
+                pause = ReaderPause(run.bridge, BACKLOG_RINGS * ring_bytes, PAUSE_MAX_S)
                 assert pause.over.wait(RUN_TIMEOUT_S), "the bridge's reader never paused"
                 ended = run.board.wait_for(ALIVE.format(RUN_SECONDS), RUN_TIMEOUT_S)
                 assert ended.ended == "matched", f"node A not {RUN_SECONDS} s alive; see {run.path}"
@@ -130,7 +153,7 @@ def test_node_a_telemetry_reaches_the_bus_whole_through_the_bridge_across_a_read
         board, ports):
     image = elf.read(board.build["node_a.elf"])
     ring_bytes = cm3node.local_symbol(image, "cm3_can.c", "s_mirror").size
-    attempt = board.repeat_on_watchdog(lambda: _attempt(board, ports, image))
+    attempt = board.repeat_on_watchdog(lambda: _attempt(board, ports, image, ring_bytes))
     run, on_bus, pause = attempt.run, attempt.on_bus, attempt.pause
     can_stats, slots = attempt.can_stats, attempt.slots
 
@@ -140,18 +163,18 @@ def test_node_a_telemetry_reaches_the_bus_whole_through_the_bridge_across_a_read
     counters = json.loads((run.path / canbridge.COUNTERS_FILE).read_text())
     mirror = canmirror.read_file(run.path / canbridge.UART1_FILE)
     print(f"frames on the bus {len(on_bus)}; bridge {counters}; node {can_stats}; after the "
-          f"{PAUSE_S} s pause the reader took {pause.backlog_bytes} B at once (host-dependent; "
-          f"the node's ring holds {ring_bytes} B)")
+          f"{pause.seconds:.1f} s pause the reader took {pause.backlog_bytes} B at once "
+          f"(host-dependent; the node's ring holds {ring_bytes} B)")
 
     # The pause happened while the guest was transmitting (host time; the harness's own), and
     # the guest wrote more meanwhile than its own ring holds: without the connection's buffers
     # the ring would have overflowed, so mirror_dropped == 0 below shows that they held it.
-    assert counters["max_guest_silence_s"] >= PAUSE_S, counters
+    assert counters["max_guest_silence_s"] >= pause.seconds, counters
     assert pause.backlog_bytes is not None, "no read of the bridge's reader after its pause"
     assert pause.backlog_bytes > ring_bytes, (
-        f"{pause.backlog_bytes} B waited during the {PAUSE_S} s pause, no more than the node's "
-        f"{ring_bytes} B ring holds: the guest ran too little meanwhile on this host to show "
-        f"anything")
+        f"{pause.backlog_bytes} B waited during the {pause.seconds:.1f} s pause, no more than "
+        f"the node's {ring_bytes} B ring holds: the guest ran too little meanwhile on this host "
+        f"to show anything")
 
     # The bus carried exactly what UART1 carried, in its order.
     assert not mirror.bad, f"{len(mirror.bad)} bad blocks in uart1.bin, the first {mirror.bad[0]}"

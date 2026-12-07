@@ -4,15 +4,24 @@
 writes into cm3_link.h's packets, puts them through the epoch gate, counts them and hands the
 frame of each FRAME_IN to the node's receive FIFO, where the CAN driver takes it.
 
-The first two tests run node A on a bus through the bridge (TargetBoard.bridged(), conftest.py;
-fcn_tools.canbridge). In the first the node's stream starts with a lone delimiter and ONLINE, the
-bridge answers each ONLINE with SYNC, and the node is synced, having received nothing before it.
-In the second the test is a tester on that bus: the node answers pings with pongs and UDS
-requests over ISO-TP (fcn_tools.diag: udsoncan and can-isotp, the host's oracle), so reception,
-ISO-TP and UDS run on the target. The test times 50 requests of 22 FD 00 one after another and
-prints the round trips' minimum, median and maximum (also in round_trips.json of the run): a
-figure of the harness on the host that runs it (QEMU without -icount, the link's bytes paced by
-the host), never asserted, from which the flasher's --slow-link wait for a late answer is sized.
+The first three tests run node A on a bus through the bridge (TargetBoard.bridged(),
+conftest.py; fcn_tools.canbridge). In the first the node's stream starts with a lone delimiter and
+ONLINE, the bridge answers each ONLINE with SYNC, and the node is synced, having received nothing
+before it. In the second the test is a tester on that bus: the node answers pings with pongs and
+UDS requests over ISO-TP (fcn_tools.diag: udsoncan and can-isotp, the host's oracle), so
+reception, ISO-TP and UDS run on the target. The test times 50 requests of 22 FD 00 one after
+another and prints the round trips' minimum, median and maximum (also in round_trips.json of the
+run): a figure of the harness on the host that runs it (QEMU without -icount, the link's bytes
+paced by the host), never asserted, from which the flasher's --slow-link wait for a late answer
+is sized. In the third the tester asks for an ECUReset and gets its 51 01, which the node's reset
+report sends if UART1's transmit interrupt has not (cm3_can.h, AT A RESET); it sends pings from
+the request until the bridge has the new start's ONLINE, and the new start answers none of those
+the bridge had read before that ONLINE (what the bridge wrote for the old start is dropped, by
+the bridge or by the new start's gate), and answers a ping sent after its SYNC.
+
+The fourth runs node A with UART1 on a Unix socket of its own that it stops reading after the
+SYNC, so that the node's ring fills, and asks for an ECUReset then: the reset report's flush
+gives up at its bound and counts what it left, and the reset's cause stays REQUESTED.
 
 The others share one QEMU process of node A, adopted from lib/boot's factory state, with UART1 a
 TCP client of the test's own listener (fcn_tools.qemu.uart1_socket(); no bridge): the test is the
@@ -40,6 +49,7 @@ import re
 import socket
 import statistics
 import struct
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -76,6 +86,19 @@ POLLS = 50
 #: Shorter than WAIT_S, so that a node that receives nothing fails the test well within its
 #: timeout. A UDS request waits for udsoncan's P2client, fcn_tools.diag's 1 s.
 ANSWER_S = 10.0
+
+#: The ECUReset case pings while the node restarts, one ping each PING_GAP_S (host time), until
+#: the bridge has the new start's ONLINE: about 20 pings in a restart on the development laptop,
+#: a count of the host, never asserted beyond one.
+PING_GAP_S = 0.002
+#: The second and third lines of counts in the node's reset report (node_main_cm3.c,
+#: reset_report()), one after the other.
+_CAN_COUNTS = re.compile(r"^counts: can (\d+) done, (\d+) aborted, (\d+) refused, mirror (\d+) "
+                         r"dropped\r?\ncounts: link (\d+) received, (\d+) bad; wire at reset "
+                         r"(\d+) drained, (\d+) cut\r?$", re.MULTILINE)
+#: The bytes cm3_can.c's transmit ring holds (CM3_CAN_MIRROR_RING_BYTES); the stalled case reads
+#: its size from the ELF and checks it against this.
+RING_BYTES = 8192
 
 _BOOT_START = re.compile(r"I boot: fcn_boot \S+ starting: reset cause (\w+)")
 _NODE_START = re.compile(r"I main: fcn_node \S+ starting")
@@ -185,22 +208,29 @@ def _sync(board: qemu.Board, link: socket.socket, image: elf.ElfFile, work: Path
     return onlines[0], at_sync
 
 
-@pytest.fixture(scope="module")
-def node(target_build, artifacts_root):
-    """Node A with UART1 connected to the test (see the module's text), started and synced;
-    killed after the module's tests."""
+def _factory_flash(target_build, work: Path) -> Path:
+    """The flash file of a run of node A in `work`, adopted from lib/boot's factory state; the
+    test skipped, or failed with FCN_REQUIRE_TARGET=1, if there is no QEMU to run it."""
     if not qemu.available():
         message = f"{qemu.QEMU} not found (install it: apt install qemu-system-arm)"
         if os.environ.get("FCN_REQUIRE_TARGET", "0") == "1":
             pytest.fail(f"{message}; FCN_REQUIRE_TARGET=1 makes that a failure", pytrace=False)
         pytest.skip(message)
-    work = artifacts_root / "test_link_cm3"
     work.mkdir(parents=True, exist_ok=True)
     flash = work / "flash.bin"
     packed = image_format.pack(target_build["node_a"].read_bytes(),
                                image_format.parse_version("1.0.0"),
                                image_format.TARGETS["mps2-an385"])
     flash.write_bytes(flash_format.factory_state({0: packed}))
+    return flash
+
+
+@pytest.fixture(scope="module")
+def node(target_build, artifacts_root):
+    """Node A with UART1 connected to the test (see the module's text), started and synced;
+    killed after the module's tests."""
+    work = artifacts_root / "test_link_cm3"
+    flash = _factory_flash(target_build, work)
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(WAIT_S)
     board = qemu.Board(target_build["boot"], flash, work,
@@ -449,6 +479,252 @@ def test_through_the_bridge_node_a_answers_pings_and_uds_requests(board, ports, 
     assert stats["rx_delivered"] == counters["frames_to_guest"], (stats, counters)
     assert (counters["link_bad"], counters["transport_overflow"],
             counters["bus_rx_overflow"]) == (0, 0, 0), counters
+
+
+@dataclass
+class AcrossAReset:
+    """What the tester got across node A's ECUReset (the case below): the response, the payloads
+    of the pings it sent during the restart and how many of them, at least, the bridge had read
+    before the new start's ONLINE (the stale ones, the first `stale` payloads), the bridge's
+    counters just before the request, the fresh ping, the host's seconds from the start of the
+    ECUReset's thread (its connection, then the request) to the first snapshot of the bridge's
+    counters with the new start's ONLINE (a harness figure, at the ping loop's granularity), and
+    the new start's counts at the end."""
+    run: object
+    response: bytes
+    payloads: list[bytes]
+    stale: int
+    before_reset: dict
+    fresh: bytes
+    restart_s: float
+    stats: dict[str, int]
+
+
+def _across_a_reset(board, ports, image: elf.ElfFile) -> AcrossAReset:
+    """One bridged run of node A, adopted from factory state: once it is synced, an ECUReset,
+    asked in a thread of its own, and meanwhile pings until the bridge has the new start's
+    ONLINE; the wait for the new start's SYNC, a fresh ping, and the CPU stopped and the new
+    start's counts copied out. The pings start with the request, not after its answer: the
+    restart is over within tens of milliseconds, before udsoncan hands the answer back. A ping
+    the old start takes before its reset is answered then, before the new start's ONLINE in the
+    stream.
+
+    Which pings are stale: the bridge's counters() is one snapshot, under the lock that its bus
+    reader takes to count a frame (frames_in) and its guest reader to answer an ONLINE (starts).
+    So in a snapshot with starts 1, every frame frames_in counts was read before the new start's
+    ONLINE, and the bridge reads the tester's frames in their order: the first frames_in - base
+    pings are stale, whatever the timing. A ping read later is not counted as stale, even if it
+    was sent before the restart ended."""
+    def counts() -> dict[str, int]:
+        return cm3node.read_can_stats(run.board, image, run.path / "stats.bin")
+
+    board.factory(board.image("node", "a"))
+    with board.bridged(ports) as run:
+        started = run.board.wait_for(STARTED, WAIT_S)
+        assert started.ended == "matched", f"node A did not start; see {run.path}"
+        assert _wait_until(counts, lambda c: c["link_synced"] >= 1)["link_synced"] == 1
+        tester = bus_module.open_bus(run.can)
+        answer: dict[str, object] = {}
+
+        def ecu_reset() -> None:
+            try:
+                with diag.connect(run.can) as client:
+                    answer["response"] = bytes(client.ecu_reset(1).original_payload)
+            except Exception as error:  # reported by the test, with the run's directory
+                answer["error"] = error
+
+        asking = threading.Thread(target=ecu_reset, daemon=True)
+        try:
+            before_reset = run.bridge.counters()
+            asking.start()
+            asked = time.monotonic()
+            payloads: list[bytes] = []
+            stale = 0
+            while True:
+                snapshot = run.bridge.counters()
+                if snapshot["starts"] >= 2 or time.monotonic() >= asked + WAIT_S:
+                    break
+                # The frames read since the request was asked, but for the request itself (a
+                # single frame): if the bridge has not read it yet, one ping fewer than it read,
+                # never more.
+                stale = max(0, snapshot["frames_in"] - before_reset["frames_in"] - 1)
+                payloads.append(b"RST" + struct.pack("<I", len(payloads)))
+                tester.send(can.Message(arbitration_id=bus_module.ID_PING, data=payloads[-1],
+                                        is_extended_id=False))
+                time.sleep(PING_GAP_S)
+            restart_s = time.monotonic() - asked
+            assert snapshot["starts"] == 2, f"no new start's ONLINE; see {run.path}"
+            asking.join(WAIT_S)
+            assert "error" not in answer and not asking.is_alive(), \
+                f"ECUReset: {answer.get('error', 'no answer')}; see {run.path}"
+            response = answer["response"]
+            assert _wait_until(counts, lambda c: c["link_synced"] >= 1)["link_synced"] == 1, \
+                f"the new start is not synced; see {run.path}"
+            fresh = b"FRESH"
+            tester.send(can.Message(arbitration_id=bus_module.ID_PING, data=fresh,
+                                    is_extended_id=False))
+            pong = bus_module.wait_for(tester, lambda m: bus_module.is_pong(m)
+                                       and bytes(m.data) == fresh, timeout=ANSWER_S)
+            assert pong is not None, f"the fresh ping not answered in {ANSWER_S} s; see {run.path}"
+        finally:
+            tester.shutdown()
+        run.board.stop()
+        stats = counts()
+    return AcrossAReset(run, response, payloads, stale, before_reset, fresh, restart_s, stats)
+
+
+def test_through_the_bridge_an_ecu_reset_is_answered_and_the_new_start_takes_no_stale_frame(
+        board, ports, capsys):
+    image = elf.read(board.build["node_a.elf"])
+    # The ECUReset's own start (REQUESTED) does not rule out the repetition for a watchdog's.
+    got = board.repeat_on_watchdog(lambda: _across_a_reset(board, ports, image),
+                                   expected=("REQUESTED",))
+    run, stats = got.run, got.stats
+    counters = json.loads((run.path / canbridge.COUNTERS_FILE).read_text())
+    console = run.board.uart0()
+    with capsys.disabled():   # into the job's log, passed or not
+        print(f"\nECUReset over the bridge: {got.restart_s:.3f} s from the start of the request's "
+              f"thread (connection and request) to the bridge's counters showing the new start "
+              f"(host time with QEMU un-icounted, at the ping loop's granularity: a harness "
+              f"figure)")
+    print(f"bridge {counters}; new start {stats}")
+
+    # The positive response came, and the node reset at the request (not by its watchdog,
+    # which bridged() would have reported), once.
+    assert got.response == b"\x51\x01", got.response.hex()
+    assert _BOOT_START.findall(console) == ["POWER_ON", "REQUESTED"], \
+        f"see {run.path}/uart0.log\n{_tail(console)}"
+    assert len(_NODE_START.findall(console)) == 2 and "FATAL" not in console, \
+        f"see {run.path}/uart0.log\n{_tail(console)}"
+    # The reset report's counts of the old start: the request received, nothing bad, and
+    # nothing left in UART1's ring that the flush could not send.
+    reports = _CAN_COUNTS.findall(console)
+    assert len(reports) == 1, f"{len(reports)} reset reports; see {run.path}/uart0.log"
+    _, _, _, dropped, received, bad, drained, cut = (int(word) for word in reports[0])
+    print(f"the old start's reset report: {reports[0]}")
+    assert (dropped, bad, cut) == (0, 0, 0) and received >= 1, reports[0]
+
+    # Pings fell into the restart: the bridge had read some before the new start's ONLINE, so
+    # each of those was either written for the old start (before the new SYNC) or emptied out
+    # of the queue by that ONLINE.
+    print(f"pings during the restart: {len(got.payloads)} sent, {got.stale} read by the bridge "
+          f"before the new start's ONLINE (stale)")
+    assert got.stale >= 1, (f"no ping was read before the new start's ONLINE ({len(got.payloads)} "
+                            f"sent): nothing stale to show")
+    assert counters["starts"] == 2 and counters["link_bad"] == 0, counters
+    # Something of them reached the new start before its SYNC, or was emptied out of the queue.
+    dropped_offline = counters["dropped_offline"] - got.before_reset["dropped_offline"]
+    assert stats["rx_before_sync"] >= 1 or dropped_offline >= 1, (stats, counters)
+
+    # The node's stream: the new start answered none of the restart pings, and the fresh ping.
+    packets = [item for item in canmirror.StreamDecoder(canmirror.NODE_TO_HOST).feed(
+        (run.path / canbridge.UART1_FILE).read_bytes()) if isinstance(item, canmirror.Packet)]
+    nonces = [packet.value.nonce for packet in packets if packet.type == canmirror.ONLINE]
+    new_start = next(i for i, packet in enumerate(packets)
+                     if packet.type == canmirror.ONLINE and packet.value.nonce != nonces[0])
+    pongs = [bytes(packet.value.data) for packet in packets[new_start:]
+             if packet.type == canmirror.FRAME_OUT and bus_module.is_pong(packet.value)]
+    old_pongs = [bytes(packet.value.data) for packet in packets[:new_start]
+                 if packet.type == canmirror.FRAME_OUT and bus_module.is_pong(packet.value)]
+    stale = set(got.payloads[:got.stale])
+    print(f"restart pings the old start answered before its reset: {len(old_pongs)}")
+    assert not stale & set(pongs), sorted(stale & set(pongs))
+    assert got.fresh in pongs, pongs
+    # The new start: synced, nothing bad, its frames all out.
+    assert (stats["link_synced"], stats["link_bad"], stats["mirror_dropped"]) == (1, 0, 0), stats
+
+
+def _ring_fill(board: qemu.Board, image: elf.ElfFile, scratch: Path) -> int:
+    """The bytes cm3_can.c's transmit ring holds (head minus tail), CPU stopped by the caller."""
+    def word(name: str) -> int:
+        symbol = cm3node.local_symbol(image, "cm3_can.c", name)
+        return struct.unpack("<I", board.memsave(symbol.value, 4, scratch))[0]
+
+    return (word("s_mirror_head") - word("s_mirror_tail")) & 0xFFFFFFFF
+
+
+def test_a_reset_report_cuts_what_a_host_that_stopped_reading_left_in_the_ring(
+        target_build, artifacts_root):
+    """cm3_can.h, AT A RESET: the reset report's flush waits for room on UART1 only so long.
+    Node A runs with UART1 a client of the test's Unix socket (not TCP, whose buffers would take
+    minutes of the node's bytes: a Unix socket takes about 280 of QEMU's one-byte writes, see
+    docs/target.md). The test answers the node's ONLINE with SYNC and then reads nothing more, so
+    that UART1 soon has no room: the node's ring fills and drops packets. Then the test writes
+    an ECUReset request (02 11 01, a single frame to the diagnostic request ID) as a FRAME_IN.
+    The node resets at the request, not by its watchdog (the cause the next start reads is
+    REQUESTED): the flush gave up at its bound. Its report counts what it left (cut) and what it
+    sent (drained), at least what the ring held when the request was written and at most the
+    ring's size: nothing leaves the ring meanwhile, as nothing reads. That fails if the reset
+    report does not call the flush (both 0), or if the flush waits without a bound (a WATCHDOG
+    start, and no report)."""
+    image = elf.read(target_build["node_a.elf"])
+    assert cm3node.local_symbol(image, "cm3_can.c", "s_mirror").size == RING_BYTES
+    work = artifacts_root / "test_link_cm3_stalled"
+    flash = _factory_flash(target_build, work)
+    # Short: a Unix socket's path has room for about 100 bytes, an artifacts path may not fit.
+    socket_dir = tempfile.TemporaryDirectory(prefix="fcn-stall-")
+    path = Path(socket_dir.name) / "uart1"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(path))
+    listener.listen(1)
+    listener.settimeout(WAIT_S)
+    board = qemu.Board(target_build["boot"], flash, work,
+                       uart1=["-chardev", f"socket,id=u1,path={path},server=off",
+                              "-serial", "chardev:u1"])
+
+    def counts() -> dict[str, int]:
+        return cm3node.read_can_stats(board, image, work / "stats.bin")
+
+    with socket_dir, listener, board:
+        link, _ = listener.accept()
+        try:
+            started = board.wait_for(STARTED, WAIT_S)
+            assert started.ended == "matched", f"node A did not start; see {work}/uart0.log"
+            # The start's ONLINE, answered; from here on the test reads nothing.
+            decoder = canmirror.StreamDecoder(canmirror.NODE_TO_HOST)
+            link.settimeout(WAIT_S)
+            nonce = None
+            while nonce is None:
+                data = link.recv(4096)
+                assert data, f"UART1's connection ended before an ONLINE; see {work}"
+                nonce = next((item.value.nonce for item in decoder.feed(data)
+                              if isinstance(item, canmirror.Packet)
+                              and item.type == canmirror.ONLINE), None)
+            link.sendall(canmirror.encode_sync(nonce))
+            stalled = time.monotonic()
+            assert _wait_until(counts, lambda c: c["link_synced"] >= 1)["link_synced"] == 1
+            full = _wait_until(counts, lambda c: c["mirror_dropped"] >= 1)
+            assert full["mirror_dropped"] >= 1, \
+                f"the node's ring never filled in {WAIT_S} s with nothing read: {full}"
+            filled_s = time.monotonic() - stalled
+            board.stop()
+            try:
+                held = _ring_fill(board, image, work / "ring.bin")
+            finally:
+                board.cont()
+            request = can.Message(arbitration_id=diag.REQUEST_ID, is_extended_id=False,
+                                  data=b"\x02\x11\x01" + b"\xCC" * 5)
+            link.sendall(canmirror.encode_frame_in(request))
+            restarted = board.wait_for(STARTED, WAIT_S, count=2)
+            console = board.uart0()
+        finally:
+            board.kill()
+            link.close()
+    print(f"ring full {filled_s:.1f} s after the SYNC with nothing read (host-dependent); "
+          f"{held} B in the ring when the request was written")
+    assert restarted.ended == "matched", f"no new start; see {work}/uart0.log\n{_tail(console)}"
+    assert _BOOT_START.findall(console) == ["POWER_ON", "REQUESTED"], \
+        f"see {work}/uart0.log\n{_tail(console)}"
+    assert "FATAL" not in console, f"see {work}/uart0.log\n{_tail(console)}"
+    reports = _CAN_COUNTS.findall(console)
+    assert len(reports) == 1, f"{len(reports)} reset reports; see {work}/uart0.log"
+    _, _, _, dropped, received, bad, drained, cut = (int(word) for word in reports[0])
+    print(f"the reset report: {reports[0]}")
+    assert dropped >= 1 and received >= 1 and bad == 0, reports[0]
+    assert cut >= 1, f"the flush left nothing in the ring: {reports[0]}"
+    assert RING_BYTES - canmirror.WIRE_LEN < held <= drained + cut <= RING_BYTES, \
+        (held, reports[0])
+    flash.unlink(missing_ok=True)
 
 
 def test_before_its_sync_the_node_drops_everything_and_the_sync_opens_the_gate(node):

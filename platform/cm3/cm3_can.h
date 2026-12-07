@@ -50,6 +50,15 @@
  * packet that does not fit is dropped whole and counted (cm3_can_stats()), so the counters of
  * the telemetry show the gap.
  *
+ * AT A RESET. plat_reset() masks every interrupt, so the transmit interrupt no longer empties
+ * the ring: what it still holds would be lost with the reset, among it, at an ECUReset, the
+ * positive response 51 01 whose transmission was the reset's signal (app/diag.h, ECURESET).
+ * The node's reset report therefore empties it first, polled (cm3_can_flush_bounded()). QEMU
+ * takes a byte at once while the host's end reads; a host that stopped reading leaves UART1
+ * full, so the flush waits for room only until CM3_CAN_FLUSH_BOUND_MS after its start and
+ * counts what it could not send (wire_tx_cut_at_reset), rather than wait until the watchdog
+ * resets the node and the reset's cause becomes WATCHDOG.
+ *
  * THE EPOCH. UART1's connection to the host survives a reset of the board (QEMU keeps the
  * character device), so bytes the host wrote for one start of the node would reach the next.
  * Each start therefore names itself with a nonce (the retained cell's reset count XOR the low
@@ -94,8 +103,16 @@
 #define CM3_CAN_MIRROR_PACKET (CM3_LINK_LAYOUT_BYTES + 2U)
 #define CM3_CAN_MIRROR_WIRE   (CM3_LINK_LAYOUT_BYTES + CM3_LINK_OVERHEAD)
 
-/** Bytes the mirror's ring holds. */
-#define CM3_CAN_MIRROR_RING_BYTES 2048U
+/** Bytes the mirror's ring holds: 409 FRAME_OUTs, about 1.2 s of node A's telemetry, for the
+ *  times the host's end of UART1 cannot take the bytes at once (its reader paused, the
+ *  connection's buffers full). A power of two. */
+#define CM3_CAN_MIRROR_RING_BYTES 8192U
+
+/** How long cm3_can_flush_bounded() may wait for room on UART1 in all, from its start: well
+ *  inside what the watchdog leaves a node that kicked it within its last health period
+ *  (APP_WDG_TIMEOUT_MS 500, APP_HEALTH_PERIOD_MS 100), so that the reset's cause stays the
+ *  caller's. */
+#define CM3_CAN_FLUSH_BOUND_MS 100U
 
 /** The stand-in's counts since cm3_can_start(). Words are only ever appended, so that a reader
  *  of the first ones (tools/fcn_tools/cm3node.py) stays right. */
@@ -115,6 +132,9 @@ typedef struct {
     uint32_t rx_delivered;     /**< received frames put into the receive FIFO */
     uint32_t rx_fifo_overruns; /**< received frames lost: the receive FIFO was full */
     uint32_t rx_irqs;          /**< calls of the driver's ISR with PLAT_CAN_IRQ_RX */
+    uint32_t wire_tx_drained_at_reset; /**< bytes cm3_can_flush_bounded() sent (AT A RESET) */
+    uint32_t wire_tx_cut_at_reset;     /**< bytes it left in the ring: UART1 had no room for
+                                            them within CM3_CAN_FLUSH_BOUND_MS */
 } cm3_can_stats_t;
 
 /** The time between two ONLINEs while no SYNC has come (THE EPOCH). */
@@ -128,6 +148,12 @@ void cm3_can_start(void);
 
 /** The counts. Any context. */
 void cm3_can_stats(cm3_can_stats_t *out);
+
+/** Send what the mirror's ring holds to UART1, polled, waiting for room on UART1 until
+ *  CM3_CAN_FLUSH_BOUND_MS after the call; what is left then stays unsent (AT A RESET). Counts
+ *  both. With every interrupt masked only (plat_reset()'s report): the transmit interrupt must
+ *  not run meanwhile, as it is the ring's other consumer. */
+void cm3_can_flush_bounded(void);
 
 /** IRQ 31, the controller's interrupt (THE CONTRACT). */
 void IRQ31_Handler(void);

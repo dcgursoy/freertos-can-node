@@ -13,12 +13,13 @@
  * one priority never interrupt each other; cm3_can_start() writes the epoch's first bytes before
  * it enables either. The producer writes the bytes and then the head count, the consumer reads
  * the head count and then the bytes, each a volatile access, and each count is one 32-bit word,
- * read and written whole. The link's decoder and the epoch gate belong to UART1's receive
- * interrupt; timer 1's interrupt reads whether the gate is open, at the same priority. The
- * receive FIFO is another of lib/ring's SPSC rings: UART1's receive interrupt pushes, the
- * driver's receive task pops (plat_can_rx(), one task by plat_can.h's rule). The counts
- * are written by those three interrupts (all at CM3_PRIO_CAN, so none interrupts another) and the
- * task side inside its critical section, which holds them all off.
+ * read and written whole. At a reset cm3_can_flush_bounded() takes the consumer's place, with
+ * every interrupt masked, so that neither side runs meanwhile. The link's decoder and the epoch
+ * gate belong to UART1's receive interrupt; timer 1's interrupt reads whether the gate is open,
+ * at the same priority. The receive FIFO is another of lib/ring's SPSC rings: UART1's receive
+ * interrupt pushes, the driver's receive task pops (plat_can_rx(), one task by plat_can.h's
+ * rule). The counts are written by those three interrupts (all at CM3_PRIO_CAN, so none
+ * interrupts another) and the task side inside its critical section, which holds them all off.
  */
 #include "cm3_can.h"
 
@@ -34,6 +35,7 @@
 #include "cm3_link.h"
 #include "cm3_regs.h"
 #include "cm3_retained.h"
+#include "cm3_time.h"
 #include "cm3_uart.h"
 #include "platform.h"
 #include "ring/spsc_ring.h"
@@ -173,6 +175,37 @@ void UART1_TX_Handler(void)
         tail++;
         s_mirror_tail = tail;
     }
+}
+
+void cm3_can_flush_bounded(void)
+{
+    /* A bound on the time, not on the polls: the watchdog it must stay inside counts time, and
+     * what one poll of QEMU's UART costs depends on the host. The time is read only while UART1
+     * has no room, which it always has while the host's end reads. cm3_time_counts() counts a
+     * wrap that waits behind the mask (cm3_time.h), so the deadline holds here too. */
+    const uint64_t deadline =
+        cm3_time_counts() + (((uint64_t)CM3_CLOCK_HZ / 1000U) * CM3_CAN_FLUSH_BOUND_MS);
+    const uint32_t head = s_mirror_head;
+    uint32_t tail = s_mirror_tail;
+    bool room = true;
+
+    /* If a fault or an assertion interrupted the transmit interrupt between its write of DATA
+     * and that of the tail, this sends that one byte again: one bad block at the reset, which a
+     * reader of the stream counts and skips. */
+    while (room && (tail != head)) {
+        room = (UART_STATE(UART1_BASE) & UART_STATE_TXFULL) == 0U;
+        while (!room && (cm3_time_counts() < deadline)) {
+            room = (UART_STATE(UART1_BASE) & UART_STATE_TXFULL) == 0U;
+        }
+        if (room) {
+            UART_DATA(UART1_BASE) = (uint32_t)s_mirror[tail & MIRROR_MASK];
+            tail++;
+            s_stats.wire_tx_drained_at_reset++;
+        }
+    }
+
+    s_mirror_tail = tail;
+    s_stats.wire_tx_cut_at_reset += head - tail;
 }
 
 /* --------------------------------------------------------------------- the link's receive side */
