@@ -449,6 +449,38 @@ static void test_wrong_arguments_are_refused_and_change_nothing(void)
     TEST_ASSERT_EQUAL_MEMORY(&s_snapshot, &s_state, sizeof(s_state));
 }
 
+/* A state that has lost its table (events NULL) while its event count is still in range, as
+ * damaged memory could leave it, is refused like one that was never initialised: the count
+ * alone does not make it usable, or dtc_report(), dtc_get(), dtc_next_by_status_mask() and
+ * dtc_recorded() would read the table through NULL. The state holds a failure, a status change
+ * and a record, so that a function that did not refuse would have something to change or to
+ * give. The calls that do not read the table come first, so that a missing check fails an
+ * assertion before it can crash the test. */
+static void test_a_state_without_a_table_is_refused(void)
+{
+    dtc_entry_t entry;
+    uint16_t cursor = 0U;
+
+    start();
+    report(EV_A, FAILED);
+    s_state.events = NULL;
+    (void)memset(&entry, 0x5A, sizeof(entry));
+    s_snapshot = s_state;
+
+    TEST_ASSERT_EQUAL_UINT16(0U, dtc_count_by_status_mask(&s_state, 0xFFU));
+    TEST_ASSERT_EQUAL_UINT32(0U, dtc_status_change_count(&s_state));
+    TEST_ASSERT_FALSE(dtc_start_operation_cycle(&s_state));
+    TEST_ASSERT_FALSE(dtc_clear_all(&s_state));
+    TEST_ASSERT_FALSE(dtc_report(&s_state, EV_A, FAILED));
+    TEST_ASSERT_FALSE(dtc_get(&s_state, EV_A, &entry));
+    TEST_ASSERT_FALSE(dtc_next_by_status_mask(&s_state, 0xFFU, &cursor, &entry));
+    TEST_ASSERT_FALSE(dtc_recorded(&s_state, DTC_RECORD_FIRST_FAILED, &entry));
+
+    TEST_ASSERT_EQUAL_MEMORY(&s_snapshot, &s_state, sizeof(s_state));
+    TEST_ASSERT_EQUAL_UINT16(0U, cursor);
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x5A, &entry, sizeof(entry));
+}
+
 /* ------------------------------------------------------------------------------------------
  * Debouncing
  * ---------------------------------------------------------------------------------------- */
@@ -1753,6 +1785,7 @@ int main(void)
     RUN_TEST(test_init_accepts_the_boundaries);
     RUN_TEST(test_a_state_that_was_never_initialised_is_refused);
     RUN_TEST(test_wrong_arguments_are_refused_and_change_nothing);
+    RUN_TEST(test_a_state_without_a_table_is_refused);
     RUN_TEST(test_prefailed_counts_up_and_fails_at_the_threshold);
     RUN_TEST(test_prepassed_counts_down_and_passes_at_the_threshold);
     RUN_TEST(test_the_counter_stays_at_its_thresholds);

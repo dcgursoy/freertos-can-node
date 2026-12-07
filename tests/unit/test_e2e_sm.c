@@ -320,6 +320,32 @@ static void test_check_refuses_wrong_input_and_changes_nothing(void)
     TEST_ASSERT_EQUAL_MEMORY(&s_snapshot, &s_sm, sizeof(s_sm));
 }
 
+/* The top index is checked in NODATA too, the state right after e2e_sm_check_init(), for every
+ * verdict: those that stay in NODATA (ERROR, NONEWDATA) and those that leave it for INIT. A top
+ * index at the window size is outside the window, one at E2E_SM_WINDOW_MAX - 1 still inside
+ * the array, and 200 far outside it; any of them would be a write outside the window. The
+ * first case is inside the array, so that a missing check fails an assertion before it can
+ * write outside the state. */
+static void test_check_refuses_a_damaged_top_index_in_nodata(void)
+{
+    static const uint8_t tops[3] = {6U, E2E_SM_WINDOW_MAX - 1U, 200U};
+    static const e2e_p_check_status_t verdicts[5] = {OK, REP, WSEQ, ERR, NONEW};
+    char what[48];
+
+    for (size_t i = 0U; i < 3U; i++) {
+        for (size_t v = 0U; v < 5U; v++) {
+            (void)snprintf(what, sizeof(what), "top index %u, verdict %u", (unsigned int)tops[i],
+                           (unsigned int)verdicts[v]);
+            start();
+            s_sm.window_top_index = tops[i];
+            s_snapshot = s_sm;
+            TEST_ASSERT_EQUAL_HEX8_MESSAGE(E2E_E_INPUTERR_WRONG,
+                                           e2e_sm_check(verdicts[v], &s_config, &s_sm), what);
+            TEST_ASSERT_EQUAL_MEMORY_MESSAGE(&s_snapshot, &s_sm, sizeof(s_sm), what);
+        }
+    }
+}
+
 /* ------------------------------------------------------------------------------------------
  * The transitions
  * ---------------------------------------------------------------------------------------- */
@@ -800,6 +826,7 @@ int main(void)
     RUN_TEST(test_check_init_accepts_the_boundaries);
     RUN_TEST(test_check_before_init_is_wrongstate);
     RUN_TEST(test_check_refuses_wrong_input_and_changes_nothing);
+    RUN_TEST(test_check_refuses_a_damaged_top_index_in_nodata);
     RUN_TEST(test_nodata_ignores_errors_and_missing_data);
     RUN_TEST(test_nodata_leaves_for_init_on_any_message_without_error);
     RUN_TEST(test_the_verdict_that_leaves_nodata_is_not_counted);

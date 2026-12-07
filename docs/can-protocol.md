@@ -544,7 +544,7 @@ bad frame and a stream that stops, and checks those counts exactly.
   the AUTOSAR function and the requirements it implements.
 - `tools/fcn_tools/e2e.py`: the independent Python implementation (`Config`, `protect`, `check`,
   `Sender`, `Receiver`, `data_id_crc`), written from the specification text.
-- `tests/unit/test_e2e_p11.c` (24 tests) and `tests/unit/test_e2e_sm.c` (20 tests) cover the
+- `tests/unit/test_e2e_p11.c` (24 tests) and `tests/unit/test_e2e_sm.c` (21 tests) cover the
   published vectors, every status and every transition at its exact cycle, every input error, a
   random run of the state machine against a reference model, and the profile and the state
   machine together.
