@@ -714,7 +714,9 @@ static void test_a_session_control_ends_a_download(void)
     TEST_ASSERT_EQUAL_UINT32(0U, g_fake.check.starts);
 }
 
-/* An erase after the exit begins the download again; the old one counts as aborted. */
+/* An erase after the exit begins the download again; the old one counts as aborted. The new
+ * download has accepted no block yet, so a first block 0x00 is a wrong counter, not a repeat of
+ * a block of the old one. */
 static void test_an_erase_after_the_exit_begins_again(void)
 {
     make_pattern(17U);
@@ -726,6 +728,10 @@ static void test_an_erase_after_the_exit_begins_again(void)
     TEST_ASSERT_EQUAL(UDS_DL_ERASED, stats().download.state);
     TEST_ASSERT_EQUAL_UINT32(1024U, stats().download.size);
     download_expect(SLOT_B, 1024U, UDS_NRC_NONE);
+    TEST_ASSERT_EQUAL_UINT32(0U, stats().download.received);
+    block_expect(0x00, s_pattern, 4U, UDS_NRC_WRONG_BLOCK_COUNTER);
+    TEST_ASSERT_EQUAL_UINT32(0U, stats().download.repeated_blocks);
+    TEST_ASSERT_EQUAL_UINT32(1U, g_fake.write.starts);
     TEST_ASSERT_EQUAL_UINT32(0U, stats().download.received);
     (void)send_all(1024U, 1024U, 1U); /* the counter starts at 1 again */
     send_expect(k_exit, LEN(k_exit), k_exit_ok, LEN(k_exit_ok));

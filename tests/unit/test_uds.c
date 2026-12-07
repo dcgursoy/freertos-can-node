@@ -739,6 +739,35 @@ static void test_time_never_goes_back(void)
     TEST_ASSERT_EQUAL_UINT64(40U * MS, stats().pending_max_us);
 }
 
+/* pending_max_us is the longest a request was pending, not the last: a shorter wait after the
+ * longest, and a request answered at once, leave it as it is. */
+static void test_pending_max_is_the_longest_not_the_last(void)
+{
+    uint64_t t = g_now;
+
+    g_fake.ecu_reset.pending = 1000U;
+    (void)send(k_reset, LEN(k_reset));
+    (void)poll_at(t + (40U * MS));
+    expect_pending(0x11);
+    g_fake.ecu_reset.left = 0U;
+    (void)poll_at(t + (100U * MS));
+    expect_rsp(k_reset_rsp, LEN(k_reset_rsp));
+    TEST_ASSERT_EQUAL_UINT64(100U * MS, stats().pending_max_us);
+
+    t = g_now;
+    (void)send(k_reset, LEN(k_reset));
+    (void)poll_at(t + (40U * MS));
+    expect_pending(0x11);
+    g_fake.ecu_reset.left = 0U;
+    (void)poll_at(t + (60U * MS));
+    expect_rsp(k_reset_rsp, LEN(k_reset_rsp));
+    TEST_ASSERT_EQUAL_UINT64(100U * MS, stats().pending_max_us);
+
+    send_expect(k_tp, LEN(k_tp), k_tp_rsp, LEN(k_tp_rsp));
+    TEST_ASSERT_EQUAL_UINT64(100U * MS, stats().pending_max_us);
+    TEST_ASSERT_EQUAL_UINT32(2U, stats().response_pending);
+}
+
 /* -------------------------------------------------------------------------------- ECUReset */
 
 static void test_ecu_reset_answers_then_reports_the_reset_in_every_session(void)
@@ -867,7 +896,8 @@ static void test_read_did_software_version_without_a_hand_off_is_refused(void)
     send_expect_nrc(req, LEN(req), UDS_NRC_CONDITIONS_NOT_CORRECT);
 }
 
-/* DID 0xFD00: the documented layout, and the none-values without a hand-off. */
+/* DID 0xFD00: the documented layout, and the none-values without a hand-off. The confirm state
+ * is the confirm monitor's, not the hand-off's: it is passed through either way. */
 static void test_read_did_boot_info_layout(void)
 {
     static const uint8_t req[] = {0x22, 0xFD, 0x00};
@@ -877,6 +907,10 @@ static void test_read_did_boot_info_layout(void)
                                           0x00, 0x05, 0x01, 0x01, 0x00, 0x00, 0x00};
     static const uint8_t none[] = {0x62, 0xFD, 0x00, 0x01, 0x00, 0xFF, 0x00, 0x00,
                                    0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00};
+    static const uint8_t none_failed[] = {0x62, 0xFD, 0x00, 0x01, 0x00, 0xFF, 0x00, 0x00,
+                                          0x04, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00};
+    static const uint8_t none_waiting[] = {0x62, 0xFD, 0x00, 0x01, 0x00, 0xFF, 0x00, 0x00,
+                                           0x01, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00};
 
     TEST_ASSERT_EQUAL_UINT32(LEN(trial), 3U + UDS_BOOT_INFO_SIZE);
     g_fake.info = (uds_boot_info_t){.handoff = true,
@@ -909,6 +943,12 @@ static void test_read_did_boot_info_layout(void)
                                     .confirm_state = 0U,
                                     .image_version = 0x01020003U};
     send_expect(req, LEN(req), none, LEN(none));
+
+    /* Without a hand-off the confirm state the backend reports is still written as it is. */
+    g_fake.info.confirm_state = 4U;
+    send_expect(req, LEN(req), none_failed, LEN(none_failed));
+    g_fake.info.confirm_state = 1U;
+    send_expect(req, LEN(req), none_waiting, LEN(none_waiting));
 }
 
 /* The boot information through a backend that is pending, and one that refuses. */
@@ -1160,6 +1200,51 @@ static void test_clear_refused_by_the_backend(void)
     TEST_ASSERT_FALSE(g_fake.cleared);
 }
 
+/* As for ECUReset: an NRC the server does not name, from the clear, the DTC snapshot or the boot
+ * information, is generalReject and counted as one; a named one is sent as it is (uds.h, THE
+ * BACKEND). These are the backend operations, besides the reset, that answer with an NRC; the
+ * others answer with a boot_status_t. The test sits here with the clear but covers 0x19 and 0x22
+ * too, so that the three share one table. */
+static void test_an_unnamed_nrc_from_the_clear_snapshot_or_boot_info_is_general_reject(void)
+{
+    static const uint8_t unknown[] = {UDS_NRC_RESPONSE_PENDING, 0x33, 0x99, 0x01, 0xFF};
+    static const uint8_t named[] = {UDS_NRC_CONDITIONS_NOT_CORRECT, UDS_NRC_BUSY_REPEAT_REQUEST,
+                                    UDS_NRC_REQUEST_OUT_OF_RANGE, UDS_NRC_GENERAL_REJECT};
+    static const uint8_t clear[] = {0x14, 0xFF, 0xFF, 0xFF};
+    static const uint8_t dtc_count[] = {0x19, 0x01, 0xFF};
+    static const uint8_t boot_info[] = {0x22, 0xFD, 0x00};
+    static const uint8_t version[] = {0x22, 0xF1, 0x89};
+    static const struct {
+        const char *name;
+        const uint8_t *req;
+        uint32_t len;
+        fake_op_t *op;
+    } ops[] = {
+        {"dtc_clear", clear, LEN(clear), &g_fake.dtc_clear},
+        {"dtc_snapshot", dtc_count, LEN(dtc_count), &g_fake.dtc_snapshot},
+        {"boot_info for FD00", boot_info, LEN(boot_info), &g_fake.boot_info},
+        {"boot_info for F189", version, LEN(version), &g_fake.boot_info},
+    };
+
+    for (uint32_t o = 0U; o < (sizeof(ops) / sizeof(ops[0])); o++) {
+        for (uint32_t i = 0U; i < (LEN(unknown) + LEN(named)); i++) {
+            const bool is_named = (i >= LEN(unknown));
+            const uint8_t given = is_named ? named[i - LEN(unknown)] : unknown[i];
+            const uint8_t sent = is_named ? given : UDS_NRC_GENERAL_REJECT;
+            const uint8_t expect[3] = {UDS_SID_NEGATIVE, ops[o].req[0], sent};
+            const uint32_t before = nrc_count(sent);
+
+            ops[o].op->nrc = given;
+            TEST_ASSERT_EQUAL_UINT32_MESSAGE(3U, send(ops[o].req, ops[o].len), ops[o].name);
+            TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expect, g_rsp, 3U, ops[o].name);
+            TEST_ASSERT_EQUAL_UINT32_MESSAGE(before + 1U, nrc_count(sent), ops[o].name);
+        }
+        ops[o].op->nrc = UDS_NRC_NONE;
+    }
+    TEST_ASSERT_EQUAL_UINT32(0U, stats().response_pending);
+    TEST_ASSERT_FALSE(g_fake.cleared);
+}
+
 /* ------------------------------------------------ RoutineControl: the checks and the confirm */
 
 static void test_routine_control_checks(void)
@@ -1396,6 +1481,7 @@ int main(void)
     RUN_TEST(test_a_second_request_does_not_move_the_cadence);
     RUN_TEST(test_a_poll_with_nothing_pending_sends_nothing);
     RUN_TEST(test_time_never_goes_back);
+    RUN_TEST(test_pending_max_is_the_longest_not_the_last);
     RUN_TEST(test_ecu_reset_answers_then_reports_the_reset_in_every_session);
     RUN_TEST(test_ecu_reset_refused_by_the_backend_resets_nothing);
     RUN_TEST(test_a_suppressed_ecu_reset_still_resets);
@@ -1415,6 +1501,7 @@ int main(void)
     RUN_TEST(test_clear_answers_only_once_the_clear_is_made);
     RUN_TEST(test_clear_checks_in_order);
     RUN_TEST(test_clear_refused_by_the_backend);
+    RUN_TEST(test_an_unnamed_nrc_from_the_clear_snapshot_or_boot_info_is_general_reject);
     RUN_TEST(test_routine_control_checks);
     RUN_TEST(test_confirm_routine);
     RUN_TEST(test_routine_results);
