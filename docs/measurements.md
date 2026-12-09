@@ -1383,7 +1383,7 @@ newlib-nano) and run on QEMU's mps2-an385, as the target tests run them
 QEMU process is a power-on of the board, the bootloader is loaded at 0x0 and the images reach
 their slots only through the flash file, made by fcn_flash or, for the factory state, by
 `fcn_tools.flash.factory_state()` ([target.md](target.md) describes the target, its boot and
-what QEMU cannot show). Four workloads, each `--runs` times (default 5), each run on a new flash
+what QEMU cannot show). Five workloads, each `--runs` times (default 5), each run on a new flash
 file:
 
 - *W1*: node A in lib/boot's factory state, adopted by the bootloader, running `--seconds` of
@@ -1399,16 +1399,33 @@ file:
   before a reset could paint its stacks again. The bench then asks for the ECUReset, reads the
   trial's version and confirms it with the routine, and measures the trial (*W4/B*). Recorded,
   none of them a time: the flasher's result, steps and NRCs, the bytes and blocks of the
-  download, the trial's boot information and who confirmed it, and the bridge's counters.
+  download, the trial's boot information and who confirmed it, and the bridge's counters;
+- *W5*: a bus-off and its recovery in a trial. Node B is staged behind node A, and its trial
+  runs with UART1 on a UDP CAN bus of its own through the bridge, which has `can.inject tx 32`
+  armed behind the trial's first SYNC: the controller model destroys the trial's first 32
+  transmissions, the controller goes bus off, the transmit task takes it through the hold-off
+  and the restart, and the trial confirms itself by its own window once its periods are healthy
+  again. The trial is measured after that confirm. Recorded, none of them a time: the guest's
+  answer to the injection, the update monitor (`w5.monitor`: bus_off_periods, unacked_periods,
+  not_active_periods, requested_period, window_restarts, with the state and periods_needed) and
+  the controller's bus-off count and state (`w5.can`, from can.status on the bridge's sim
+  port).
 
 W1 to W3 run without a bridge, so the deep paths of can_rx, diag and flash (reception, ISO-TP
-and UDS, a download and the slot writer) run in W4 only. A result is written only when every W4
-run exercised them: the flasher committed the whole image, one answered block per 1,024 bytes,
-with its check step ok; the trial read as 2.0.0 and ended CONFIRMED in slot B; and in each of
-W4's two starts the guest delivered at least the frames the bridge took from the bus for it.
-Otherwise the bench exits with status 1 and writes nothing. A W4 run that a stall of the host
-failed (in the flasher's step or in one of the bench's own steps after the reset) is repeated
-once, as a run with an unexpected WATCHDOG start is.
+and UDS, a download and the slot writer) run in W4 only, and a bus-off in W5 only. A result is
+written only when every W4 run exercised them: the flasher committed the whole image, one
+answered block per 1,024 bytes, with its check step ok; the trial read as 2.0.0 and ended
+CONFIRMED in slot B; and in each of W4's two starts the guest delivered at least the frames the
+bridge took from the bus for it; and when every W5 run did: the guest carried out the injection,
+the monitor counted at least one period with a bus-off, and the trial ended CONFIRMED.
+Otherwise the bench exits with status 1 and writes nothing. A failing run is refused in words
+that name its workload ("W5 run 1: W5 did not exercise the paths it reports: ...", or W4's);
+the check of the whole result ("W4/W5 did not exercise the paths it reports") also refuses one
+without a W4 or a W5 run. The result's `limits` say what the bus of these runs is not: its
+timing is the model's in QEMU's real time, there is no bus load or flood, and the
+acknowledgement is modelled. A W4 run that a stall of the host failed (in the flasher's step or
+in one of the bench's own steps after the reset) is repeated once, as a run with an unexpected
+WATCHDOG start is.
 
 At the end of each node run the bench stops the CPU over QMP and copies guest memory out
 (`memsave`), as [tools/fcn_tools/cm3node.py](../tools/fcn_tools/cm3node.py) reads it:
@@ -1435,10 +1452,11 @@ At the end of each node run the bench stops the CPU over QMP and copies guest me
   which the bench reports and does not hide: the result is written with it
   (`margins_below_zero`, which also takes the main stack's and the bootloader's) and the exit
   status is 5, as updates' and power_loss's are for theirs, so that run_all.py stops there. Each
-  task's `covered_by` names what W4's records covered (W4/A's download, check and commit, W4/B's
-  reset into the trial and its confirm), and the result's `not_exercised` member says what W1 to
-  W3 and W4 ran; no task carries a mark of what did not run. The main stack, the counters and the
-  bootloader's cases are given per workload in the same way.
+  task's `covered_by` names what W4's and W5's records covered (W4/A's download, check and
+  commit, W4/B's reset into the trial and its confirm, W5's bus-off and recovery in a trial),
+  and the result's `not_exercised` member says what W1 to W3, W4 and W5 ran; no task carries a
+  mark of what did not run. The main stack, the counters and the bootloader's cases are given
+  per workload in the same way.
 - *The main stack (MSP)*: main()'s peak before the scheduler, as the node recorded it, and the
   handlers' peak since the first task started, from the paint of the copied main stack (the
   first task paints it again, [platform/cm3/cm3_stack.h](../platform/cm3/cm3_stack.h)). Next to
@@ -1535,7 +1553,8 @@ bar); and each region's use as a share of its budget, with the bytes beside each
   flash task's slot writer) run in W4's one update, not in every path they could take. The
   controller model acknowledges the node's frames and nothing disturbs the bus in W2 or W4, so
   the confirm's CAN conditions hold as the model's verdict on an undisturbed bus; those confirms
-  prove the supervision part only (the result's `not_exercised`).
+  prove the supervision part only, and W5's injected bus-off the bus-off condition (the
+  result's `not_exercised`).
 - The fault handler's own stack, and power cuts on the target.
 - Anything about silicon: priority bits, VTOR enforcement, XIP while programming, UART baud.
 
@@ -1565,8 +1584,8 @@ dropped none (`counters.can`: `aborted`, `refused`, `mirror_dropped`). The regio
 130,816, a slot 63,980 of 1,048,320. QEMU ran a median of 1,944.6 guest instructions per
 microsecond of timer 0 (`summary.qemu`), QEMU's figure on that host, never the node's.
 
-**Command.** `python bench/target.py` (5 runs of W1 with 60 s of guest time, W2, W3 and W4, and
-the loop; `--runs`, `--seconds`).
+**Command.** `python bench/target.py` (5 runs of W1 with 60 s of guest time, W2, W3, W4 and W5,
+and the loop; `--runs`, `--seconds`).
 
 ## What the figures do not say
 

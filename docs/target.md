@@ -634,7 +634,11 @@ them: an update of node A
 over the bus with the flasher, measured in node A after the commit and in the trial after its
 confirm, and the bench writes no result unless that update committed the whole image, the trial
 ended CONFIRMED and each of the two starts put into its receive FIFO every frame the bridge took
-from the bus for it. Next to the main stack's peaks it gives the static chain of the model's
+from the bus for it. Its W5 runs a trial through a bus-off: the bridge arms `can.inject tx 32`
+behind the trial's first SYNC, so the transmit task's bus-off, hold-off and restart run in the
+figures, and the bench writes no result unless the update monitor counted a period with the
+bus-off (`bus_off_periods` at least 1) and the trial still ended CONFIRMED. Next to the main
+stack's peaks it gives the static chain of the model's
 handlers (`msp.model_static_chain_bytes`): GCC's `-fstack-usage` and call graph of the build's own
 cm3_can.c and can_ctrl.c, compiled again by the build's commands into the bench's work directory
 (their code checked byte for byte against the build's objects), so the simulator's share of the

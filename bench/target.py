@@ -47,7 +47,24 @@ every process a power-on of the board (fcn_tools.qemu) and its end a power-off:
       own W4/B steps failed by such an error (RESET_LEG_STALL_ERRORS) with such a pause in it
       or the step before it (StepWindow). The pauses W4 makes itself are none of them: W4/B's
       window opens only once the guest has written again after the bench's stop of node A,
-      and its steps after the ECUReset only once the bridge has synced the node's restart.
+      and its steps after the ECUReset only once the bridge has synced the node's restart;
+  W5  a bus-off and its recovery in a trial: node A by `fcn_flash factory`, node B staged behind
+      it, powered on with UART1 on a UDP CAN bus of its own through the bridge, which has
+      "can.inject tx 32" armed behind the first SYNC (canbridge.Bridge.arm_on_sync()), so that
+      the guest's controller model destroys the trial's first 32 transmissions: 32 errors of 8
+      take the transmit error counter above 255, and the controller goes bus off once
+      (app/update.h, WHY 5 SECONDS). The node's transmit task takes it through the hold-off and
+      the restart, the controller is error active again, and the trial confirms itself by its
+      own window once its periods are healthy again (no tester on the bus). When the console
+      shows that confirm and the health task's monitor has recorded it, the bench waits for a
+      round of BMS_TaskStats, reads can.status on the bridge's sim port, stops the CPU and
+      measures node B. Recorded, never a time: the bridge's answer to the injection, the
+      update monitor (its state, periods_needed, bus_off_periods, unacked_periods,
+      not_active_periods, requested_period and window_restarts: w5.monitor), the
+      controller's bus-off count and state (can.status's bus_off, state, tec, rec and
+      tx_failed, and the stopped guest's bus_off_events: w5.can), and the bridge's counters.
+      A run with an unexpected WATCHDOG start is repeated once; W5 runs no flasher, so no
+      stall of the host is excused.
 
 MEASURED AT THE END OF A NODE RUN. The CPU is stopped over QMP and the host copies out of the
 guest (QMP memsave), as fcn_tools.cm3node reads them:
@@ -81,22 +98,28 @@ run, A <= B <= A + 64 (B is read after A's last frame; after it a task can push 
 frame and the context the port saves without reaching deeper code, cm3node.STACK_TOLERANCE), as
 tests/target/test_node_cm3.py asserts: a run in which they do not means one method read the
 wrong thing, and no result is written. Each task's record says what its peaks covered
-(covered_by: W4/A's download, check and commit, W4/B's reset into the trial and its confirm).
+(covered_by: W4/A's download, check and commit, W4/B's reset into the trial and its confirm,
+W5's bus-off and recovery in a trial).
 
-WHAT W4 EXERCISED. W1 to W3 run without a bridge, the node alone on its modelled bus, so the
-deep paths of can_rx, diag and flash (reception, ISO-TP and UDS, a download and the slot
-writer) run in W4 only. A result is written
-only if every W4 run exercised them (w4_not_exercised()): the flasher's result is "committed"
-(its transfer and check steps ok), its check step ok, the blocks it planned the image's size in
-blocks of W4_BLOCK_DATA bytes (the node's block length) and each of them answered, the
-trial read as node 2.0.0 and ended CONFIRMED in slot B, and in each of W4's two starts the
-guest put into its receive FIFO (cm3_can's rx_delivered at the stop) at least the frames the
-bridge took from the bus for that start (frames_in_synced: for W4/A all of them until the
-stop, for W4/B those after the second SYNC, since the ONLINE of a start empties the bridge's
-queue of the frames before it); otherwise the bench exits with status
-1, "W4 did not exercise the paths it reports", and writes nothing. So no task of a result
-carries a mark of what did not run (NOT_EXERCISED is the mark of a result without W4, which the
-bench no longer makes).
+WHAT W4 AND W5 EXERCISED. W1 to W3 run without a bridge, the node alone on its modelled bus, so
+the deep paths of can_rx, diag and flash (reception, ISO-TP and UDS, a download and the slot
+writer) run in W4 only, and a bus-off in W5 only. A result is written only if every W4 run and
+every W5 run exercised them (check_exercised()). W4 (w4_not_exercised()): the flasher's result
+is "committed" (its transfer and check steps ok), its check step ok, the blocks it planned the
+image's size in blocks of W4_BLOCK_DATA bytes (the node's block length) and each of them
+answered, the trial read as node 2.0.0 and ended CONFIRMED in slot B, and in each of W4's two
+starts the guest put into its receive FIFO (cm3_can's rx_delivered at the stop) at least the
+frames the bridge took from the bus for that start (frames_in_synced: for W4/A all of them
+until the stop, for W4/B those after the second SYNC, since the ONLINE of a start empties the
+bridge's queue of the frames before it). W5 (w5_not_exercised()): the guest carried out the
+armed injection (the bridge's answer tx_errors=32), the monitor counted at least one period
+with a bus-off (bus_off_periods >= 1), and the trial ended CONFIRMED. Otherwise the bench exits
+with status 1 and writes nothing. A run is refused inside its workload, in words that name it
+("W5 run 1: W5 did not exercise the paths it reports: ...", or W4's); check_exercised() checks
+the whole result once more ("W4/W5 did not exercise the paths it reports"), which also refuses
+a result without a W4 or a W5 run. So no task of a result carries a mark of what did not run
+(NOT_EXERCISED is the mark of a result without W4, which the bench no longer makes), and the
+result's limits say what the bus of these runs is not (LIMITS).
 
 THE BOOTLOADER prints its own stack peak at every jump ("I boot: stack peak <n> of <m> bytes").
 Each start is put in one case by its select line: factory adopt, confirmed, trial, rollback.
@@ -155,7 +178,7 @@ from udsoncan.exceptions import (NegativeResponseException, TimeoutException,
                                  UnexpectedResponseException)
 
 from fcn_tools import canbridge, canmirror, cm3node, decode, diag, elf, paths, plotstyle, qemu
-from fcn_tools import results, runner, tester
+from fcn_tools import results, runner, simctl, tester
 from fcn_tools import flash as flash_format
 from fcn_tools import flasher as flasher_tool
 from fcn_tools import image as image_format
@@ -215,6 +238,18 @@ W4_COVERED_BY = {"W4/A": "download, check, commit (image A)",
 #: confirmed_by "node"), so that the routine's confirm path did not run in that run.
 W4_B_CONFIRMED_BY_NODE = ("ECUReset, trial start, UDS reads, the trial's own confirm (image B; "
                           "the routine answered 7F 31 22 in run(s) {runs})")
+#: W5's stimulus, armed behind the trial's first SYNC (canbridge.Bridge.arm_on_sync()): the
+#: guest's controller model destroys the trial's first 32 transmissions, 8 each on the transmit
+#: error counter, which takes it above 255: one bus-off (app/update.h, WHY 5 SECONDS).
+W5_INJECT_COUNT = 32
+W5_INJECT = f"can.inject tx {W5_INJECT_COUNT}"
+#: What W5's record ran, in each task's covered_by.
+W5_COVERED_BY = "bus-off and recovery in a trial (image B)"
+#: The trial's line once its own window has confirmed it (app.c): W2's and W5's.
+TRIAL_CONFIRMED = f"I app: confirmed: slot B, image {TRIAL_VERSION}, is the active image"
+#: How long W5's client waits for one answer of the bridge's sim port: nothing else waits on the
+#: link to the guest, no tester being on W5's bus (tests/target/test_bus_cm3.py's SIM_TIMEOUT_S).
+SIM_TIMEOUT_S = 2.0
 #: The node's line once cm3_can_start() has turned its receiver on (node_main_cm3.c).
 NODE_STARTED = r"I main: scheduler starting"
 #: The errors of W4/B's steps, which the bench's own tester makes, that a stall of the host can
@@ -545,8 +580,7 @@ class Bench:
             trial, measured = self.power_on(
                 flash, directory / "trial", rf"I app: alive: {W2_ALIVE} s, ", W2_ALIVE + SLACK_S,
                 measure="fcn_node_cm3_b")
-            if f"I app: confirmed: slot B, image {TRIAL_VERSION}, is the active image" \
-                    not in trial:
+            if TRIAL_CONFIRMED not in trial:
                 raise Refused(f"node B did not confirm itself: see {directory / 'trial'}")
             confirmed, _ = self.power_on(flash, directory / "confirmed",
                                          rf"I app: alive: {W2_CONFIRMED_ALIVE} s, ",
@@ -611,26 +645,77 @@ class Bench:
                 {"run": run, **{key: value[key]
                                 for key in ("flasher", "trial", "reception", "bridge")}})
 
+    def w5(self, run: int) -> tuple[dict, dict]:
+        """W5: node B staged behind node A, its trial bus off from its first frames and
+        recovered, confirmed by its own window (module text). Its record and its facts
+        (w5.runs)."""
+        workdir = self.root / "W5" / f"run{run}"
+
+        def once(directory: Path):
+            flash = directory / "flash.bin"
+            self.flash_tool(flash, "factory", self.pack("fcn_node_cm3_a", NODE_A_VERSION), "a")
+            self.flash_tool(flash, "stage", self.pack("fcn_node_cm3_b", TRIAL_VERSION), "b")
+            console, value = self.trial_through_a_bus_off(flash, directory)
+            flash.unlink()
+            return [console], value
+
+        (console,), value = self.attempt(f"W5 run {run}", workdir, ["POWER_ON"], once)
+        self.record_builds(f"W5 run {run}", console)
+        return ({"run": run, "power_ons": [summarise_starts(console)], "node": value["node"]},
+                {"run": run, **{key: value[key]
+                                for key in ("injection", "monitor", "can", "bridge")}})
+
     def update_over_the_bus(self, flash: Path, directory: Path,
                             images: dict[str, Path]) -> tuple[str, dict]:
-        """One bridged power-on of W4 on a bus of its own (a block of fcn_tools.ports): the
-        console and what was measured. Refused, with the console, if the run did not get what
-        it needs; HostStalled if a stall of the host failed its flasher or its W4/B steps."""
+        """One bridged power-on of W4 (bridged_power_on()): the console and what was measured.
+        HostStalled if a stall of the host failed its flasher or its W4/B steps."""
+        def finish(value: dict) -> None:
+            # uart1.bin holds every byte of both starts. W4/B's mirror is node B's: the stream
+            # from its start on.
+            value["b"]["mirror"] = mirror_of(directory, start=2)
+
+        return self.bridged_power_on(
+            flash, directory,
+            lambda board, bridge, spec, block: self._w4_legs(board, bridge, spec, directory,
+                                                             images),
+            finish)
+
+    def trial_through_a_bus_off(self, flash: Path, directory: Path) -> tuple[str, dict]:
+        """One bridged power-on of W5 (bridged_power_on()), the injection armed behind the
+        first SYNC before QEMU starts, so that it cannot come after the trial's first frames:
+        the console and what was measured."""
+        def finish(value: dict) -> None:
+            value["node"]["mirror"] = mirror_of(directory)
+
+        return self.bridged_power_on(
+            flash, directory,
+            lambda board, bridge, spec, block: self._w5_trial(board, bridge, block, directory),
+            finish, arm=[(1, W5_INJECT)], sim=True)
+
+    def bridged_power_on(self, flash: Path, directory: Path, legs, finish, arm=(),
+                         sim: bool = False) -> tuple[str, dict]:
+        """One power-on with UART1 on a UDP CAN bus of its own (a block of fcn_tools.ports)
+        through the bridge, which serves the block's sim port if `sim`, with `arm`'s (start,
+        command) pairs armed before QEMU starts: legs(board, bridge, spec, block)'s value, then
+        finish(value) once the bridge has closed (uart1.bin is whole then), with the bridge's
+        counters added. The console and the value. Refused, with the console, if the run did
+        not get what it needs."""
         block = PortAllocator().take()
         spec = f"udp:{block.bus}"
         board = None
         try:
-            with canbridge.Bridge(spec, directory) as bridge:
+            options = {"sim_port": block.sim} if sim else {}
+            with canbridge.Bridge(spec, directory, **options) as bridge:
+                for start, command in arm:
+                    bridge.arm_on_sync(start, [command])
                 board = qemu.Board(self.programs.binaries["fcn_boot_cm3"], flash, directory,
                                    uart1=bridge.chardev_args())
                 board.start()
                 try:
-                    value = self._w4_legs(board, bridge, spec, directory, images)
+                    value = legs(board, bridge, spec, block)
                 finally:
                     board.kill()
-            # The bridge has closed: uart1.bin holds every byte of both starts. W4/B's mirror is
-            # node B's: the stream from its start on.
-            value["b"]["mirror"] = mirror_of(directory, start=2)
+            finish(value)
             value["bridge"] = {name: count for name, count in bridge.counters().items()
                                if name not in BRIDGE_HOST_TIME}
             return board.uart0(), value
@@ -649,13 +734,7 @@ class Bench:
     def _w4_legs(self, board: qemu.Board, bridge: canbridge.Bridge, spec: str, directory: Path,
                  images: dict[str, Path]) -> dict:
         """W4's two measured legs on the running `board` (module text)."""
-        if not _wait_until(lambda: bridge.connected or not board.running(), SLACK_S) \
-                or not bridge.connected:
-            raise Refused(f"QEMU did not connect UART1 to the bridge; see {directory}/qemu.log")
-        if board.wait_for(NODE_STARTED, SLACK_S).ended != "matched":
-            raise Refused(f"node A did not start; see {directory}/uart0.log")
-        if not _wait_until(lambda: bridge.counters()["syncs"] >= 1, SLACK_S):
-            raise Refused(f"the bridge wrote no SYNC; see {directory}")
+        _wait_synced(board, bridge, "node A", directory)
 
         # W4/A: the download, the check and the commit in node A; no reset.
         path = directory / "flash_report.json"
@@ -779,6 +858,44 @@ class Bench:
                  "confirmed_by": confirmed_by, "nrcs": nrcs, "boot_info_after": after.as_dict()},
                 synced_before)
 
+    def _w5_trial(self, board: qemu.Board, bridge: canbridge.Bridge, block,
+                  directory: Path) -> dict:
+        """W5's measured trial on the running `board` (module text): node B's measurement, the
+        injection's answer, the update monitor and the controller's state and counts. Refused
+        if the trial did not confirm or the run did not exercise what W5 reports."""
+        _wait_synced(board, bridge, "node B", directory)
+        stats = TaskStatsReader(bridge.uart1_path)
+        image = self.images["fcn_node_cm3_b"]
+        scratch = directory / "memsave.bin"
+        if board.wait_for(re.escape(TRIAL_CONFIRMED), SLACK_S).ended != "matched":
+            raise Refused(f"node B's trial did not confirm itself after the bus-off; see "
+                          f"{directory}/uart0.log")
+        # The flash task logs the confirm; the health task's monitor records it at its next
+        # period. Its state is one byte, which a copy of the running guest cannot tear.
+        if not _wait_until(lambda: not board.running() or cm3node.read_update_monitor(
+                board, image, scratch)["state"] == "CONFIRMED", SLACK_S) or not board.running():
+            raise Refused(f"node B's update monitor did not record the confirm; see {directory}")
+        self._round_of_task_stats(stats, board, "the trial after its confirm", directory)
+        # The controller's state and counts as the sim port gives them, the guest running (the
+        # can.status of a host node), before the stop.
+        with simctl.SimControl(block.sim, timeout=SIM_TIMEOUT_S) as sim:
+            status = sim.can_status()
+        board.stop()
+        node = measure_node(board, image, directory)
+        monitor = cm3node.read_update_monitor(board, image, scratch)
+        can_stats = cm3node.read_can_stats(board, image, scratch)
+        facts = {"injection": [{"start": record.start, "command": record.command,
+                                "reply": record.reply, "error": record.error}
+                               for record in bridge.at_sync()],
+                 "monitor": {key: monitor[key] for key in W5_MONITOR},
+                 "can": {**{key: status[key] for key in W5_CAN_STATUS},
+                         "bus_off_events": can_stats["bus_off_events"]}}
+        wrong = w5_not_exercised(facts)
+        if wrong:
+            raise Refused(f"W5 did not exercise the paths it reports: {'; '.join(wrong)}; see "
+                          f"{directory}")
+        return {"node": node, **facts}
+
     @staticmethod
     def _round_of_task_stats(stats: "TaskStatsReader", board: qemu.Board, what: str,
                              directory: Path) -> None:
@@ -820,6 +937,18 @@ def _wait_until(condition, timeout: float) -> bool:
             return False
         time.sleep(POLL_S)
     return True
+
+
+def _wait_synced(board: qemu.Board, bridge: canbridge.Bridge, node: str, directory: Path) -> None:
+    """Wait until QEMU has connected UART1 to the bridge, `node` has started (its receiver on)
+    and the bridge has synced it; Refused otherwise."""
+    if not _wait_until(lambda: bridge.connected or not board.running(), SLACK_S) \
+            or not bridge.connected:
+        raise Refused(f"QEMU did not connect UART1 to the bridge; see {directory}/qemu.log")
+    if board.wait_for(NODE_STARTED, SLACK_S).ended != "matched":
+        raise Refused(f"{node} did not start; see {directory}/uart0.log")
+    if not _wait_until(lambda: bridge.counters()["syncs"] >= 1, SLACK_S):
+        raise Refused(f"the bridge wrote no SYNC; see {directory}")
 
 
 def _wait_for_the_bridge(bridge: canbridge.Bridge, timeout: float = SLACK_S) -> None:
@@ -957,18 +1086,48 @@ def w4_not_exercised(flasher: dict, trial: dict | None, reception: dict | None =
     return wrong
 
 
-def check_w4(data: dict) -> None:
-    """w4_not_exercised() of every W4 run of a result's data; Refused (exit status 1, no result)
-    naming each run that did not exercise the paths it reports, or if there is no W4 run."""
-    runs = data.get("w4", {}).get("runs", [])
-    wrong = [f"W4 run {run.get('run')}: {why}" for run in runs
+#: What W5 keeps of the update monitor (update_monitor_t, app/update.h) and of can.status.
+W5_MONITOR = ("state", "periods_needed", "bus_off_periods", "unacked_periods",
+              "not_active_periods", "requested_period", "window_restarts")
+W5_CAN_STATUS = ("bus_off", "state", "tec", "rec", "tx_failed")
+
+
+def w5_not_exercised(facts: dict) -> list[str]:
+    """Why a W5 run did not exercise what its record covers (the module text, WHAT W4 AND W5
+    EXERCISED), none if it did: the bridge sent the armed injection behind the trial's first
+    SYNC and the guest carried it out (its answer tx_errors=W5_INJECT_COUNT), the monitor
+    counted at least one period with a bus-off, and the trial ended CONFIRMED."""
+    wrong = []
+    injected = [(record.get("start"), record.get("command"), record.get("reply"))
+                for record in facts.get("injection") or []]
+    if injected != [(1, W5_INJECT, {"tx_errors": str(W5_INJECT_COUNT)})]:
+        wrong.append(f"the armed '{W5_INJECT}' was not carried out at the trial's start once: "
+                     f"{facts.get('injection')}")
+    monitor = facts.get("monitor") or {}
+    periods = monitor.get("bus_off_periods")
+    if not isinstance(periods, int) or periods < 1:
+        wrong.append(f"bus_off_periods {periods}, not >= 1: no period of the trial saw the "
+                     "bus-off")
+    if monitor.get("state") != "CONFIRMED":
+        wrong.append(f"the trial ended {monitor.get('state')}, not CONFIRMED")
+    return wrong
+
+
+def check_exercised(data: dict) -> None:
+    """w4_not_exercised() of every W4 run and w5_not_exercised() of every W5 run of a result's
+    data; Refused (exit status 1, no result) naming each run that did not exercise the paths it
+    reports, or if there is no W4 or no W5 run."""
+    w4_runs = data.get("w4", {}).get("runs", [])
+    w5_runs = data.get("w5", {}).get("runs", [])
+    wrong = [f"W4 run {run.get('run')}: {why}" for run in w4_runs
              for why in w4_not_exercised(run.get("flasher", {}), run.get("trial") or {},
                                          {start: (run.get("reception") or {}).get(start, {})
                                           for start in ("W4/A", "W4/B")})]
-    if not runs:
-        wrong.append("no W4 run")
+    wrong += [f"W5 run {run.get('run')}: {why}" for run in w5_runs
+              for why in w5_not_exercised(run)]
+    wrong += [f"no {name} run" for name, runs in (("W4", w4_runs), ("W5", w5_runs)) if not runs]
     if wrong:
-        raise Refused(f"W4 did not exercise the paths it reports: {'; '.join(wrong)}")
+        raise Refused(f"W4/W5 did not exercise the paths it reports: {'; '.join(wrong)}")
 
 
 def rx_delivered(board: qemu.Board, image: elf.ElfFile, workdir: Path) -> int:
@@ -1455,7 +1614,7 @@ def node_runs(workloads: dict) -> list[tuple[str, str, dict]]:
 #: modelled bus, receives nothing, and its confirm's CAN conditions are the model's verdict on a
 #: bus nobody disturbs, so their peaks are those of the paths that ran, not of reception, the
 #: diagnostics or a download over UDS. The marks of a result without W4's records (stacks_of()),
-#: which the bench no longer writes (check_w4()).
+#: which the bench no longer writes (check_exercised()).
 NO_BUS = "deep paths not exercised: no bus"
 NOT_EXERCISED = {
     "can_rx": f"{NO_BUS} (no frame was received: the node is alone on its modelled bus)",
@@ -1463,33 +1622,46 @@ NOT_EXERCISED = {
     "flash": f"{NO_BUS} (no download over UDS: the slot writer did not run; W2's confirm held "
              "its CAN conditions as the model's verdict on a lone node)",
 }
-#: The result's not_exercised with W4 (module text, WHAT W4 EXERCISED).
-W4_EXERCISED_NOTE = (
+#: The result's not_exercised with W4 and W5 (module text, WHAT W4 AND W5 EXERCISED).
+EXERCISED_NOTE = (
     "W1 to W3 run without a bridge: the node is alone on lib/can's modelled bus and receives "
     "nothing in them. W4 updates node A over a UDP "
     "CAN bus that it is on through UART1 and the bridge, so reception, ISO-TP and UDS, the "
     "diagnostics, a download over UDS and the flash task's check and commit ran in node A "
     "(W4/A, measured before the reset), and the reset into the trial, its UDS reads and the "
-    "routine confirm in node B (W4/B). A result is written only when every W4 run committed the "
-    "whole image with its check step ok, its trial ended CONFIRMED and each start's guest "
-    "received every frame the bridge took from the bus for it (otherwise exit status 1), "
-    "so no task is marked as not exercised; each task's covered_by names W4's records. The "
+    "routine confirm in node B (W4/B). In W5 the bridge has the guest's controller model "
+    f"destroy the trial's first {W5_INJECT_COUNT} transmissions: the controller goes bus off, "
+    "the transmit task takes it through the hold-off and the restart, and the trial confirms "
+    "itself by its own window only after the periods the bus-off spoiled (w5.monitor). A result "
+    "is written only when every W4 run committed the whole image with its check step ok, its "
+    "trial ended CONFIRMED and each start's guest received every frame the bridge took from the "
+    "bus for it, and every W5 run had the injection carried out, at least one period with a "
+    "bus-off (bus_off_periods >= 1) and its trial CONFIRMED (otherwise exit status 1), so no "
+    "task is marked as not exercised; each task's covered_by names W4's and W5's records. The "
     "controller model acknowledges the node's frames, as no peer on a UDP bus can, and nothing "
     "disturbs the bus in W2 or W4 (docs/target.md, The CAN controller model and its UART1 wire), "
     "so the trial's CAN conditions of the confirm (W2's and W4/B's) hold as the model's verdict "
-    "on a bus nobody disturbs, and those confirms prove the supervision part only.")
+    "on a bus nobody disturbs, and those confirms prove the supervision part only; W5's shows "
+    "the bus-off condition evaluated.")
+#: What the bus of these runs is not (the result's limits), in place of the "no bus" marks.
+LIMITS = ["bus timing is the model's in QEMU real time, not a figure",
+          "no bus load or flood on the target",
+          "acknowledgement is modelled, as on the host"]
 
 
 def stacks_of(workloads: dict) -> dict:
     """Per task: configured bytes, peaks by A and by B in each run (over every workload), their
     maximum, per workload their maximum and spread, B - A, whether the methods agree, the
-    margin; with W4's records, what they covered (covered_by, W4_COVERED_BY), and without them,
-    for can_rx, diag and flash, what did not run (NOT_EXERCISED)."""
+    margin; with W4's and W5's records, what they covered (covered_by, W4_COVERED_BY and
+    W5_COVERED_BY), and without W4's, for can_rx, diag and flash, what did not run
+    (NOT_EXERCISED)."""
     runs = [(label, run) for _, label, run in node_runs(workloads)]
     names = [name for name, _, _ in node_runs(workloads)]
     # W4's records cover the deep paths of every task's image (a result is written only if
-    # they ran: check_w4()); without them the marks of NOT_EXERCISED stand.
-    covered = {name: what for name, what in W4_COVERED_BY.items() if name in names}
+    # they ran: check_exercised()); without them the marks of NOT_EXERCISED stand. W5's adds a
+    # bus-off and its recovery.
+    covered = {name: what for name, what in {**W4_COVERED_BY, "W5": W5_COVERED_BY}.items()
+               if name in names}
     # W4/B names the routine's confirm only if it ran in every W4/B run (confirmed_by).
     by_node = [run["run"] for run in workloads.get("W4/B", {}).get("runs", [])
                if run.get("confirmed_by") != "routine"]
@@ -1518,7 +1690,7 @@ def stacks_of(workloads: dict) -> dict:
                      "margin_bytes": size - peak - MARGIN_RESERVE}
         if covered:
             out[task]["covered_by"] = dict(covered)
-        if task in NOT_EXERCISED and len(covered) < len(W4_COVERED_BY):
+        if task in NOT_EXERCISED and not set(W4_COVERED_BY) <= set(covered):
             out[task]["not_exercised"] = NOT_EXERCISED[task]
     return out
 
@@ -1850,8 +2022,13 @@ def measure(programs: Programs, args: argparse.Namespace) -> tuple[dict, dict[st
                                 "runs": []},
                        "W4/B": {"description": "the same run after the ECUReset: the trial of "
                                                f"node {TRIAL_VERSION} in slot B after its UDS "
-                                               "reads and its confirm", "runs": []}}
+                                               "reads and its confirm", "runs": []},
+                       "W5": {"description": "node B staged behind node A, its trial on a bus "
+                                             "through the bridge, bus off from its first frames "
+                                             f"({W5_INJECT}), recovered and confirmed by its own "
+                                             "window", "runs": []}}
     w4_runs = []
+    w5_runs = []
     loops = []
     for run in range(1, args.runs + 1):
         print(f"run {run} of {args.runs}: W1 ({args.seconds} s of guest time) ...", flush=True)
@@ -1865,12 +2042,17 @@ def measure(programs: Programs, args: argparse.Namespace) -> tuple[dict, dict[st
         workloads["W4/A"]["runs"].append(record_a)
         workloads["W4/B"]["runs"].append(record_b)
         w4_runs.append(facts)
+        print(f"run {run} of {args.runs}: W5 (a bus-off in a trial) ...", flush=True)
+        record, facts = bench.w5(run)
+        workloads["W5"]["runs"].append(record)
+        w5_runs.append(facts)
         print(f"run {run} of {args.runs}: the QEMU loop ...", flush=True)
         loops.extend(bench.loop(run))
     check_runs(workloads)
     stacks = stacks_of(workloads)
     check_methods(stacks)
-    data = {"workloads": workloads, "stacks": stacks, "not_exercised": W4_EXERCISED_NOTE,
+    data = {"workloads": workloads, "stacks": stacks, "not_exercised": EXERCISED_NOTE,
+            "limits": LIMITS,
             "w4": {"note": "per W4 run: the flasher's report as kept (flasher_facts()), the "
                            "trial's boot information and who confirmed it, each start's "
                            "rx_delivered against the bridge's frames_in_synced (reception), the "
@@ -1878,6 +2060,13 @@ def measure(programs: Programs, args: argparse.Namespace) -> tuple[dict, dict[st
                            "counts the node's frames while the run lasts, so it depends on the "
                            "host's speed); the flasher's report "
                            "is in the run's directory", "runs": w4_runs},
+            "w5": {"note": f"per W5 run: what the bridge sent behind the trial's first SYNC "
+                           f"({W5_INJECT}) and the guest's answer (injection), the update "
+                           "monitor at the stop (monitor: its periods are the health task's "
+                           "periods of the trial, counted, never timed), the controller's "
+                           "can.status on the bridge's sim port before the stop and the stopped "
+                           "guest's count of bus-offs (can), and the bridge's counters (its "
+                           "host-time diagnostic left out)", "runs": w5_runs},
             "msp": msp_of(workloads, model_chain),
             "counters": counters_of(workloads), "bootloader": bootloader_of(workloads),
             "boot_records": boot_records_of(workloads), "sizes": sizes, "regions": regions,
@@ -1966,6 +2155,8 @@ def config_of(args: argparse.Namespace, programs: Programs) -> dict:
             "w4": {"flasher_options": [*W4_FLASHER_OPTIONS, "--slot-a", "--slot-b"],
                    "node_a_version": NODE_A_VERSION, "trial_version": TRIAL_VERSION,
                    "block_data_bytes": W4_BLOCK_DATA},
+            "w5": {"armed_at_first_sync": W5_INJECT, "node_a_version": NODE_A_VERSION,
+                   "trial_version": TRIAL_VERSION},
             "quick": args.quick, "binaries": programs.origin,
             "qemu": tool_first_line([qemu.QEMU, "--version"]), "machine": qemu.MACHINE,
             "icount": "off",
@@ -1992,7 +2183,7 @@ TIMING_NOTE = (
     "frames, the log lines) depends on the host, and a high-water mark is the deepest point "
     "these runs reached, not a bound; in W1 to W3 the node is alone on its modelled bus and "
     "receives nothing, and the deep paths of can_rx, diag and flash run in W4's update over the "
-    "bus (see not_exercised).")
+    "bus, a bus-off and its recovery in W5's trial (see not_exercised and limits).")
 
 
 # ------------------------------------------------------------------------------------ the plot
@@ -2109,7 +2300,7 @@ def main(argv: list[str] | None = None) -> int:
         check_payloads(programs)
         check_objects(programs)
         data, reported = measure(programs, args)
-        check_w4(data)
+        check_exercised(data)
         path = results.write_result(NAME, data, summary_of(data), config_of(args, programs), out,
                                     version=VERSION, preamble=PREAMBLE, timing_note=TIMING_NOTE,
                                     load=load,
@@ -2146,6 +2337,13 @@ def main(argv: list[str] | None = None) -> int:
     for case, entry in data["bootloader"]["cases"].items():
         print(f"boot     {case}: peak {entry['max']} of {data['bootloader']['stack_bytes']} B, "
               f"margin {entry['margin_bytes']} B")
+    for run in data["w5"]["runs"]:
+        monitor, can_state = run["monitor"], run["can"]
+        print(f"W5 run {run['run']}: bus_off_periods {monitor['bus_off_periods']}, "
+              f"unacked_periods {monitor['unacked_periods']}, window_restarts "
+              f"{monitor['window_restarts']}, requested_period {monitor['requested_period']} "
+              f"(periods_needed {monitor['periods_needed']}); can bus_off {can_state['bus_off']}, "
+              f"state {can_state['state']}")
     print(f"qemu     {data['qemu']['median_instructions_per_virtual_us']} guest instructions per "
           "virtual µs (QEMU on this host, not the node)")
     print(f"wrote {path} and {path.with_suffix('.png')}")

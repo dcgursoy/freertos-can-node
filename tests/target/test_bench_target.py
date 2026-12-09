@@ -6,7 +6,13 @@ figure outside "qemu" is a time (QEMU runs without -icount), and whose lib/boot 
 add up to that library's row in each program. Its W4, an update of node A over the bus, ran the
 deep paths of can_rx, diag and flash: the flasher committed the whole image with its check ok,
 the trial ended CONFIRMED, and both images were measured (W4/A, W4/B; W4/B's mirror node B's
-alone). And the refusal before anything is measured of a program that is not the tree's build:
+alone). Its W5, a trial through an injected bus-off: the bridge's armed injection was carried
+out behind the trial's first SYNC, the controller went bus off once and recovered, the update
+monitor counted the period with the bus-off and the trial confirmed only a whole window after
+it; the bench writes a result only then (the rule that bench/target.py's check_exercised()
+applies, which tests/python/test_target_analysis.py shows refusing a W4 or a W5 that did not
+exercise its paths). And the refusal before anything is measured of a program that is not the
+tree's build:
 node A's ELF or the faulting payload's ELF with another build id, the faulting payload's raw
 bytes not its ELF's, an object file of lib/boot not its member of the archive, the model's
 driver object not the code its compile command makes, or a link map missing. No figure is
@@ -31,8 +37,9 @@ from fcn_tools import cm3node, elf, paths, qemu, results
 pytestmark = [pytest.mark.target, pytest.mark.timeout(900)]
 
 #: A bound, not a tolerance: a quick run (22 s of guest time in W1, the rest in W2, W3, W4's
-#: update over the bus and the QEMU loop) took 65 to 140 s of the host in the runs measured on
-#: the development laptop, shared with other jobs (host time, never a figure).
+#: update over the bus, W5's trial through a bus-off and the QEMU loop) took 65 to 140 s of the
+#: host in the runs measured on the development laptop before W5, shared with other jobs, and
+#: about 70 s in the first runs with W5 (host time, never a figure).
 BENCH_TIMEOUT_S = 600
 
 #: The units a time is given in (fcn_tools.results' figures and distributions).
@@ -56,6 +63,12 @@ W4_COVERED_BY = {"W4/A": "download, check, commit (image A)",
                  "W4/B": "ECUReset, trial start, UDS reads, routine confirm (image B)"}
 W4_B_CONFIRMED_BY_NODE = ("ECUReset, trial start, UDS reads, the trial's own confirm (image B; "
                           "the routine answered 7F 31 22 in run(s) 1)")
+#: W5's record and what it covered (bench/target.py, W5_COVERED_BY).
+W5_COVERED_BY = {"W5": "bus-off and recovery in a trial (image B)"}
+#: W5's stimulus: 32 destroyed transmissions, 8 each on the transmit error counter, one bus-off.
+W5_INJECTED = 32
+#: The workloads of a quick result, each one node run.
+WORKLOADS = {"W1", "W2", "W3", "W4/A", "W4/B", "W5"}
 #: The controller model's objects as the cm3 build's compile commands name them (bench/target.py,
 #: MODEL_OBJECTS), and sh_flags' SHF_EXECINSTR, a section of code.
 MODEL_OBJECTS = ("platform/cm3/CMakeFiles/fcn_cm3_node.dir/cm3_can.c.obj",
@@ -118,6 +131,9 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
     assert result["schema"] == "fcn.result/target/1"
     assert result["config"]["quick"] is True and result["config"]["runs"] == 1
     assert result["config"]["icount"] == "off"
+    # W5's stimulus as the result records it: what the bridge armed, and the images it ran.
+    assert result["config"]["w5"] == {"armed_at_first_sync": "can.inject tx 32",
+                                      "node_a_version": "1.0.0", "trial_version": "2.0.0"}
     assert "no figure in this file is a time" in result["host_timing_note"]
     results.check_summary(result["summary"])
 
@@ -132,8 +148,8 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
     reported = build["reported"]
     # W1: boot and node; W2: two power-ons of boot and node; W3: four boots, three starts of the
     # faulting payload, one node; the loop: boot and payload; W4: boot and node A, then after
-    # the ECUReset boot and node B.
-    assert len(reported) == 2 + 4 + 8 + 2 + 4
+    # the ECUReset boot and node B; W5: boot and node B.
+    assert len(reported) == 2 + 4 + 8 + 2 + 4 + 2
     assert set(reported.values()) == {build["tree"]}
     assert sum("(payload)" in key for key in reported if key.startswith("W3 ")) == 3
 
@@ -147,12 +163,16 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
     # result says; and that W1 to W3 have the node alone on its modelled bus.
     assert "acknowledges the node's frames" in result["not_exercised"]
     assert "a bus nobody disturbs" in result["not_exercised"]
-    assert "W4" in result["not_exercised"]
+    assert "W4" in result["not_exercised"] and "W5" in result["not_exercised"]
     assert "alone on its modelled bus" in result["host_timing_note"]
-    assert "W4" in result["host_timing_note"]
+    assert "W4" in result["host_timing_note"] and "W5" in result["host_timing_note"]
+    # What the bus of these runs is not, in place of the "no bus" marks.
+    assert result["limits"] == ["bus timing is the model's in QEMU real time, not a figure",
+                                "no bus load or flood on the target",
+                                "acknowledgement is modelled, as on the host"]
     assert [task for task, entry in result["stacks"].items() if "not_exercised" in entry] == []
     # W4/B names the routine's confirm only if the routine confirmed the trial.
-    covered = dict(W4_COVERED_BY)
+    covered = {**W4_COVERED_BY, **W5_COVERED_BY}
     if result["w4"]["runs"][0]["trial"]["confirmed_by"] != "routine":
         covered["W4/B"] = W4_B_CONFIRMED_BY_NODE
     assert all(entry["covered_by"] == covered for entry in result["stacks"].values())
@@ -199,6 +219,29 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
             for info in a_node["mirror"]["node_info"]} == {("A", "POWER_ON")}, a_node["mirror"]
     assert {(info["active_slot"], info["reset_cause"])
             for info in b_node["mirror"]["node_info"]} == {("B", "REQUESTED")}, b_node["mirror"]
+
+    # W5: the injection armed behind the trial's first SYNC was carried out, once; the
+    # controller went bus off once (32 destroyed attempts of 8 each take TEC above 255) and is
+    # back to error active with both counters 0; the monitor counted the period that saw the
+    # bus-off, and the trial asked for its confirm no earlier than a whole window after it,
+    # confirmed by its own window (no tester on W5's bus).
+    (w5,) = result["w5"]["runs"]
+    assert w5["injection"] == [{"start": 1, "command": f"can.inject tx {W5_INJECTED}",
+                                "reply": {"tx_errors": str(W5_INJECTED)}, "error": None}], w5
+    monitor = w5["monitor"]
+    assert monitor["state"] == "CONFIRMED" and monitor["bus_off_periods"] >= 1, monitor
+    assert monitor["requested_period"] >= monitor["periods_needed"] + monitor["bus_off_periods"], \
+        monitor
+    assert w5["can"] == {"bus_off": 1, "state": "active", "tec": 0, "rec": 0,
+                         "tx_failed": W5_INJECTED, "bus_off_events": 1}, w5["can"]
+    w5_bridge = w5["bridge"]
+    assert (w5_bridge["starts"], w5_bridge["armed"], w5_bridge["held_faults"],
+            w5_bridge["link_bad"]) == (1, 1, 0, 0), w5_bridge
+    assert w5_bridge["sims"] == w5_bridge["sim_done"] and w5_bridge["sim_expired"] == 0, w5_bridge
+    assert "max_guest_silence_s" not in w5_bridge
+    w5_node = result["workloads"]["W5"]["runs"][0]["node"]
+    assert {(info["active_slot"], info["reset_cause"])
+            for info in w5_node["mirror"]["node_info"]} == {("B", "POWER_ON")}, w5_node["mirror"]
     assert "NOT of the node" in result["qemu"]["note"]
     assert result["qemu"]["instructions_per_virtual_us"]["n"] == len(result["qemu"]["loops"]) > 0
 
@@ -206,14 +249,14 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
     stacks = result["stacks"]
     assert list(stacks) == list(cm3node.TASK_STACKS)
     for task, entry in stacks.items():
-        assert len(entry["runs"]) == 5  # one node run of each workload, two of W4
+        assert len(entry["runs"]) == 6  # one node run of each workload, two of W4
         assert 0 < entry["peak_a_bytes"]["max"] <= entry["peak_b_bytes"]["max"] \
             < entry["configured_bytes"], (task, entry)
         assert all(0 <= d <= cm3node.STACK_TOLERANCE
                    for d in entry["b_minus_a_bytes"]["per_run"]), (task, entry)
         assert entry["margin_bytes"] == entry["configured_bytes"] - entry["max_peak_bytes"] - 64
         # The spread is per workload, never across two: one run of each here, so 0.
-        assert set(entry["peak_a_bytes"]["by_workload"]) == {"W1", "W2", "W3", "W4/A", "W4/B"}
+        assert set(entry["peak_a_bytes"]["by_workload"]) == WORKLOADS
         assert all(found["spread"] == 0 for found in entry["peak_b_bytes"]["by_workload"].values())
     assert result["summary"]["method_b_minus_a_min"]["value"] >= 0
     smallest = result["smallest_margin"]
@@ -225,7 +268,7 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
     assert msp["size_bytes"] == 4096
     assert 0 < msp["main_before_scheduler_peak_bytes"]["max"] < 4096
     assert 0 < msp["handler_peak_bytes"]["max"] < 4096
-    assert set(msp["by_workload"]) == {"W1", "W2", "W3", "W4/A", "W4/B"}
+    assert set(msp["by_workload"]) == WORKLOADS
     assert msp["pre_m8_handler_peak"]["bytes"] == 224
     # The model's static chain, counted on the build's own code: each handler that runs a pass
     # reaches lib/can's model through it.
@@ -238,9 +281,9 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
 
     # The node's counters: no log line or wire packet dropped, frames completed, each one a frame
     # the model sent at its first attempt (the model acknowledges them, on a bus nobody disturbs,
-    # with or without the bridge of W4). Each run's stop can fall inside a pass, between a
-    # TX_DONE's count and the copy of the model's count: done may lead by up to a pass's
-    # completions (cm3node.read_can_stats).
+    # with or without the bridge of W4), but in W5, whose first 32 attempts were destroyed. Each
+    # run's stop can fall inside a pass, between a TX_DONE's count and the copy of the model's
+    # count: done may lead by up to a pass's completions (cm3node.read_can_stats).
     counters = result["counters"]
     assert counters["log"]["dropped_lines"]["max"] == 0
     assert counters["can"]["wire_tx_dropped"]["max"] == 0
@@ -248,7 +291,9 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
     can = counters["can"]
     runs = list(zip(can["done"]["per_run"], can["model_tx_frames"]["per_run"], strict=True))
     assert all(0 <= done - model <= cm3node.CAN_TX_MAILBOXES for done, model in runs), runs
-    assert counters["can"]["tx_attempts_failed"]["max"] == 0
+    assert {name: found["max"] for name, found in
+            counters["can"]["tx_attempts_failed"]["by_workload"].items()} == \
+        {**dict.fromkeys(WORKLOADS - {"W5"}, 0), "W5": W5_INJECTED}
 
     # The bootloader's peak in each case, and the boot records of every start.
     cases = result["bootloader"]["cases"]
@@ -268,7 +313,8 @@ def test_the_quick_run_writes_a_consistent_result(target_build, needs_qemu, work
         ("W3", "IMAGE_FAULT", "trial", "B", "trial", 3, "none", "0x21102100"),
         ("W3", "IMAGE_FAULT", "rollback", "A", "confirmed", 0, "rollback", "0x21002100"),
         ("W4/A", "POWER_ON", "confirmed", "A", "confirmed", 0, "none", "0x21002100"),
-        ("W4/B", "REQUESTED", "trial", "B", "trial", 1, "none", "0x21102100")]
+        ("W4/B", "REQUESTED", "trial", "B", "trial", 1, "none", "0x21102100"),
+        ("W5", "POWER_ON", "trial", "B", "trial", 1, "none", "0x21102100")]
 
     # Sizes: the regions against their sizes in the memory map (docs/target.md).
     regions = result["regions"]

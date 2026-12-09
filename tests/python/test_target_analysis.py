@@ -334,11 +334,29 @@ def w4_facts(result: str = "committed", size: int = 66_000, blocks: int = 65,
             "bridge": {"starts": 2}}
 
 
-def _data(workloads: dict, w4: list[dict] | None = None) -> dict:
-    """A result's data as measure() puts it together, from `workloads` and W4's facts (one run
-    that exercised its paths, by default)."""
+def w5_facts(bus_off_periods: int = 1, state: str = "CONFIRMED", reply: dict | None = None,
+             error: str | None = None, start: int = 1) -> dict:
+    """One W5 run's facts (the result's w5.runs) as Bench.w5() keeps them: the armed injection
+    at `start` with the guest's `reply` (tx_errors=32 unless `error`), the monitor and the
+    controller's state."""
+    answered = {"tx_errors": "32"} if reply is None and error is None else reply
+    return {"run": 1,
+            "injection": [{"start": start, "command": "can.inject tx 32", "reply": answered,
+                           "error": error}],
+            "monitor": {"state": state, "periods_needed": 50, "bus_off_periods": bus_off_periods,
+                        "unacked_periods": 2, "not_active_periods": 2, "requested_period": 53,
+                        "window_restarts": 0},
+            "can": {"bus_off": 1, "state": "active", "tec": 0, "rec": 0, "tx_failed": 32,
+                    "bus_off_events": 1},
+            "bridge": {"starts": 1}}
+
+
+def _data(workloads: dict, w4: list[dict] | None = None, w5: list[dict] | None = None) -> dict:
+    """A result's data as measure() puts it together, from `workloads` and W4's and W5's facts
+    (one run of each that exercised its paths, by default)."""
     data = {**_rest(workloads), "stacks": bench.stacks_of(workloads),
-            "w4": {"runs": [w4_facts()] if w4 is None else w4}}
+            "w4": {"runs": [w4_facts()] if w4 is None else w4},
+            "w5": {"runs": [w5_facts()] if w5 is None else w5}}
     data["margins_below_zero"] = bench.margins_below_zero(data)
     return data
 
@@ -867,8 +885,8 @@ def test_a_w4_that_did_not_exercise_its_paths_is_refused(facts, why):
     found = bench.w4_not_exercised(facts["flasher"], facts["trial"], facts["reception"])
     assert len(found) == 1 and found[0].startswith(why), found
     with pytest.raises(bench.Refused, match=re.escape(
-            f"W4 did not exercise the paths it reports: W4 run 1: {why}")):
-        bench.check_w4({"w4": {"runs": [facts]}})
+            f"W4/W5 did not exercise the paths it reports: W4 run 1: {why}")):
+        bench.check_exercised({"w4": {"runs": [facts]}, "w5": {"runs": [w5_facts()]}})
     # Before the reset there is no trial yet: only the flasher's part is checked.
     assert bench.w4_not_exercised(facts["flasher"], None) == \
         ([] if why.startswith(("the trial", "W4/")) else found)
@@ -879,22 +897,56 @@ def test_a_w4_run_without_its_receive_counts_is_refused():
     del facts["reception"]["W4/B"]
     with pytest.raises(bench.Refused, match=re.escape(
             "W4 run 1: W4/B: the guest delivered None frames of the None the bridge took")):
-        bench.check_w4({"w4": {"runs": [facts]}})
+        bench.check_exercised({"w4": {"runs": [facts]}, "w5": {"runs": [w5_facts()]}})
 
 
-def test_a_result_without_w4_or_whose_w4_did_not_commit_is_not_written(monkeypatch, tmp_path,
-                                                                        capsys):
+@pytest.mark.parametrize("facts, why", [
+    # The rule of the bus-off: no period of the trial saw it (a SIM path that did nothing, or a
+    # driver whose status never leaves error active, gives 0).
+    (w5_facts(bus_off_periods=0), "bus_off_periods 0, not >= 1: no period of the trial saw"),
+    (w5_facts(bus_off_periods=None), "bus_off_periods None, not >= 1"),
+    (w5_facts(state="WAITING"), "the trial ended WAITING, not CONFIRMED"),
+    # The injection refused by the guest, answered otherwise, or sent at a later start.
+    (w5_facts(error="the node refused it"), "the armed 'can.inject tx 32' was not carried out"),
+    (w5_facts(reply={"tx_errors": "5"}), "the armed 'can.inject tx 32' was not carried out"),
+    (w5_facts(start=2), "the armed 'can.inject tx 32' was not carried out"),
+])
+def test_a_w5_that_did_not_exercise_its_paths_is_refused(facts, why):
+    assert bench.w5_not_exercised(w5_facts()) == []
+    found = bench.w5_not_exercised(facts)
+    assert len(found) == 1 and found[0].startswith(why), found
+    with pytest.raises(bench.Refused, match=re.escape(
+            f"W4/W5 did not exercise the paths it reports: W5 run 1: {why}")):
+        bench.check_exercised({"w4": {"runs": [w4_facts()]}, "w5": {"runs": [facts]}})
+    # No injection at all is refused as well.
+    assert bench.w5_not_exercised({**w5_facts(), "injection": []})[0].startswith(
+        "the armed 'can.inject tx 32' was not carried out")
+
+
+def test_a_result_without_w4_or_w5_or_whose_runs_did_not_exercise_them_is_not_written(
+        monkeypatch, tmp_path, capsys):
+    """The synthetic failures of the rule: a result in which W4 failed, one in which W5's trial
+    saw no bus-off, and one without W4 or W5, each written nowhere with exit status 1."""
     workloads = {"W1": {"runs": [node_run(1, peaks(300), peaks(300))]}}
     failed = _data(workloads, [w4_facts(result="failed"), {**w4_facts(), "run": 2}])
     assert _main_with(monkeypatch, tmp_path / "failed", failed) == 1
-    assert "no result written: W4 did not exercise the paths it reports: W4 run 1: the " \
+    assert "no result written: W4/W5 did not exercise the paths it reports: W4 run 1: the " \
         "flasher's result is failed, not committed" in capsys.readouterr().err
     assert not (tmp_path / "failed" / "target.json").exists()
-    assert _main_with(monkeypatch, tmp_path / "none", _data(workloads, [])) == 1
-    assert "W4 did not exercise the paths it reports: no W4 run" in capsys.readouterr().err
+    no_bus_off = _data(workloads, w5=[w5_facts(), {**w5_facts(bus_off_periods=0), "run": 2}])
+    assert _main_with(monkeypatch, tmp_path / "no_bus_off", no_bus_off) == 1
+    assert "no result written: W4/W5 did not exercise the paths it reports: W5 run 2: " \
+        "bus_off_periods 0, not >= 1" in capsys.readouterr().err
+    assert not (tmp_path / "no_bus_off" / "target.json").exists()
+    assert _main_with(monkeypatch, tmp_path / "none", _data(workloads, [], [])) == 1
+    assert "W4/W5 did not exercise the paths it reports: no W4 run; no W5 run" in \
+        capsys.readouterr().err
     assert not (tmp_path / "none" / "target.json").exists()
     assert _main_with(monkeypatch, tmp_path / "fine", _data(workloads)) == 0
-    assert (tmp_path / "fine" / "target.json").exists()
+    written = json.loads((tmp_path / "fine" / "target.json").read_text())
+    assert written["w5"]["runs"][0]["monitor"]["bus_off_periods"] == 1
+    assert "W5 run 1: bus_off_periods 1, unacked_periods 2, window_restarts 0" in \
+        capsys.readouterr().out
 
 
 def test_w4_s_records_drop_the_marks_and_say_what_they_covered():
@@ -906,12 +958,25 @@ def test_w4_s_records_drop_the_marks_and_say_what_they_covered():
     stacks = bench.stacks_of(workloads)
     assert [task for task, entry in stacks.items() if "not_exercised" in entry] == []
     assert all(entry["covered_by"] == bench.W4_COVERED_BY for entry in stacks.values())
+    # W5's record adds its bus-off and recovery to what every task's peaks covered.
+    with_w5 = bench.stacks_of({**workloads, "W5": {"runs": [node_run(1, peaks(300),
+                                                                     peaks(310))]}})
+    assert all(entry["covered_by"] == {**bench.W4_COVERED_BY,
+                                       "W5": "bus-off and recovery in a trial (image B)"}
+               for entry in with_w5.values())
+    assert [task for task, entry in with_w5.items() if "not_exercised" in entry] == []
     assert stacks["flash"]["peak_b_bytes"]["by_workload"]["W4/A"]["max"] == 1364
     assert stacks["flash"]["margin_bytes"] == 2044 - 1364 - 64
     # W4/A alone (a run cut short) covers only what it ran, and the marks stand.
     half = bench.stacks_of({key: workloads[key] for key in ("W1", "W4/A")})
     assert half["flash"]["covered_by"] == {"W4/A": bench.W4_COVERED_BY["W4/A"]}
     assert {task for task, entry in half.items() if "not_exercised" in entry} == \
+        {"can_rx", "diag", "flash"}
+    # W4/A and W5 without W4/B are as many records as W4's two, but W5's bus-off does not run
+    # W4/B's paths: the marks stand.
+    half_w5 = bench.stacks_of({**{key: workloads[key] for key in ("W1", "W4/A")},
+                               "W5": {"runs": [node_run(1, peaks(300), peaks(310))]}})
+    assert {task for task, entry in half_w5.items() if "not_exercised" in entry} == \
         {"can_rx", "diag", "flash"}
     msp = bench.msp_of(workloads)
     assert msp["by_workload"] == {"W1": 224, "W4/A": 304, "W4/B": 280}
@@ -1003,7 +1068,7 @@ def test_w4_b_s_mirror_is_the_stream_from_node_b_s_start(tmp_path):
         bench.mirror_of(tmp_path, start=4)
 
 
-@pytest.mark.parametrize("names", [("W1", "W2", "W3"), ("W1", "W2", "W3", "W4/A", "W4/B")])
+@pytest.mark.parametrize("names", [("W1", "W2", "W3"), ("W1", "W2", "W3", "W4/A", "W4/B", "W5")])
 def test_the_plot_s_footnote_names_the_workloads_of_its_result(monkeypatch, tmp_path, names):
     """The plot of a result built here (not the committed one, which a later run replaces)
     names in its footnote the workloads of that result, each once and no other; a task's tick
@@ -1396,3 +1461,141 @@ def test_a_w4_run_is_repeated_once_after_a_watchdog_start_or_a_stall(w4_fakes, f
     with pytest.raises(bench.Refused, match="W4 run 2: "):
         w4_fakes.bench.w4(2)
     assert len(w4_fakes.boards) == 2 and len(w4_fakes.bench.repeated) == 2
+
+
+# ------------------------------------------------ W5's run, with fakes for QEMU, the bridge and SIM
+
+
+@pytest.fixture
+def w5_fakes(monkeypatch, tmp_path):
+    """A Bench whose W5 runs on fakes: the n-th board shows consoles[n]; the bridge records what
+    is armed and when, and answers it as `reply` says; the sim port's can.status is `status`,
+    the stopped guest's monitor `monitor` and its bus-off count `bus_off_events`. No QEMU, no
+    bus."""
+    fakes = SimpleNamespace(consoles=[], boards=[], events=[], reply={"tx_errors": "32"},
+                            status={"bus_off": 1, "state": "active", "tec": 0, "rec": 0,
+                                    "tx_failed": 32, "tx": 900},
+                            monitor={"state": "CONFIRMED", "periods_needed": 50,
+                                     "bus_off_periods": 1, "unacked_periods": 1,
+                                     "not_active_periods": 2, "requested_period": 52,
+                                     "window_restarts": 0, "tx_acked": 800},
+                            bus_off_events=1, sim_ports=[])
+
+    class Bridge:
+        def __init__(self, spec: str, directory, sim_port: int = 0) -> None:
+            fakes.sim_ports.append(sim_port)
+            self.connected = True
+            self.uart1_path = directory / "uart1.bin"
+            self.armed: list[tuple[int, str]] = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> bool:
+            return False
+
+        def chardev_args(self) -> list[str]:
+            return []
+
+        def arm_on_sync(self, start: int, commands) -> None:
+            fakes.events.append("armed")
+            self.armed += [(start, command) for command in commands]
+
+        def at_sync(self) -> list:
+            return [bench.canbridge.AtSync(start, command, False, fakes.reply,
+                                           None if fakes.reply else "the node refused it")
+                    for start, command in self.armed]
+
+        def counters(self) -> dict:
+            return {"syncs": 1, "starts": 1, "max_guest_silence_s": 0.5}
+
+    class FakeBoard:
+        def __init__(self, *args, **kwargs) -> None:
+            self.console = fakes.consoles[len(fakes.boards)]
+            fakes.boards.append(self)
+
+        def start(self) -> None:
+            fakes.events.append("started")
+
+        def kill(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            fakes.events.append("stopped")
+
+        def running(self) -> bool:
+            return True
+
+        def wait_for(self, pattern: str, timeout: float):
+            return SimpleNamespace(ended="matched")
+
+        def uart0(self) -> str:
+            return self.console
+
+    @contextlib.contextmanager
+    def sim_control(port: int, timeout: float):
+        fakes.events.append(f"can.status on {port}")
+        yield SimpleNamespace(can_status=lambda: dict(fakes.status))
+
+    monkeypatch.setattr(bench, "PortAllocator", lambda: SimpleNamespace(
+        take=lambda: SimpleNamespace(bus=0, sim=16, release=lambda: None)))
+    monkeypatch.setattr(bench.canbridge, "Bridge", Bridge)
+    monkeypatch.setattr(bench.qemu, "Board", FakeBoard)
+    monkeypatch.setattr(bench.simctl, "SimControl", sim_control)
+    monkeypatch.setattr(bench, "TaskStatsReader", lambda path: None)
+    monkeypatch.setattr(bench.Bench, "_round_of_task_stats", staticmethod(lambda *args: None))
+    # The running guest's monitor has recorded the confirm; the stopped guest's is `monitor`.
+    monkeypatch.setattr(bench.cm3node, "read_update_monitor", lambda board, image, scratch: (
+        dict(fakes.monitor) if "stopped" in fakes.events else {"state": "CONFIRMED"}))
+    monkeypatch.setattr(bench.cm3node, "read_can_stats", lambda board, image, scratch: {
+        "bus_off_events": fakes.bus_off_events})
+    monkeypatch.setattr(bench, "measure_node", lambda board, image, workdir: {"image": image})
+    monkeypatch.setattr(bench, "mirror_of", lambda workdir, start=None: {"start": start})
+    programs = bench.Programs({"fcn_boot_cm3": tmp_path / "boot.elf"}, {}, "test")
+    fakes.bench = bench.Bench(programs, tmp_path / "bench")
+    fakes.bench.images = {"fcn_node_cm3_a": "node A", "fcn_node_cm3_b": "node B"}
+    fakes.bench.pack = lambda payload, version: payload.encode()
+    fakes.bench.flash_tool = lambda flash, command, image, name: flash.write_bytes(image)
+    return fakes
+
+
+_W5_CONSOLE = _START.format("POWER_ON")
+
+
+def test_a_w5_run_arms_the_injection_before_qemu_and_keeps_what_the_trial_counted(w5_fakes):
+    w5_fakes.consoles = [_W5_CONSOLE]
+    record, facts = w5_fakes.bench.w5(1)
+    # Armed before QEMU started, so the first start's SYNC cannot come first; can.status on the
+    # block's sim port before the stop.
+    assert w5_fakes.events == ["armed", "started", "can.status on 16", "stopped"]
+    assert w5_fakes.sim_ports == [16]
+    assert [[start["cause"] for start in power_on] for power_on in record["power_ons"]] == \
+        [["POWER_ON"]]
+    assert record["node"] == {"image": "node B", "mirror": {"start": None}}
+    assert facts["injection"] == [{"start": 1, "command": "can.inject tx 32",
+                                   "reply": {"tx_errors": "32"}, "error": None}]
+    # What W5 keeps of the monitor and of can.status, and the stopped guest's bus-off count.
+    assert facts["monitor"] == {key: w5_fakes.monitor[key] for key in bench.W5_MONITOR}
+    assert "tx_acked" not in facts["monitor"] and "tx" not in facts["can"]
+    assert facts["can"] == {"bus_off": 1, "state": "active", "tec": 0, "rec": 0, "tx_failed": 32,
+                            "bus_off_events": 1}
+    assert facts["bridge"] == {"syncs": 1, "starts": 1}
+    assert bench.w5_not_exercised(facts) == []
+    assert w5_fakes.bench.repeated == []
+
+
+@pytest.mark.parametrize("broken, why", [
+    ({"monitor": {"bus_off_periods": 0}}, "bus_off_periods 0, not >= 1"),
+    ({"monitor": {"state": "WAITING"}}, "the trial ended WAITING, not CONFIRMED"),
+    ({"reply": None}, "the armed 'can.inject tx 32' was not carried out"),
+])
+def test_a_w5_run_that_saw_no_bus_off_is_refused_with_its_console(w5_fakes, broken, why):
+    w5_fakes.consoles = [_W5_CONSOLE]
+    w5_fakes.monitor.update(broken.get("monitor", {}))
+    if "reply" in broken:
+        w5_fakes.reply = broken["reply"]
+    with pytest.raises(bench.Refused, match=re.escape(
+            f"W5 run 1: W5 did not exercise the paths it reports: {why}")):
+        w5_fakes.bench.w5(1)
+    # Not repeated: only a WATCHDOG start is (W5 runs no flasher).
+    assert len(w5_fakes.boards) == 1 and w5_fakes.bench.repeated == []
