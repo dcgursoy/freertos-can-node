@@ -49,7 +49,7 @@ _IMAGE_FAULT = "I boot: fcn_boot 1.0.0 starting: reset cause IMAGE_FAULT\n"
 class _FakeBridge:
     """canbridge.Bridge's face that bridged() uses: connected at once."""
 
-    def __init__(self, spec: str, path, sim_port: int = 0) -> None:
+    def __init__(self, spec: str, path, sim_port: int = 0, fault: str = "none") -> None:
         path.mkdir(parents=True, exist_ok=True)
 
     def __enter__(self) -> "_FakeBridge":
@@ -182,7 +182,7 @@ class _SilentBridge(_FakeBridge):
     test (begin, end in time.monotonic())."""
     silences: list[tuple[float, float]] = []   # one list, filled in place
 
-    def __init__(self, spec: str, path, sim_port: int = 0) -> None:
+    def __init__(self, spec: str, path, sim_port: int = 0, fault: str = "none") -> None:
         super().__init__(spec, path, sim_port)
         self._lock = threading.Lock()
         self._silences = _SilentBridge.silences   # the list the fake flasher fills

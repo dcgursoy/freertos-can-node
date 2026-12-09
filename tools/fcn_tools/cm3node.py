@@ -30,6 +30,14 @@ cm3_can_stats_t by name (CAN_STATS), among them the link's receive and epoch cou
 controller model's, and refuses an ELF whose struct has another size: cm3_can.h only ever
 appends words, and each one appended is named here.
 
+THE CONFIRM'S INPUTS. read_can_status() reads the status the controller model's pass publishes for
+plat_can_get_status() (cm3_can.c's s_status: the error state, TEC and REC), and
+read_update_monitor() the health task's update_monitor_t (app.c's s_update: where the confirm of a
+trial stands and the periods that failed each of its conditions, app/update.h). Both are structs
+of the arm-none-eabi build, which packs an enum into the bytes its values need: their layouts are
+fixed here (CAN_STATUS, UPDATE_MONITOR), and an ELF whose symbol has another size is refused, as
+for s_stats.
+
 Nothing here is a time: QEMU runs without -icount.
 """
 from __future__ import annotations
@@ -81,6 +89,25 @@ CAN_TX_MAILBOXES = 8
 #: stopped inside a pass (read_can_stats).
 CAN_WIRE_QUEUE = 64
 CAN_ACTION_QUEUE = 16
+#: plat_can_status_t (platform/include/plat_can.h) as arm-none-eabi lays it out: state (u8), tec
+#: and rec (u16), rx_fifo_overruns (u32).
+CAN_STATUS = struct.Struct("<BxHH2xI")
+#: PLAT_CAN_ERROR_ACTIVE, _PASSIVE and PLAT_CAN_BUS_OFF, by the names can.status gives them.
+CAN_STATES = ("active", "passive", "busoff")
+#: update_monitor_t (app/update.h) as arm-none-eabi lays it out, its enums one byte each:
+#: have_handoff, the hand-off (12 bytes, not decoded here), state, the six counts from
+#: periods_needed to bus_off_count, confirm_status, the four counts of failed conditions, the
+#: three 64-bit counts of acknowledged frames and by_routine.
+UPDATE_MONITOR = struct.Struct("<B3x12sB3x6IB3x4I3QB7x")
+#: The fields of UPDATE_MONITOR, in its order.
+UPDATE_MONITOR_FIELDS = (
+    "have_handoff", "handoff", "state", "periods_needed", "healthy_periods", "window_restarts",
+    "periods", "requested_period", "bus_off_count", "confirm_status", "unsupervised_periods",
+    "not_active_periods", "bus_off_periods", "unacked_periods", "tx_acked", "window_acked",
+    "fewest_acked", "by_routine")
+#: update_confirm_state_t (app/update.h), by the names of 22 FD 00's ConfirmState
+#: (fcn_tools.diag.BootInfo.confirm_state).
+CONFIRM_STATES = ("NOT_NEEDED", "WAITING", "CONFIRMING", "CONFIRMED", "FAILED")
 
 
 class NodeImageError(LookupError):
@@ -233,6 +260,41 @@ def read_can_stats(board: qemu.Board, image: elf.ElfFile, scratch: Path) -> dict
                              f"{len(CAN_STATS)} words")
     words = struct.unpack(f"<{len(CAN_STATS)}I", _copy(board, symbol.value, symbol.size, scratch))
     return dict(zip(CAN_STATS, words))
+
+
+def _struct_of(board: qemu.Board, image: elf.ElfFile, source: str, name: str,
+               layout: struct.Struct, scratch: Path) -> tuple:
+    symbol = local_symbol(image, source, name)
+    if symbol.size != layout.size:
+        raise NodeImageError(f"{source}'s {name} has {symbol.size} bytes, its layout here "
+                             f"{layout.size}")
+    return layout.unpack(_copy(board, symbol.value, symbol.size, scratch))
+
+
+def read_can_status(board: qemu.Board, image: elf.ElfFile, scratch: Path) -> dict:
+    """The CAN controller's status as cm3_can.c last published it (s_status, CAN_STATUS) in the
+    stopped guest `board` running `image`: `state` by name (CAN_STATES), `tec`, `rec` and
+    `rx_fifo_overruns`. It is what plat_can_get_status() gives the node's tasks, as of the
+    model's last pass."""
+    state, tec, rec, overruns = _struct_of(board, image, "cm3_can.c", "s_status", CAN_STATUS,
+                                           scratch)
+    return {"state": CAN_STATES[state] if state < len(CAN_STATES) else state, "tec": tec,
+            "rec": rec, "rx_fifo_overruns": overruns}
+
+
+def read_update_monitor(board: qemu.Board, image: elf.ElfFile, scratch: Path) -> dict:
+    """The node's update monitor (app.c's s_update, UPDATE_MONITOR) in the guest `board` running
+    `image`, by the names of update_monitor_t's members: `state` by name (CONFIRM_STATES),
+    `have_handoff` and `by_routine` as booleans, `handoff` the hand-off's raw bytes. Stop the
+    guest for a consistent copy; a running guest gives one only of the single bytes (`state`),
+    which the health task may change between the copy's words."""
+    monitor = dict(zip(UPDATE_MONITOR_FIELDS,
+                       _struct_of(board, image, "app.c", "s_update", UPDATE_MONITOR, scratch)))
+    state = monitor["state"]
+    monitor["state"] = CONFIRM_STATES[state] if state < len(CONFIRM_STATES) else state
+    monitor["have_handoff"] = bool(monitor["have_handoff"])
+    monitor["by_routine"] = bool(monitor["by_routine"])
+    return monitor
 
 
 def decode_mirror(path: str | Path) -> tuple[list[DecodedFrame], canmirror.Mirror, int]:

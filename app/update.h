@@ -67,12 +67,12 @@
  * acknowledged a few milliseconds after its publication: the
  * transmit task's response time (under 1 ms) and the frames ahead of it, also under a flood of
  * other nodes' frames of lower priority, since the node's periodic frames win the arbitration
- * at the next frame boundary. No tester is needed: any other node on the bus acknowledges (on
- * the host, the controller model does unless simulation control takes the acknowledgement
- * away), and what the node receives plays no part. A period without a newly acknowledged frame
- * is therefore a fault, or a host that held the node up for longer than a period, which the
- * system tests treat as a timing tolerance. (The fewest a system test counted in one period:
- * 11 with the telemetry off, 30 with it on; docs/update.md.)
+ * at the next frame boundary. No tester is needed: any other node on the bus acknowledges (the
+ * controller model does, on the host and on the Cortex-M3 target, unless simulation control
+ * takes the acknowledgement away), and what the node receives plays no part. A period without
+ * a newly acknowledged frame is therefore a fault, or a host that held the node up for longer
+ * than a period, which the system tests treat as a timing tolerance. (The fewest a system test
+ * counted in one period: 11 with the telemetry off, 30 with it on; docs/update.md.)
  *
  * THE CONFIRM ROUTINE (phase 5). A tester confirms the trial with UDS RoutineControl 0xF000
  * (app/diag_backend.h), in the extended session; a positive response to it also shows that the

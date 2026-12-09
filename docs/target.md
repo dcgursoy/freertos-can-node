@@ -584,6 +584,18 @@ not. Node A erases slot B, takes the transfer and refuses the image at the check
 [test_download_faults.py](../tests/system/test_download_faults.py)); the flasher stops there, with
 no ECUReset, the node, watched for 5 of its seconds with no second start, still answers on the bus
 from slot A, confirmed, slot B stays WRITING in the flash, and the next power-on starts slot A.
+After the update the first case also asserts the controller's end state through the bridge's sim
+port (`can.status`: error active, TEC and REC 0, no bus off, no failed attempt) and node B's
+update monitor copied out of the stopped guest (CONFIRMED, no period with a bus off). The third,
+`test_a_trial_nobody_acknowledges_does_not_confirm_until_heard`, stages node B as the trial and
+starts it on a bus where nobody acknowledges: the bridge holds the fault `noack` and applies it
+right behind the trial's first SYNC. The controller goes error passive at TEC 128 without bus off,
+a listener on the bus hears nothing of the node, and the fault is held for twice the trial's 5 s
+window in the node's own seconds; 22 FD 00 read at once after its removal still finds the trial
+WAITING, and polled, CONFIRMED by its own window. The monitor counts periods without an
+acknowledged frame and periods not error active, none with a bus off, and the confirm asked for no
+earlier than a whole window after them. (A stall of the test of 5 s or more between the removal
+and the first read would read CONFIRMED: accepted, rarer than the 500 ms watchdog's exposure.)
 Bus faults reach the node through the bridge too: its sim port serves the host's simulation
 control, and [tests/target/test_bus_cm3.py](../tests/target/test_bus_cm3.py) runs the host's tests
 of a short, a bus held dominant, destroyed transmissions and receptions and no acknowledgement on
@@ -595,10 +607,18 @@ than the bus carries them, so the wire queue never fills;
 [below](#what-qemu-cannot-show)).
 The confirm of a trial needs CAN conditions (error active, no bus off, an acknowledged frame in
 every health period, [app/update.h](../app/update.h)); on a bus no other node disturbs (no fault, no
-other controller's errors) they hold as the model's verdict, so a confirm on the target proves the
-supervision part only. The bench's runs below, made before its W4, have no bridge, so the deep
-stack paths of can_rx, diag and the flash task's slot writer do not run in them, which the results
-mark "deep paths not exercised: no bus". bench/target.py's W4 now runs them: an update of node A
+other controller's errors) they hold as the model's verdict, and under an unacknowledged bus the
+trial's confirm waits until the bus hears it again (the third case above), so the target shows the
+CAN conditions evaluated and holding a confirm back, and the monitor counting the periods that
+fail them, not only the supervision part. It does not show either condition alone: without an
+acknowledgement every period is both unacknowledged and not error active (the monitor counts them
+equal), so a confirm that ignored one of them would still wait; each on its own is covered by
+the host's unit tests ([tests/unit/test_update.c](../tests/unit/test_update.c)). In the first
+case the flasher's routine usually confirms before the monitor has judged a period, so its
+figures are those of a routine confirm. The bench's runs below, made before its W4, have no
+bridge, so the deep stack paths of can_rx, diag and the flash task's slot writer do not run in
+them, which the results mark "deep paths not exercised: no bus". bench/target.py's W4 now runs
+them: an update of node A
 over the bus with the flasher, measured in node A after the commit and in the trial after its
 confirm, and the bench writes no result unless that update committed the whole image, the trial
 ended CONFIRMED and each of the two starts put into its receive FIFO every frame the bridge took
@@ -773,17 +793,20 @@ and runs every test labelled for the target, in two parts:
    stops until more than two of the node's 8 KiB rings wait in its connection, or 6 s pass; an
    update over that bus, the host's flasher downloading node B into slot B and resetting the node
    into the trial, the trial confirmed (by the flasher's routine or by its own window, whichever
-   comes first on the host), and node B starting confirmed at the next power-on, with the transfer's
-   inbound byte rate printed ([test_update_cm3.py](../tests/target/test_update_cm3.py)); an image
-   that does not validate refused at the check routine with `7F 31 72`, the node staying on slot A;
-   bus faults applied through the bridge's sim port
+   comes first on the host), the controller error active with no failed attempt and the monitor
+   CONFIRMED, and node B starting confirmed at the next power-on, with the transfer's inbound byte
+   rate printed ([test_update_cm3.py](../tests/target/test_update_cm3.py)); an image that does not
+   validate refused at the check routine with `7F 31 72`, the node staying on slot A; a trial on a
+   bus where nobody acknowledges, error passive at TEC 128 and silent, still WAITING when the fault
+   is removed after twice its window and then confirmed by its own window, its monitor counting
+   the unacknowledged periods; bus faults applied through the bridge's sim port
    ([test_bus_cm3.py](../tests/target/test_bus_cm3.py): a short taking node A bus off again and
    again and its return, a bus held dominant taking it error passive without bus off, five
    destroyed transmissions raising its failed attempts by exactly five with no heartbeat lost,
    three destroyed receptions kept from the application, no acknowledgement holding it error
    passive at TEC 128 without bus off, and that fault held by the bridge through a reset of the
-   node); the harness's repeat of a bridged run after a host-load watchdog start or after a flasher
-   step failed by a stall of the host, checked with fakes
+   node); the harness's repeat of a bridged run after a host-load watchdog start or after a
+   flasher step failed by a stall of the host, checked with fakes
    ([test_bridged_repeat_cm3.py](../tests/target/test_bridged_repeat_cm3.py)); and the node
    scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror decoded with
    the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's, nothing received
@@ -894,7 +917,7 @@ hardware:
   magic, version and CRC are there for that, and their paths run only in the host's unit tests
   of retained_cell.
 - **Code runs from the memory being programmed.** The flash is RAM: the node runs from one slot
-  while its flash task writes the metadata (and would write the other slot), and nothing stalls.
+  while its flash task writes the metadata and the other slot, and nothing stalls.
   A single serial NOR cannot be read, and so cannot execute in place, while it programs or
   erases, and a single-bank internal flash stalls the fetch. A real part needs the program and
   erase routines in RAM, with nothing executing from the flash meanwhile, or a dual-bank part.

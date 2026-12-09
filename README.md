@@ -555,8 +555,8 @@ node's times stay those of phase 6.
   the bus through the host's flasher, from the download to node B confirmed, and the refusal at
   the check routine of an image that does not validate, the node staying on slot A
   ([tests/target/test_update_cm3.py](tests/target/test_update_cm3.py)). The confirm's CAN
-  conditions are the model's verdict on a bus no other node disturbs, so a confirm there proves
-  the supervision part only.
+  conditions hold there as the model's verdict on a bus no other node disturbs, and on a bus
+  where nobody acknowledges, the trial's confirm waits until the bus hears it again.
 - **The target's own stack marks** ([bench/target.py](bench/target.py),
   [results/target.json](results/target.json) and [its plot](results/target.png)), by two
   methods: the kernel's high-water mark of each task, which the node sends in BMS_TaskStats

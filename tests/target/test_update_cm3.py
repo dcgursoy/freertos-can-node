@@ -35,9 +35,33 @@ starts slot A confirmed.
 
 The node transmits through lib/can's controller model (platform/cm3/cm3_can.c), which paces
 its frames at 500 kbit/s, acknowledges them and delivers the frames of the bus to the driver
-(cm3_can.h, THE LINK'S RECEIVE SIDE): the conditions of the trial's confirm on the bus (error
-active, no bus off, acknowledged frames, app/update.h) are the model's verdict on a bus no other
-node disturbs, and this test asserts none of them.
+(cm3_can.h, THE LINK'S RECEIVE SIDE). The trial's confirm needs CAN conditions besides the
+supervision (error active, no bus off since the period before, a frame acknowledged in every
+health period: app/update.h, THE CONFIRM OF A TRIAL). After the update the test asserts the
+controller's end state as the bridge's sim port reports it (can.status: error active, both
+error counters 0, no bus off, no failed attempt) and the update monitor copied out of the
+stopped guest (CONFIRMED, no period with a bus off; when the flasher's routine confirms before
+the monitor has judged a period, as it usually does, that figure checks nothing). On a bus no
+other node disturbs those hold as the model's verdict. The third case shows that the confirm's
+CAN conditions are evaluated and hold the trial back, and that the monitor counts the periods
+that fail them. It does not show either condition alone: under no acknowledgement every period
+is both unacknowledged and not error active (the monitor counts them equal), so a
+confirm that ignored either one would still wait. Each condition on its own is covered by the
+host's unit tests (tests/unit/test_update.c).
+
+The unacknowledged trial: node B 2.0.0 staged as the trial with the flash tool, its first start
+on a bus where nobody acknowledges (the bridge holds the fault noack from the start and applies
+it right behind the trial's first SYNC, as early as the bridge can). The controller goes
+error passive at TEC 128 and stays there without bus off (ISO 11898-1's exception for a missing
+acknowledgement, app/update.h), completes no frame (a listener on the bus hears nothing), and
+the fault is held for twice the trial's 5 s window in the node's own seconds (its alive lines),
+so that a fault that did not apply, or a confirm that ignored the CAN conditions, would have
+confirmed the trial by then. Then the fault is removed and 22 FD 00, read at once, still finds
+the trial WAITING; polled, it finds it CONFIRMED by its own window (no tester confirms it). The
+monitor copied out of the stopped guest counts periods without an acknowledged frame and periods
+not error active, none with a bus off, and the confirm asked for no earlier than a whole window
+after them. A stall of the test of 5 s or more between the fault's removal and the first read
+would read CONFIRMED: accepted, rarer than the 500 ms watchdog's exposure that every case has.
 
 HARNESS FIGURES. The test prints the rate of the bytes the bridge wrote to the guest during the
 transfer: the transfer's FRAME_IN packets (counted from its blocks, 20 bytes each on the wire)
@@ -52,7 +76,8 @@ far above what it needs. The run is repeated once for a stall of the host, or fo
 start before or after the ECUReset's REQUESTED one (TargetBoard.repeat_on_host_stall(),
 conftest.py, TIMES); the negative case's run, which causes no start of its own, the same way.
 The run's files (uart0.log, qemu.log, uart1.bin, canbridge.json, flash_report.json, and
-inbound_rate.json for the update) stay in the test's work directory.
+inbound_rate.json for the update) stay in the test's work directory. The unacknowledged trial,
+which causes no start of its own and runs no flasher, is repeated once for a WATCHDOG start only.
 """
 from __future__ import annotations
 
@@ -67,7 +92,7 @@ import can
 import pytest
 
 from fcn_tools import bus as bus_module
-from fcn_tools import canbridge, canmirror, cm3node, diag, elf
+from fcn_tools import canbridge, canmirror, cm3node, diag, elf, simctl
 from fcn_tools import image as image_format
 
 pytestmark = [pytest.mark.target, pytest.mark.timeout(600)]
@@ -99,6 +124,21 @@ REFUSED_STEPS = ["boot_info", "default_session", "extended_session", "programmin
                  "erase", "request_download", "transfer", "transfer_exit", "check"]
 #: The flash task's line when the check job finds the image invalid (app.c, log_job()).
 CHECK_INVALID = r"W app: flash job check: invalid after"
+#: How long the client waits for one answer of the sim port (test_bus_cm3.py).
+SIM_TIMEOUT_S = 2.0
+#: Between two polls of a wait (can.status, or 22 FD 00).
+POLL_S = 0.05
+#: How long the noack fault is held once the controller is error passive, in the node's own
+#: seconds (its alive lines): twice the trial's window (UPDATE_CONFIRM_AFTER_S, app/update.h).
+#: Counted in guest time, not host time: QEMU runs without -icount, and a loaded host runs the
+#: guest slower than the wall clock.
+NOACK_HOLD_S = 2 * 5
+#: How long the tester's socket must stay quiet before the silence is judged, and how long a
+#: silent node is listened to (test_bus_cm3.py's assert_silent(), with the design's 1 s).
+QUIET_S = 0.3
+SILENT_S = 1.0
+#: The trial's line once its own window has confirmed it (app.c).
+WINDOW_CONFIRMED = r"I app: confirmed: slot B, image 2\.0\.0, is the active image"
 #: The node's ISO-TP frames: a single frame carries 7 bytes, a first frame 6, a consecutive
 #: frame 7 (classic CAN, lib/isotp).
 SINGLE_FRAME_MAX, FIRST_FRAME_DATA, CONSECUTIVE_FRAME_DATA = 7, 6, 7
@@ -144,7 +184,8 @@ def _wait_until(condition) -> bool:
 @dataclass
 class Update:
     """One bridged run of the update: the run, what the tester got from node A before it, the
-    flasher's run, the bridge's counters around the flasher, and node B's counts at the end."""
+    flasher's run, the bridge's counters around the flasher, the controller's can.status after
+    the confirm, and node B's counts, published CAN status and update monitor at the end."""
     run: object
     pong: bytes
     version: str
@@ -152,7 +193,25 @@ class Update:
     flashed: object
     before: dict
     after: dict
+    status: dict
     stats: dict[str, int]
+    published: dict
+    monitor: dict
+
+
+def _wait_confirm_recorded(run, image: elf.ElfFile) -> None:
+    """Until the health task's update monitor records the confirm, read in the running guest.
+    The flash task writes the CONFIRM record and logs it, and 22 FD 00 shows it from then on;
+    the health task takes the result at its next period (app.c), so a copy taken as soon as
+    those show it can still read CONFIRMING. Only the state is read here, one byte that a copy
+    of a running guest cannot tear."""
+    deadline = time.monotonic() + WAIT_S
+    while (state := cm3node.read_update_monitor(run.board, image,
+                                                run.path / "monitor.bin")["state"]) != "CONFIRMED":
+        if time.monotonic() >= deadline:
+            pytest.fail(f"the monitor did not record the confirm in {WAIT_S} s: {state}; see "
+                        f"{run.path}", pytrace=False)
+        time.sleep(POLL_S)
 
 
 def _update(board, ports, slot_a: Path, slot_b: Path, image_b: elf.ElfFile) -> Update:
@@ -186,9 +245,15 @@ def _update(board, ports, slot_a: Path, slot_b: Path, image_b: elf.ElfFile) -> U
         confirmed = run.board.wait_for(CONFIRMED, WAIT_S)
         assert confirmed.ended == "matched", \
             f"no confirm on the console ({confirmed.ended}); see {run.path}/uart0.log"
+        with simctl.SimControl(run.sim, timeout=SIM_TIMEOUT_S) as sim:
+            status = sim.can_status()
+        _wait_confirm_recorded(run, image_b)
         run.board.stop()
         stats = cm3node.read_can_stats(run.board, image_b, run.path / "stats.bin")
-    return Update(run, bytes(pong.data), version, boot, flashed, before, after, stats)
+        published = cm3node.read_can_status(run.board, image_b, run.path / "status.bin")
+        monitor = cm3node.read_update_monitor(run.board, image_b, run.path / "monitor.bin")
+    return Update(run, bytes(pong.data), version, boot, flashed, before, after, status, stats,
+                  published, monitor)
 
 
 def test_an_update_over_the_bus_confirms_slot_b(board, ports, capsys):
@@ -201,7 +266,8 @@ def test_an_update_over_the_bus_confirms_slot_b(board, ports, capsys):
     run, report, stats = got.run, got.flashed.report, got.stats
     counters = json.loads((run.path / canbridge.COUNTERS_FILE).read_text())
     console = run.board.uart0()
-    print(f"bridge {counters}; node B {stats}")
+    print(f"bridge {counters}; node B {stats}; can.status {got.status}; published "
+          f"{got.published}; monitor {got.monitor}")
 
     # Node A before the update, over the bus.
     assert got.pong == b"\x01\x02\x03", got.pong.hex()
@@ -262,6 +328,23 @@ def test_an_update_over_the_bus_confirms_slot_b(board, ports, capsys):
     assert (stats["rx_fifo_overruns"], stats["link_bad"]) == (0, 0), stats
     assert (stats["wire_overruns"], stats["rx_lost_fault"]) == (0, 0), stats
     assert (stats["mirror_dropped"], stats["tx_aborted"], stats["tx_refused"]) == (0, 0, 0), stats
+
+    # The controller at the end, on a bus no other node disturbs: error active, nothing counted
+    # against it, no bus off and no failed attempt (can.status, through the bridge's sim port),
+    # and the same state in the status its pass published for the node's tasks.
+    status = got.status
+    assert (status["state"], status["tec"], status["rec"]) == ("active", 0, 0), status
+    assert (status["bus_off"], status["tx_failed"]) == (0, 0), status
+    assert (got.published["state"], got.published["tec"], got.published["rec"]) == \
+        ("active", 0, 0), got.published
+    # The update monitor of node B: the trial confirmed, no period with a bus off. When the
+    # flasher's routine confirms before the monitor has judged a period (periods 0, the usual
+    # case), bus_off_periods checks nothing; the third case shows the window's judging.
+    monitor = got.monitor
+    assert monitor["state"] == "CONFIRMED" and monitor["have_handoff"], monitor
+    assert monitor["bus_off_periods"] == 0, monitor
+    assert monitor["by_routine"] == (report["confirmed_by"] == "routine"), \
+        (monitor, report["confirmed_by"])
 
     # The bridge: two starts of the node (A, then B), nothing bad, nothing lost on the way.
     assert counters["starts"] == 2 and counters["link_bad"] == 0, counters
@@ -424,6 +507,137 @@ def test_a_bad_image_is_refused_at_the_check(board, ports):
     assert "I main: hand-off slot A confirmed attempt 0, image 1.0.0, event none" in console
     assert "active slot A, trial slot none" in console, f"see {path}"
     assert "as a trial" not in console and "FATAL" not in console, f"see {path}"
+
+
+@dataclass
+class Unacked:
+    """One bridged run of the trial under noack: the run, can.status once error passive and at
+    the end of the hold, what a listener heard of the node then, 22 FD 00 right after the
+    fault's removal and once CONFIRMED, can.status at the end, and node B's published CAN status,
+    update monitor and counts in the stopped guest."""
+    run: object
+    passive: dict
+    held: dict
+    heard: list
+    waiting: diag.BootInfo
+    confirmed: diag.BootInfo
+    last_status: dict
+    published: dict
+    monitor: dict
+    stats: dict[str, int]
+
+
+def _wait_status(sim: simctl.SimControl, reached) -> dict:
+    """Poll can.status until `reached(status)` holds; fail with the last status."""
+    deadline = time.monotonic() + WAIT_S
+    while not reached(status := sim.can_status()):
+        if time.monotonic() >= deadline:
+            pytest.fail(f"the controller did not get there in {WAIT_S} s: {status}",
+                        pytrace=False)
+        time.sleep(POLL_S)
+    return status
+
+
+def _unacked(board, ports, image_b: elf.ElfFile) -> Unacked:
+    board.factory(board.image("node", "a", "1.0.0"))
+    board.stage(board.image("node", "b", "2.0.0"))
+    tester = bus_module.open_bus(f"udp:{ports.bus}")
+    try:
+        with board.bridged(ports, fault="noack") as run:
+            started = run.board.wait_for(STARTED, WAIT_S)
+            assert started.ended == "matched", f"node B did not start; see {run.path}"
+            with simctl.SimControl(run.sim, timeout=SIM_TIMEOUT_S) as sim:
+                # Sixteen failed attempts take TEC to 128; the exception for a missing
+                # acknowledgement keeps it there, error passive, never bus off.
+                passive = _wait_status(sim, lambda status: status["state"] == "passive")
+                alive = _ALIVE_S.findall(run.board.uart0())
+                since = int(alive[-1]) if alive else 0
+                hold = run.board.wait_for(ALIVE.format(since + NOACK_HOLD_S), WAIT_S)
+                assert hold.ended == "matched", (f"node B not alive {NOACK_HOLD_S} s into the "
+                                                 f"fault ({hold.ended}); see {run.path}")
+                held = sim.can_status()
+                # What the node sent before the fault, if anything, arrives first; then nothing.
+                bus_module.drain(tester, quiet=QUIET_S, timeout=WAIT_S)
+                heard = bus_module.collect(tester, SILENT_S)
+
+                sim.can_fault("none")
+                with diag.connect(run.can) as client:
+                    waiting = diag.read_boot_info(client)
+                    deadline = time.monotonic() + WAIT_S
+                    while (confirmed := diag.read_boot_info(client)).confirm_state != "CONFIRMED":
+                        if time.monotonic() >= deadline:
+                            pytest.fail(f"the trial was not confirmed in {WAIT_S} s after the "
+                                        f"fault: {confirmed}; see {run.path}", pytrace=False)
+                        time.sleep(POLL_S)
+                last_status = sim.can_status()
+            _wait_confirm_recorded(run, image_b)
+            run.board.stop()
+            published = cm3node.read_can_status(run.board, image_b, run.path / "status.bin")
+            monitor = cm3node.read_update_monitor(run.board, image_b, run.path / "monitor.bin")
+            stats = cm3node.read_can_stats(run.board, image_b, run.path / "stats.bin")
+    finally:
+        tester.shutdown()
+    return Unacked(run, passive, held, heard, waiting, confirmed, last_status, published, monitor,
+                   stats)
+
+
+def test_a_trial_nobody_acknowledges_does_not_confirm_until_heard(board, ports):
+    image_b = elf.read(board.build["node_b.elf"])
+    got = board.repeat_on_watchdog(lambda: _unacked(board, ports, image_b))
+    run, monitor = got.run, got.monitor
+    counters = json.loads((run.path / canbridge.COUNTERS_FILE).read_text())
+    console = run.board.uart0()
+    path = run.path / "uart0.log"
+    print(f"passive {got.passive}; held {got.held}; last {got.last_status}; published "
+          f"{got.published}; monitor {monitor}; node B {got.stats}; bridge {counters}")
+
+    # The trial's only start, with the fault held from its first SYNC on.
+    assert _BOOT_START.findall(console) == ["POWER_ON"], f"see {path}\n{_tail(console)}"
+    assert "select: slot B as a trial, attempt 1 of 3, image 2.0.0" in console, f"see {path}"
+    assert "I main: hand-off slot B trial attempt 1, image 2.0.0, event none" in console
+    assert "FATAL" not in console, f"see {path}\n{_tail(console)}"
+    at_sync = run.bridge.at_sync()
+    assert [(a.start, a.command, a.held, a.error) for a in at_sync] == \
+        [(1, "can.fault noack", True, None)], at_sync
+    assert counters["starts"] == 1 and counters["held_faults"] == 1, counters
+
+    # Under the fault: error passive at TEC 128, never bus off, and no frame of the node on the
+    # bus (the model completes none without an acknowledgement).
+    assert (got.passive["tec"], got.passive["fault"]) == (128, "noack"), got.passive
+    held = got.held
+    assert (held["state"], held["tec"], held["bus_off"], held["fault"]) == \
+        ("passive", 128, 0, "noack"), held
+    assert got.heard == [], f"{len(got.heard)} frames of the node under noack: {got.heard[:3]}"
+
+    # Right after the fault: still the trial, still waiting, twice its window after it started.
+    waiting = got.waiting
+    assert (waiting.slot, waiting.mode, waiting.attempt, waiting.image_version) == \
+        ("B", "trial", 1, "2.0.0"), waiting
+    assert waiting.confirm_state == "WAITING", waiting
+    # Then confirmed by its own window, with no tester's routine: the bus heard it again.
+    assert (got.confirmed.slot, got.confirmed.confirm_state) == ("B", "CONFIRMED"), got.confirmed
+    assert re.search(WINDOW_CONFIRMED, console), f"see {path}\n{_tail(console)}"
+    assert (got.last_status["state"], got.last_status["bus_off"]) == ("active", 0), \
+        got.last_status
+    assert got.published["state"] == "active", got.published
+
+    # The monitor: the fault's periods counted against the trial, unacknowledged and not error
+    # active, none with a bus off, and the confirm asked for a whole window after the last of
+    # them.
+    assert monitor["state"] == "CONFIRMED" and not monitor["by_routine"], monitor
+    assert monitor["unacked_periods"] >= 1 and monitor["not_active_periods"] >= 1, monitor
+    # Without an acknowledgement nearly every period fails both conditions (the counts were
+    # equal in every run seen), so this case cannot tell them apart; tests/unit/test_update.c
+    # holds each alone. Not asserted equal: a period that ends while TEC still climbs to 128
+    # would be unacknowledged yet error active.
+    assert monitor["bus_off_periods"] == 0, monitor
+    assert monitor["requested_period"] >= monitor["periods_needed"] + monitor["unacked_periods"], \
+        monitor
+    assert got.stats["bus_off_events"] == 0, got.stats
+
+    # After the power-off: the flash read both ways, slot B confirmed and slot A the one before.
+    reading = board.readings_agree()
+    assert [slot["state"] for slot in reading["slots"]] == ["previous", "confirmed"], reading
 
 
 def test_the_transfer_frames_are_counted_as_lib_isotp_cuts_a_request():

@@ -327,13 +327,15 @@ class TargetBoard:
         return result.uart0
 
     @contextlib.contextmanager
-    def bridged(self, ports: PortBlock) -> Iterator["BridgedRun"]:
+    def bridged(self, ports: PortBlock, fault: str = "none") -> Iterator["BridgedRun"]:
         """One QEMU process (a power-on) of the bootloader with UART1 on the UDP bus
         `ports.bus`, for the block of a with statement, which gets the running board and its
         bridge (BridgedRun). The bridge serves simulation control on `ports.sim` (BridgedRun.sim,
-        for fcn_tools.simctl.SimControl). The design's arm= and fault= parameters are not here: no
-        test needs them, and a test reaches the bridge's arm_on_sync() and its held fault through
-        run.bridge and run.sim.
+        for fcn_tools.simctl.SimControl). `fault` is a bus fault the bridge holds from the
+        start (canbridge.FAULTS): it applies it right behind the guest's first SYNC, as early as the
+        bridge can, so that in practice no frame of the node is acknowledged before it (the sim
+        port's can.fault, sent once the block begins, can come after the guest has synced). A
+        command for a later start goes through run.bridge.arm_on_sync().
 
         The bridge (fcn_tools.canbridge.Bridge, in run<N>/) listens first; QEMU connects to it
         as it starts, before the guest runs, and the block begins once it has. The block waits
@@ -346,7 +348,7 @@ class TargetBoard:
         self.runs += 1
         path = self.dir / f"run{self.runs}"
         spec = f"udp:{ports.bus}"
-        with canbridge.Bridge(spec, path, sim_port=ports.sim) as bridge:
+        with canbridge.Bridge(spec, path, sim_port=ports.sim, fault=fault) as bridge:
             board = qemu.Board(self.build["boot"], self.flash, path, uart1=bridge.chardev_args())
             board.start()
             try:
