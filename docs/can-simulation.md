@@ -1,7 +1,9 @@
 # How the CAN bus is simulated
 
-The node has no CAN hardware. This page says what stands in for it, what that stand-in models
-and what it leaves out, so that a result about "the bus" can be read for what it is.
+The node has no CAN hardware on either port, the host's or the Cortex-M3 in QEMU. This page says
+what stands in for it, what that stand-in models and what it leaves out, so that a result about
+"the bus" can be read for what it is. The host's node is described first; how the node in QEMU
+joins the same bus is in [A QEMU guest on the bus](#a-qemu-guest-on-the-bus).
 
 ```
    application tasks                                   test / measurement tools
@@ -222,6 +224,99 @@ command when the kernel reports that nothing was listening yet, which happens wh
 still starting. `can.inject` adds to the errors still to come, and `flash.cut` counts its
 operations from the moment it is served, so that a second delivery after an operation would move
 the cut: both are sent once and waited for.
+
+## A QEMU guest on the bus
+
+The Cortex-M3 build ([target.md](target.md)) runs the same controller model, in the guest's
+interrupts instead of a hardware thread ([cm3_can.c](../platform/cm3/cm3_can.c)). QEMU's
+mps2-an385 has no CAN controller, so the guest's side of the wire is its UART1, which carries the
+packets of [cm3_link.h](../platform/cm3/cm3_link.h) in both directions, and
+[canbridge.py](../tools/fcn_tools/canbridge.py) connects that UART to a bus of the host:
+
+```
+   node in QEMU: driver, controller model (cm3_can.c)
+        |  UART1: FRAME_OUT, ONLINE, SIM_DONE  /  FRAME_IN, SYNC, SIM
+        v
+   canbridge.py (one participant)  <-- sim port: can.status, can.fault, can.inject
+        |
+   UDP bus on 127.0.0.1  (or SocketCAN, by hand)  <-->  flasher or tester
+```
+
+- **The bridge is one participant.** It takes one of the UDP bus's 16 slots and sends the guest's
+  frames from it, as a node sends its own; every frame it receives from the bus once the guest is
+  synced goes to the guest as a FRAME_IN. It drops and counts the others: a frame before the first
+  SYNC (`dropped_offline`), a frame that has no encoding in the UDP bus's layout above, such as an
+  error frame or a CAN FD frame from SocketCAN (`bus_rx_refused`), and a frame beyond the 512 it
+  queues for the guest (`transport_overflow`). `socketcan:<interface>` works too, by hand
+  (`python -m fcn_tools.canbridge --can socketcan:vcan0 --workdir W --sim-port N`); CI's target
+  job has no vcan and uses UDP.
+- **The guest's model does what a host node's model does**: the bus time of every frame at
+  500 kbit/s, arbitration between the node's best mailbox and the oldest received frame,
+  acknowledgement as for a node alone on its bus unless `noack` is set, and fault confinement. The
+  bridge adds no timing, no arbitration and no acknowledgement. A frame the model completes goes
+  to UART1 as a FRAME_OUT, which the bridge sends on the bus; a FRAME_IN goes onto the model's
+  wire, as a frame a host node's transport hands in.
+- **Starts are told apart.** UART1's connection survives a reset of the board, so each start of
+  the node sends ONLINE with a nonce and takes nothing before the bridge's SYNC with that nonce;
+  the bridge empties what it queued for the guest when a new nonce comes ([target.md](target.md),
+  the epoch). A resetting node misses the frames sent meanwhile, as on a real bus.
+- **Frames from the bus reach the guest at the link's rate**, not the bus's: 6.7 to 32 kB/s at
+  M8's design stage on one laptop, about 330 to 1,600 frames a second of 20 bytes, host-dependent
+  and not a figure of anything. That is less than a busy 500 kbit/s bus carries, so bus load and
+  floods stay tests of the host. For the same reason no host node goes on a bridged bus: its
+  telemetry would add to what the link carries, and the frames of two senders have no common
+  order on the UDP bus. Only the flasher or a tester talks to the guest. These figures are the
+  link's capacity. A UDS update uses less of it, because the flasher waits for the node's answers:
+  [target.md](target.md) gives the rate the update test measured over its transfer.
+- **`late_resyncs` counts the timer's latency in QEMU**, which is enough to make the model move a
+  late start ([target.md](target.md), timer 1), so on the target it says nothing about a stall and
+  nothing asserts it.
+
+**Simulation control.** With a sim port (`Bridge(..., sim_port=N)`, `--sim-port N`, and in the
+target tests every `TargetBoard.bridged()` run on the test's `ports.sim`) the bridge serves the
+protocol of [Simulation control](#simulation-control), so `fcn_tools.simctl.SimControl` drives the
+node in QEMU unchanged. A command the guest carries out goes to it as a SIM packet behind the
+frames already queued for it; the guest's next pass of the model applies it and answers with a
+SIM_DONE that carries the controller's state, TEC, REC and counts as they are after it, from which
+the bridge answers the request. One that gets no SIM_DONE within 10 s is answered with an error.
+The commands are a subset of the host node's:
+
+| Command | On the bridge |
+|---|---|
+| `ping` | the bridge's process id while the guest is synced; `err offline` before |
+| `can.status` | the keys the host node also gives: `state tec rec fault tx tx_failed tx_aborted rx rx_errors rx_lost_fault wire_overruns bus_off late_resyncs rx_fifo_overruns`; the bridge's own `transport_tx transport_rx transport_malformed transport_overflow`; and the guest's link counts `link_bad rx_before_sync`. The host's figures of its bus time and run time (`busy_ns`, `elapsed_ns`), its pacing, its lags, its tick (`ticks_dropped`) and its transport's failures are not there: the guest has none of them. The guest's counts are 32-bit (the model's are 64-bit): at 327 frames a second they wrap after about 150 days |
+| `can.fault none\|short\|dominant\|noack` | held by the bridge (below), and applied to a synced guest |
+| `can.inject tx\|rx <count>` | forwarded once; `err offline` before the guest is synced |
+| `can.trace` | `err not on the target`: the trace is the host's hardware thread's |
+| anything else | the host node's error for an unknown command |
+
+**A bus fault is the bus's, so the bridge holds it.** `can.fault` sets the fault of the bus,
+whether the guest is synced or not (before, the answer says `applied=at_sync`), and the bridge
+sends the held fault again right behind the SYNC of every new start of the node, so the fault is
+in force again from that start's first pass of the model that takes the SIM. The frames the node
+completes between its start and that pass go out as on a bus without the fault: a few under host
+load (0 to 5 FRAME_OUTs measured, host-dependent). Apart from that window a fault outlasts a
+reset of the node, as on a real bus. On the host the fault is the node's process's and ends with
+its run: the one difference between the two. `Bridge(..., fault=...)` holds a fault from the
+node's first start, as `--can-fault` does on the host, and `Bridge.arm_on_sync(start, commands)`
+sends commands right behind the SYNC of a given start, for a stimulus that must hit that start's
+first frames; it has the same window, so a test that wants `noack` from the node's first frame
+gets it from the pass that takes the SIM, not before.
+
+[tests/target/test_bus_cm3.py](../tests/target/test_bus_cm3.py) runs the host's bus-fault tests
+([test_can_faults.py](../tests/system/test_can_faults.py)) on node A in QEMU through the bridge,
+with the same client: a short takes it bus off again and again while the bus is silent, and once
+removed the node is back, error active, and answers a ping; a bus held dominant takes it error
+passive by its receive counter, never bus off, and the first frame it receives once released
+makes it error active; five destroyed transmissions raise its failed attempts by exactly five
+without bus off, and every heartbeat it produced reached the bus but the ones it replaced itself;
+three destroyed receptions never reach the application; and with nobody acknowledging it is error
+passive at TEC 128, never bus off, until the fault is removed. One more test resets the node
+(QMP `system_reset`) while the bridge holds `noack`: the new start gets the fault behind its SYNC
+and is unacknowledged again. The node reacts through its ordinary driver path, so the transmit
+queue's hold-off, its restart request and its recall of stale values run on the Cortex-M3 as on
+the host. Two stay tests of the host: the timing of the hold-offs, and a command carried out once
+although the node answers late (it stops the node's process with a signal).
 
 ## The driver's side
 

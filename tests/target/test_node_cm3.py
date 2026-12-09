@@ -173,9 +173,13 @@ class NodeRun:
 
 
 def slot_counts(board: qemu.Board, image: elf.ElfFile, slot: int, path: Path) -> SlotCounts:
-    """The counters of the transmit queue's cyclic `slot`, copied out of the stopped guest: the
-    queue is app/can_io.c's s_queue, and node_main_cm3.c's fcn_txq_layout says where in it they
-    lie."""
+    """The counters of the transmit queue's cyclic `slot`, copied out of the guest: the queue is
+    app/can_io.c's s_queue, and node_main_cm3.c's fcn_txq_layout says where in it they lie.
+
+    Read a stopped guest to have all four counters consistent with each other. A running guest is
+    read too (test_bus_cm3.heartbeats_produced), but only for `produced`: a single counter that
+    only the transmit queue writes, whose low word cannot wrap during a test, so the copy cannot
+    catch it half written."""
     stats, size, produced, sent, superseded, pending = struct.unpack(
         "<6I", image.symbol_bytes("fcn_txq_layout"))
     queue = _stack_symbol(image, "s_queue")

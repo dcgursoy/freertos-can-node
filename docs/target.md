@@ -583,10 +583,15 @@ not. Node A erases slot B, takes the transfer and refuses the image at the check
 `7F 31 72` (generalProgrammingFailure, as on the host in
 [test_download_faults.py](../tests/system/test_download_faults.py)); the flasher stops there, with
 no ECUReset, the node, watched for 5 of its seconds with no second start, still answers on the bus
-from slot A, confirmed, slot B stays WRITING in the flash, and the next power-on starts slot A. What
-these tests do not test: bus faults and bus off through the bridge (the CAN controller's test
-applies them in the guest), and a burst at the bus's rate (the frames the bridge writes reach the
-model at the link's rate, slower than the bus carries them, so the wire queue never fills;
+from slot A, confirmed, slot B stays WRITING in the flash, and the next power-on starts slot A.
+Bus faults reach the node through the bridge too: its sim port serves the host's simulation
+control, and [tests/target/test_bus_cm3.py](../tests/target/test_bus_cm3.py) runs the host's tests
+of a short, a bus held dominant, destroyed transmissions and receptions and no acknowledgement on
+node A with the host's client, and holds a fault through a reset of the node
+([can-simulation.md](can-simulation.md#a-qemu-guest-on-the-bus)), so the transmit queue's hold-off,
+restart request and recall of stale values run on the Cortex-M3. What these tests do not test: a
+burst at the bus's rate (the frames the bridge writes reach the model at the link's rate, slower
+than the bus carries them, so the wire queue never fills;
 [below](#what-qemu-cannot-show)).
 The confirm of a trial needs CAN conditions (error active, no bus off, an acknowledged frame in
 every health period, [app/update.h](../app/update.h)); on a bus no other node disturbs (no fault, no
@@ -771,8 +776,14 @@ and runs every test labelled for the target, in two parts:
    comes first on the host), and node B starting confirmed at the next power-on, with the transfer's
    inbound byte rate printed ([test_update_cm3.py](../tests/target/test_update_cm3.py)); an image
    that does not validate refused at the check routine with `7F 31 72`, the node staying on slot A;
-   the harness's repeat of a bridged run after a host-load watchdog start or after a flasher step
-   failed by a stall of the host, checked with fakes
+   bus faults applied through the bridge's sim port
+   ([test_bus_cm3.py](../tests/target/test_bus_cm3.py): a short taking node A bus off again and
+   again and its return, a bus held dominant taking it error passive without bus off, five
+   destroyed transmissions raising its failed attempts by exactly five with no heartbeat lost,
+   three destroyed receptions kept from the application, no acknowledgement holding it error
+   passive at TEC 128 without bus off, and that fault held by the bridge through a reset of the
+   node); the harness's repeat of a bridged run after a host-load watchdog start or after a flasher
+   step failed by a stall of the host, checked with fakes
    ([test_bridged_repeat_cm3.py](../tests/target/test_bridged_repeat_cm3.py)); and the node
    scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror decoded with
    the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's, nothing received

@@ -890,17 +890,22 @@ def test_sim_packets_are_carried_out_in_order_with_the_frames_and_answered(node)
     first = node.uart1.wait_sim_done(0x40, 0)
     assert first is None, first                   # the ids are this test's alone
     frames = _frames(2)
-    node.link.sendall(canmirror.encode_sim(0x40, canmirror.SIM_STATUS)
-                      + canmirror.encode_sim(0x41, 9)
+    # The baseline is answered before the injection is sent. A pass answers its SIMs after it
+    # has run the model, so a status sent with the injection and the first frame can already
+    # count that frame destroyed, when one receive interrupt takes all of them late enough.
+    node.link.sendall(canmirror.encode_sim(0x40, canmirror.SIM_STATUS))
+    status = node.uart1.wait_sim_done(0x40, WAIT_S)
+    assert status is not None, node.uart1.sim_dones
+    node.link.sendall(canmirror.encode_sim(0x41, 9)
                       + canmirror.encode_sim(0x42, canmirror.SIM_INJECT_RX, 1)
                       + canmirror.encode_frame_in(frames[0]))
-    status = node.uart1.wait_sim_done(0x40, WAIT_S)
     refused = node.uart1.wait_sim_done(0x41, WAIT_S)
     injected = node.uart1.wait_sim_done(0x42, WAIT_S)
     answered = (status, refused, injected)
     assert None not in answered, node.uart1.sim_dones
     # Statuses until one shows the first frame destroyed, at its end of frame on the modelled
-    # bus, which comes after its packet: as the bridge's can.status would poll.
+    # bus, which comes after its packet: as the bridge's can.status would poll. The injection's
+    # own answer may show it already, for the same reason; then the first status does too.
     destroyed = None
     polls = 0
     deadline = time.monotonic() + WAIT_S

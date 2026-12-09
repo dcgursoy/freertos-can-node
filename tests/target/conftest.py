@@ -17,7 +17,9 @@ a power-off, as soon as the console shows what the test waits for.
 A bridged() run is a power-on with UART1 on a CAN bus instead: the test's own UDP bus
 (tests/conftest.py's `ports`), through the bridge of fcn_tools.canbridge, which joins the bus as
 one participant and keeps its copy of UART1's stream in run<N>/uart1.bin and its counters in
-run<N>/canbridge.json. The test does what it needs while the guest runs, inside the with block.
+run<N>/canbridge.json. The bridge also serves simulation control on `ports.sim`, as a host node
+does on its --sim-port, so that fcn_tools.simctl.SimControl applies bus faults to the node on
+the M3. The test does what it needs while the guest runs, inside the with block.
 
 TIMES. QEMU runs without -icount, as fast as the host lets it: a time here is never a figure,
 and a test waits for an outcome with a timeout far above what it needs. The one thing host load
@@ -328,8 +330,10 @@ class TargetBoard:
     def bridged(self, ports: PortBlock) -> Iterator["BridgedRun"]:
         """One QEMU process (a power-on) of the bootloader with UART1 on the UDP bus
         `ports.bus`, for the block of a with statement, which gets the running board and its
-        bridge (BridgedRun). The parameters the update tests need (design: arm=, fault=, the
-        sim port) come with the bridge's support for them.
+        bridge (BridgedRun). The bridge serves simulation control on `ports.sim` (BridgedRun.sim,
+        for fcn_tools.simctl.SimControl). The design's arm= and fault= parameters are not here: no
+        test needs them, and a test reaches the bridge's arm_on_sync() and its held fault through
+        run.bridge and run.sim.
 
         The bridge (fcn_tools.canbridge.Bridge, in run<N>/) listens first; QEMU connects to it
         as it starts, before the guest runs, and the block begins once it has. The block waits
@@ -342,12 +346,12 @@ class TargetBoard:
         self.runs += 1
         path = self.dir / f"run{self.runs}"
         spec = f"udp:{ports.bus}"
-        with canbridge.Bridge(spec, path) as bridge:
+        with canbridge.Bridge(spec, path, sim_port=ports.sim) as bridge:
             board = qemu.Board(self.build["boot"], self.flash, path, uart1=bridge.chardev_args())
             board.start()
             try:
                 self._wait_for_qemu(board, bridge, path)
-                yield BridgedRun(board, bridge, spec, path)
+                yield BridgedRun(board, bridge, spec, path, ports.sim)
             except (Exception, pytest.fail.Exception):
                 # Any failure of the block, not only an assertion: a node reset while the block
                 # waits on it can surface as a library's own error (udsoncan's TimeoutException,
@@ -443,12 +447,14 @@ class TargetBoard:
 @dataclasses.dataclass
 class BridgedRun:
     """A power-on of TargetBoard.bridged(): the running board, its bridge, the bus they are on
-    (a bus specification, fcn_tools.bus.open_bus()) and the run's directory, which keeps
-    uart0.log, qemu.log, the bridge's uart1.bin and canbridge.json."""
+    (a bus specification, fcn_tools.bus.open_bus()), the run's directory, which keeps
+    uart0.log, qemu.log, the bridge's uart1.bin and canbridge.json, and the bridge's sim port
+    (fcn_tools.simctl.SimControl(run.sim))."""
     board: qemu.Board
     bridge: canbridge.Bridge
     can: str
     path: Path
+    sim: int
 
 
 def _tail(text: str, lines: int = 40) -> str:
