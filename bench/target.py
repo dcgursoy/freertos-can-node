@@ -20,7 +20,34 @@ every process a power-on of the board (fcn_tools.qemu) and its end a power-off:
       starts node B as the confirmed image (its boot record and the bootloader's peak);
   W3  node A by `fcn_flash factory`, the test payload that faults (tests/cm3/payload) staged
       behind it; the trial faults in each of its 3 attempts, the bootloader rolls it back, and
-      node A runs until "alive: W3_ALIVE s", then is measured.
+      node A runs until "alive: W3_ALIVE s", then is measured;
+  W4  an update over the bus: node A by `fcn_flash factory`, powered on with UART1 on a UDP CAN
+      bus of its own through the bridge (fcn_tools.canbridge, as the target tests' bridged()
+      runs); once the bridge has synced the node, the flasher (python -m fcn_tools.flasher, as
+      tester.run_flasher() runs it) downloads node 2.0.0 with --slow-link --no-reset and
+      --slot-a/--slot-b: node A's can_rx, diag and flash tasks take the transfer, check it and
+      commit it, and the flasher has ended (no session of a tester is open) when the node
+      has sent a round of BMS_TaskStats after the commit (every task once): the CPU is stopped
+      and node A measured, W4/A, before the reset that would repaint its stacks (method B reads
+      the paint; the slot writer's deepest calls run only in this image). Then the CPU runs
+      again and the bench, a tester through fcn_tools.diag, asks for the ECUReset (11 01, which
+      every session takes: the flasher left the programming session open, or S3server ended
+      it), waits for the bridge's SYNC of the node's next start, polls 22 FD 00 until the trial
+      of slot B answers (the flasher's own wait_for_trial), reads its version, and confirms it
+      (10 03, 31 01 F0 00; 7F 31 22 is taken when the trial confirmed itself first, as the
+      flasher takes it) and reads 22 FD 00 again; after the next round of BMS_TaskStats the
+      trial is measured, W4/B, and the board powered off. Recorded, never a time: the
+      flasher's result, its steps and their outcomes, the NRCs, the bytes and blocks of the
+      download and the image it chose; the trial's boot information and who confirmed it; the
+      bridge's counters. W4/B's mirror is the stream from node B's start on (start_offsets()),
+      and its boot record is start 2 of W4's power-on. A run that failed by a stall of the
+      host is repeated once, as one with an unexpected WATCHDOG start is: its flasher failed
+      in a step by the error of a stall with a pause of the guest's bytes it resumed from in
+      that step or the one before it (fcn_tools.tester.host_stall()), or one of the bench's
+      own W4/B steps failed by such an error (RESET_LEG_STALL_ERRORS) with such a pause in it
+      or the step before it (StepWindow). The pauses W4 makes itself are none of them: W4/B's
+      window opens only once the guest has written again after the bench's stop of node A,
+      and its steps after the ECUReset only once the bridge has synced the node's restart.
 
 MEASURED AT THE END OF A NODE RUN. The CPU is stopped over QMP and the host copies out of the
 guest (QMP memsave), as fcn_tools.cm3node reads them:
@@ -32,8 +59,11 @@ guest (QMP memsave), as fcn_tools.cm3node reads them:
                     do (a reset at the end would be a path the node never takes by itself);
   stacks, method B  each task's stack copied out and scanned for the kernel's 0xA5 paint;
   main stack        main()'s peak before the scheduler as the node recorded it, and the
-                    handlers' peak since, from the paint of the copied main stack;
-  counters          the log ring's lines, drops and peak, the CAN controller's counts and heap_4's
+                    handlers' peak since, from the paint of the copied main stack; next to
+                    them GCC's static chain of the controller model's handlers, a count taken
+                    before the first run, not a measurement (msp.model_static_chain_bytes,
+                    model_chain_of());
+  counters         the log ring's lines, drops and peak, the CAN controller's counts and heap_4's
                     free and minimum ever free bytes: the node's own counters (those of
                     plat_reset()'s "counts:" and "can model:" lines), copied out for the same
                     reason. heap_4 sets its heap up at the first allocation: of a run that never
@@ -50,8 +80,23 @@ run_all.py stops there; it is never hidden. The two methods must agree in every
 run, A <= B <= A + 64 (B is read after A's last frame; after it a task can push an exception
 frame and the context the port saves without reaching deeper code, cm3node.STACK_TOLERANCE), as
 tests/target/test_node_cm3.py asserts: a run in which they do not means one method read the
-wrong thing, and no result is written. can_rx, diag and flash are marked "deep paths not
-exercised: no bus" (NOT_EXERCISED).
+wrong thing, and no result is written. Each task's record says what its peaks covered
+(covered_by: W4/A's download, check and commit, W4/B's reset into the trial and its confirm).
+
+WHAT W4 EXERCISED. W1 to W3 run without a bridge, the node alone on its modelled bus, so the
+deep paths of can_rx, diag and flash (reception, ISO-TP and UDS, a download and the slot
+writer) run in W4 only. A result is written
+only if every W4 run exercised them (w4_not_exercised()): the flasher's result is "committed"
+(its transfer and check steps ok), its check step ok, the blocks it planned the image's size in
+blocks of W4_BLOCK_DATA bytes (the node's block length) and each of them answered, the
+trial read as node 2.0.0 and ended CONFIRMED in slot B, and in each of W4's two starts the
+guest put into its receive FIFO (cm3_can's rx_delivered at the stop) at least the frames the
+bridge took from the bus for that start (frames_in_synced: for W4/A all of them until the
+stop, for W4/B those after the second SYNC, since the ONLINE of a start empties the bridge's
+queue of the frames before it); otherwise the bench exits with status
+1, "W4 did not exercise the paths it reports", and writes nothing. So no task of a result
+carries a mark of what did not run (NOT_EXERCISED is the mark of a result without W4, which the
+bench no longer makes).
 
 THE BOOTLOADER prints its own stack peak at every jump ("I boot: stack peak <n> of <m> bytes").
 Each start is put in one case by its select line: factory adopt, confirmed, trial, rollback.
@@ -81,11 +126,13 @@ read from its fcn_build_id symbol (results.binary_build_id()). The bench refuses
 before it measures anything if one of them, or the bench script, is not the tree's, if a raw
 payload it packs is not the loaded bytes of its checked ELF, or if an object file of lib/boot is
 not its member of the archive the link maps name, or that archive is newer than an ELF linked
-from it (tie_objects()). reported_build_ids are every
+from it (tie_objects()), or if the code sections of cm3_can.c.obj or can_ctrl.c.obj are not
+those their compile command makes (model_chain_of()). It exits 1 if compile_commands.json has no
+single command for one of those two objects or that compile fails. reported_build_ids are every
 "build <id>" line the consoles printed: the bootloader's at every start, the node's, and each
 payload's ("payload <kind>: build <id>").
 
-    python bench/target.py                       # the final measurement, about 10 minutes
+    python bench/target.py                       # the final measurement (bench/README.md)
     python bench/target.py --runs 2 --seconds 30 --out /tmp/t
     python bench/target.py --quick --out /tmp/t
     python bench/target.py --replot
@@ -94,16 +141,25 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
+import shlex
 import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from fcn_tools import cm3node, elf, paths, plotstyle, qemu, results, runner
+import isotp
+from udsoncan.exceptions import (NegativeResponseException, TimeoutException,
+                                 UnexpectedResponseException)
+
+from fcn_tools import canbridge, canmirror, cm3node, decode, diag, elf, paths, plotstyle, qemu
+from fcn_tools import results, runner, tester
 from fcn_tools import flash as flash_format
+from fcn_tools import flasher as flasher_tool
 from fcn_tools import image as image_format
+from fcn_tools.ports import PortAllocator
 
 NAME = "target"
 VERSION = 1
@@ -145,6 +201,31 @@ RAM_BASE = 0x20000000
 #: The image versions, as the target tests use them.
 NODE_A_VERSION = "1.0.0"
 TRIAL_VERSION = "2.0.0"
+
+#: W4's flasher, besides --slot-a/--slot-b: the link's waits (a UART carries the bus), and no
+#: reset, so that node A is measured after the commit and before the reset (module text).
+W4_FLASHER_OPTIONS = ("--slow-link", "--no-reset")
+#: The data of a TransferData block: the node's maxNumberOfBlockLength, 1,026 (app/diag.h),
+#: less the SID and the block counter. A whole download is the image's size in such blocks.
+W4_BLOCK_DATA = 1024
+#: What W4's two records ran, in each task's covered_by (the node's tasks run in both images).
+W4_COVERED_BY = {"W4/A": "download, check, commit (image A)",
+                 "W4/B": "ECUReset, trial start, UDS reads, routine confirm (image B)"}
+#: W4/B's covered_by when the trial confirmed itself before the routine in a run (7F 31 22,
+#: confirmed_by "node"), so that the routine's confirm path did not run in that run.
+W4_B_CONFIRMED_BY_NODE = ("ECUReset, trial start, UDS reads, the trial's own confirm (image B; "
+                          "the routine answered 7F 31 22 in run(s) {runs})")
+#: The node's line once cm3_can_start() has turned its receiver on (node_main_cm3.c).
+NODE_STARTED = r"I main: scheduler starting"
+#: The errors of W4/B's steps, which the bench's own tester makes, that a stall of the host can
+#: cause: those a flasher step's error names in the words of tester.STALL_ERRORS (udsoncan's
+#: timeout and unexpected response, can-isotp's blocking send that failed or did not end).
+RESET_LEG_STALL_ERRORS = (TimeoutException, UnexpectedResponseException,
+                          isotp.BlockingSendFailure, isotp.BlockingSendTimeout)
+#: The bridge's counters that are host time (a harness diagnostic): not kept in the result.
+BRIDGE_HOST_TIME = ("max_guest_silence_s",)
+#: How often a wait of W4 looks again: it paces the wait, nothing else.
+POLL_S = 0.2
 TARGET = "mps2-an385"
 LOOP_INSTRUCTIONS_NOTE = "subs and bne, 2 instructions per iteration (tests/cm3/payload, LOOP)"
 #: Timer 0's count, in microseconds (25 MHz).
@@ -179,7 +260,19 @@ _STAMP = re.compile(r"^\[[ 0-9.]+\] ")
 
 
 class Refused(RuntimeError):
-    """A run that is not what the measurement needs: no result is written."""
+    """A run that is not what the measurement needs: no result is written. `consoles` are the
+    consoles of the run that failed, if it got that far (Bench.attempt() reads their starts)."""
+
+    def __init__(self, message: str, consoles: list[str] | None = None):
+        super().__init__(message)
+        self.consoles = consoles
+
+
+class HostStalled(Refused):
+    """A W4 run that a stall of the host failed: its flasher in a step (tester.host_stall()), or
+    one of the bench's W4/B steps (RESET_LEG_STALL_ERRORS with a pause of the guest's bytes it
+    resumed from in StepWindow's window). The one Refused besides an unexpected WATCHDOG start
+    that Bench.attempt() repeats."""
 
 
 # ---------------------------------------------------------------------------------- binaries
@@ -389,25 +482,30 @@ class Bench:
         """`run(workdir)` once, or twice when the first attempt's only fault was a start after a
         WATCHDOG reset that the workload does not cause: QEMU runs without -icount, and a host
         stall of about 0.4 s lets the node's 500 ms watchdog expire with nothing wrong in the
-        node (tests/target/test_node_cm3.py). The repetition is recorded; a second such reset,
-        or any other unexpected start, refuses the run. `run` returns (consoles, value);
-        `causes` are the expected reset causes of the starts of the consoles, in order."""
+        node (tests/target/test_node_cm3.py); or when a stall of the host failed W4's flasher or
+        its W4/B steps (HostStalled). The repetition is recorded; a second such reset or stall,
+        or any other unexpected start, refuses the run. `run` returns (consoles, value), or
+        raises Refused with the consoles it got; `causes` are the expected reset causes of the
+        starts of the consoles, in order."""
         for number in (1, 2):
             directory = workdir if number == 1 else workdir / "repeat"
             directory.mkdir(parents=True, exist_ok=True)
             try:
                 consoles, value = run(directory)
             except Refused as error:
-                consoles, value = None, error
+                consoles, value = error.consoles, error
             found = [] if consoles is None else [start.cause for console in consoles
                                                  for start in parse_starts(console)]
-            if consoles is not None and found == causes:
+            if consoles is not None and found == causes and not isinstance(value, Refused):
                 return consoles, value
-            # A WATCHDOG start no workload causes: once is the host's load (see above).
-            if number == 1 and "WATCHDOG" in found and "WATCHDOG" not in causes:
-                note = (f"{label}: repeated once, a start after a WATCHDOG reset that the "
-                        f"workload does not cause (host load? QEMU runs without -icount); its "
-                        f"files are in {directory}")
+            # A WATCHDOG start no workload causes, or a stall of W4's steps: once is the host's
+            # load (see above).
+            stalled = isinstance(value, HostStalled)
+            if number == 1 and (stalled or ("WATCHDOG" in found and "WATCHDOG" not in causes)):
+                why = (f"a W4 step failed by a stall of the host ({value})" if stalled else
+                       "a start after a WATCHDOG reset that the workload does not cause (host "
+                       "load? QEMU runs without -icount)")
+                note = f"{label}: repeated once, {why}; its files are in {directory}"
                 print(note, flush=True)
                 self.repeated.append({"run": label, "starts": found, "files": str(directory)})
                 continue
@@ -482,6 +580,215 @@ class Bench:
         self.record_builds(f"W3 run {run}", console)
         return {"run": run, "power_ons": [summarise_starts(console)], "node": measured}
 
+    def w4(self, run: int) -> tuple[dict, dict, dict]:
+        """W4: node A updated over the bus to node B (module text). Its W4/A record (node A
+        after the commit), its W4/B record (the confirmed trial) and its facts (w4.runs)."""
+        workdir = self.root / "W4" / f"run{run}"
+
+        def once(directory: Path):
+            flash = directory / "flash.bin"
+            self.flash_tool(flash, "factory", self.pack("fcn_node_cm3_a", NODE_A_VERSION), "a")
+            images = {}
+            for slot in ("A", "B"):
+                images[slot] = directory / f"node_{slot.lower()}_{TRIAL_VERSION}.img"
+                images[slot].write_bytes(self.pack(f"fcn_node_cm3_{slot.lower()}",
+                                                   TRIAL_VERSION))
+            console, value = self.update_over_the_bus(flash, directory, images)
+            for path in (flash, *images.values()):
+                path.unlink()
+            return [console], value
+
+        (console,), value = self.attempt(f"W4 run {run}", workdir, ["POWER_ON", "REQUESTED"],
+                                         once)
+        self.record_builds(f"W4 run {run}", console)
+        starts = summarise_starts(console)
+        # One power-on, two records: W4/B's start is the power-on's second (first_start, which
+        # boot_records_of() numbers it by), and the record says who confirmed its trial
+        # (stacks_of()'s covered_by).
+        return ({"run": run, "power_ons": [starts[:1]], "node": value["a"]},
+                {"run": run, "power_ons": [starts[1:]], "first_start": 2, "node": value["b"],
+                 "confirmed_by": value["trial"]["confirmed_by"]},
+                {"run": run, **{key: value[key]
+                                for key in ("flasher", "trial", "reception", "bridge")}})
+
+    def update_over_the_bus(self, flash: Path, directory: Path,
+                            images: dict[str, Path]) -> tuple[str, dict]:
+        """One bridged power-on of W4 on a bus of its own (a block of fcn_tools.ports): the
+        console and what was measured. Refused, with the console, if the run did not get what
+        it needs; HostStalled if a stall of the host failed its flasher or its W4/B steps."""
+        block = PortAllocator().take()
+        spec = f"udp:{block.bus}"
+        board = None
+        try:
+            with canbridge.Bridge(spec, directory) as bridge:
+                board = qemu.Board(self.programs.binaries["fcn_boot_cm3"], flash, directory,
+                                   uart1=bridge.chardev_args())
+                board.start()
+                try:
+                    value = self._w4_legs(board, bridge, spec, directory, images)
+                finally:
+                    board.kill()
+            # The bridge has closed: uart1.bin holds every byte of both starts. W4/B's mirror is
+            # node B's: the stream from its start on.
+            value["b"]["mirror"] = mirror_of(directory, start=2)
+            value["bridge"] = {name: count for name, count in bridge.counters().items()
+                               if name not in BRIDGE_HOST_TIME}
+            return board.uart0(), value
+        except Refused as error:
+            if error.consoles is None and board is not None:
+                error.consoles = [board.uart0()]
+            raise
+        except Exception as error:  # noqa: BLE001 (udsoncan, isotp, the bus, the bridge, QMP)
+            # Any failure of the run with the guest there: the console says whether a start
+            # after a WATCHDOG reset caused it (attempt()), so it goes with the refusal.
+            raise Refused(f"{type(error).__name__}: {error}; see {directory}",
+                          None if board is None else [board.uart0()]) from error
+        finally:
+            block.release()
+
+    def _w4_legs(self, board: qemu.Board, bridge: canbridge.Bridge, spec: str, directory: Path,
+                 images: dict[str, Path]) -> dict:
+        """W4's two measured legs on the running `board` (module text)."""
+        if not _wait_until(lambda: bridge.connected or not board.running(), SLACK_S) \
+                or not bridge.connected:
+            raise Refused(f"QEMU did not connect UART1 to the bridge; see {directory}/qemu.log")
+        if board.wait_for(NODE_STARTED, SLACK_S).ended != "matched":
+            raise Refused(f"node A did not start; see {directory}/uart0.log")
+        if not _wait_until(lambda: bridge.counters()["syncs"] >= 1, SLACK_S):
+            raise Refused(f"the bridge wrote no SYNC; see {directory}")
+
+        # W4/A: the download, the check and the commit in node A; no reset.
+        path = directory / "flash_report.json"
+        started = time.monotonic()
+        status, report, _ = tester.run_flasher(spec, None, path, *W4_FLASHER_OPTIONS,
+                                               "--slot-a", str(images["A"]),
+                                               "--slot-b", str(images["B"]))
+        silences = tester.host_stall(status, report, started, time.monotonic(), bridge)
+        if silences:
+            raise HostStalled(f"step {report['failed_step']} failed while the guest's bytes "
+                              f"paused and resumed {len(silences)} time(s); see {path}")
+        flasher = flasher_facts(report)
+        wrong = w4_not_exercised(flasher, None)
+        if wrong:
+            raise Refused(f"W4 did not exercise the paths it reports: {'; '.join(wrong)} (exit "
+                          f"status {status}); see {path}")
+        stats = TaskStatsReader(bridge.uart1_path)
+        self._round_of_task_stats(stats, board, "node A after the commit", directory)
+        board.stop()
+        _wait_for_the_bridge(bridge)
+        # Method A of node A from the stream as it was at the stop: the bytes of node B's start
+        # come later in the same file.
+        (directory / "W4A").mkdir(exist_ok=True)
+        (directory / "W4A" / canbridge.UART1_FILE).write_bytes(bridge.uart1_path.read_bytes())
+        node_a = measure_node(board, self.images["fcn_node_cm3_a"], directory)
+        node_a["mirror"] = mirror_of(directory / "W4A")
+        # The flasher has ended, so nothing more comes from the bus in this start: every frame
+        # the bridge took from it since the SYNC has reached the guest's receive FIFO, unless
+        # one was lost on the way (w4_not_exercised()).
+        reception = {"W4/A": {
+            "rx_delivered": rx_delivered(board, self.images["fcn_node_cm3_a"], directory),
+            "frames_in_synced": bridge.counters()["frames_in_synced"]}}
+        wrong = w4_not_exercised(flasher, None, reception)
+        if wrong:
+            raise Refused(f"W4 did not exercise the paths it reports: {'; '.join(wrong)}; see "
+                          f"{directory}")
+        at_stop = bridge.counters()["guest_bytes"]
+        board.cont()
+        # The bench's own stop is a pause of the guest's bytes that ends with the guest's first
+        # write after the cont: W4/B's window opens only after that write has been read, so the
+        # stop is never one of its steps' pauses (the bridge stamps a pause's end before it
+        # counts the bytes that ended it).
+        if not _wait_until(lambda: bridge.counters()["guest_bytes"] > at_stop
+                           or not board.running(), SLACK_S) or not board.running():
+            raise Refused(f"node A wrote nothing on UART1 after the CPU ran again; see "
+                          f"{directory}")
+
+        # W4/B: the reset into the trial, its UDS reads and its confirm, by the bench's own
+        # tester. The stall rule of the flasher's run holds for these steps too: an error that
+        # a stall gives, while the guest's bytes paused and resumed in the failed step or the
+        # one before it (StepWindow), is HostStalled.
+        window = StepWindow()
+        try:
+            trial, synced_before = self._reset_leg(bridge, spec, directory, window)
+        except RESET_LEG_STALL_ERRORS as error:
+            silences = bridge.guest_silences(window.begin(), time.monotonic(),
+                                             tester.GUEST_SILENCE_S)
+            if silences:
+                raise HostStalled(f"W4/B failed in its step {window.failed()} "
+                                  f"({type(error).__name__}: {error}) while the guest's bytes "
+                                  f"paused and resumed {len(silences)} time(s); see "
+                                  f"{directory}") from error
+            raise
+        wrong = w4_not_exercised(flasher, trial)
+        if wrong:
+            raise Refused(f"W4 did not exercise the paths it reports: {'; '.join(wrong)}; see "
+                          f"{directory}")
+        self._round_of_task_stats(stats, board, "the trial after its confirm", directory)
+        board.stop()
+        node_b = measure_node(board, self.images["fcn_node_cm3_b"], directory)
+        reception["W4/B"] = {
+            "rx_delivered": rx_delivered(board, self.images["fcn_node_cm3_b"], directory),
+            "frames_in_synced": bridge.counters()["frames_in_synced"] - synced_before}
+        wrong = w4_not_exercised(flasher, trial, reception)
+        if wrong:
+            raise Refused(f"W4 did not exercise the paths it reports: {'; '.join(wrong)}; see "
+                          f"{directory}")
+        return {"a": node_a, "b": node_b, "flasher": flasher, "trial": trial,
+                "reception": reception}
+
+    @staticmethod
+    def _reset_leg(bridge: canbridge.Bridge, spec: str, directory: Path,
+                   window: "StepWindow") -> tuple[dict, int]:
+        """W4/B's steps on node A after the commit (module text): what the trial answered, and
+        the bridge's frames_in_synced at the second SYNC (W4/B's frames from the bus are those
+        after it). Each step is marked in `window` as it begins. The tester's session ends with
+        the block, before the next stop."""
+        with flasher_tool.connect(spec, slow_link=True) as client:
+            window.step("ecu_reset")
+            client.ecu_reset(1)
+            if not _wait_until(lambda: bridge.counters()["starts"] >= 2
+                               and bridge.counters()["syncs"] >= 2, SLACK_S):
+                raise Refused(f"no SYNC of the node's start after the ECUReset; see {directory}")
+            # The node's restart is a pause of its bytes that ended with its ONLINE, which the
+            # SYNC answered: a pause the run expects, outside the window of the steps below.
+            window.expected_pause_ended()
+            synced_before = bridge.counters()["frames_in_synced"]
+            window.step("wait_for_trial")
+            boot = flasher_tool._wait_for_trial(  # the flasher's own poll and its drain
+                client, "B", flasher_tool.TRIAL_WAIT_S,
+                flasher_tool.SLOW_LINK_TRIAL_POLL_TIMEOUT_S)
+            window.step("read_version")
+            version = diag.read_version(client)
+            window.step("extended_session")
+            client.change_session(3)
+            nrcs = {}
+            try:
+                window.step("confirm")
+                client.start_routine(diag.RID_CONFIRM_TRIAL)
+                confirmed_by = "routine"
+            except NegativeResponseException as error:
+                # conditionsNotCorrect: the trial confirmed itself first (its window ran in
+                # guest time), as the flasher takes it; 22 FD 00 below says whether it did.
+                if error.response.code != 0x22:
+                    raise
+                nrcs["confirm"] = error.response.code
+                confirmed_by = "node"
+            window.step("boot_info_after")
+            after = diag.read_boot_info(client)
+        return ({"boot_info_trial": boot.as_dict(), "version_read": version,
+                 "confirmed_by": confirmed_by, "nrcs": nrcs, "boot_info_after": after.as_dict()},
+                synced_before)
+
+    @staticmethod
+    def _round_of_task_stats(stats: "TaskStatsReader", board: qemu.Board, what: str,
+                             directory: Path) -> None:
+        """Wait until every task has sent a BMS_TaskStats after those in the stream now: method
+        A then holds what the tasks reached until now (W2_ALIVE's reasoning, as a count)."""
+        mark = len(stats.tasks())
+        if not _wait_until(lambda: set(stats.tasks()[mark:]) >= set(cm3node.TASK_STACKS)
+                           or not board.running(), SLACK_S) or not board.running():
+            raise Refused(f"{what}: not every task sent BMS_TaskStats; see {directory}")
+
     def loop(self, run: int) -> list[dict]:
         """The QEMU figure's payload, adopted from the factory state: its loops' counts."""
         workdir = self.root / "qemu" / f"run{run}"
@@ -505,6 +812,171 @@ def summarise_starts(console: str) -> list[dict]:
     return [asdict(start) for start in parse_starts(console)]
 
 
+def _wait_until(condition, timeout: float) -> bool:
+    """Whether `condition()` came to hold within `timeout` seconds (a bound, never a figure)."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(POLL_S)
+    return True
+
+
+def _wait_for_the_bridge(bridge: canbridge.Bridge, timeout: float = SLACK_S) -> None:
+    """Wait, the CPU stopped, until the bridge has read what the guest wrote before the stop:
+    its count of the guest's bytes stays the same over two polls."""
+    last = None
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        now = bridge.counters()["guest_bytes"]
+        if now == last:
+            return
+        last = now
+        time.sleep(2 * POLL_S)
+    raise Refused("the guest's bytes went on after the CPU was stopped")
+
+
+class StepWindow:
+    """The window of W4/B's steps in which a pause of the guest's bytes can explain a step's
+    failure, as tester.host_stall()'s is for a flasher step: from the start of the step before
+    the failed one (the last begun), whose late frames reach it, but never before the end of
+    the last pause the run expects. Made once the guest has written again after the bench's
+    stop of node A; expected_pause_ended() marks the next one, the node's restart at the
+    ECUReset, when the bridge has synced the new start. So when the ECUReset step itself fails
+    after the node did restart (its answer lost), the restart's pause is inside that step's
+    window and the failure is taken as a stall: the run is repeated once, and a failure that
+    is not the host's refuses the repeat as well. Times are time.monotonic(): host time, never
+    a figure."""
+
+    def __init__(self) -> None:
+        self.floor = time.monotonic()
+        self.steps: list[tuple[str, float]] = []
+
+    def step(self, name: str) -> None:
+        """Step `name` begins now."""
+        self.steps.append((name, time.monotonic()))
+
+    def expected_pause_ended(self) -> None:
+        """A pause the run expects has ended: none before now is a stall of the later steps."""
+        self.floor = time.monotonic()
+
+    def failed(self) -> str | None:
+        """The step that failed: the last one begun."""
+        return self.steps[-1][0] if self.steps else None
+
+    def begin(self) -> float:
+        """Where the window of the failed step begins."""
+        if not self.steps:
+            return self.floor
+        return max(self.floor, self.steps[max(len(self.steps) - 2, 0)][1])
+
+
+class TaskStatsReader:
+    """The task of every BMS_TaskStats in a node's UART1 stream (the bridge's uart1.bin), in the
+    stream's order: each call decodes only the bytes the file gained since the call before
+    (the file only grows while the bridge writes it), and only those frames."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.message = decode.load_database().get_message_by_name("BMS_TaskStats")
+        self.names = list(cm3node.TASK_STACKS)
+        self._decoder = canmirror.StreamDecoder(canmirror.NODE_TO_HOST)
+        self._found: list[str] = []
+
+    def tasks(self) -> list[str]:
+        with self.path.open("rb") as stream:
+            stream.seek(self._decoder.offset)
+            data = stream.read()
+        for item in self._decoder.feed(data):
+            if isinstance(item, canmirror.BadPacket) or item.type != canmirror.FRAME_OUT:
+                continue
+            frame = item.value
+            if frame.arbitration_id == self.message.frame_id \
+                    and len(frame.data) == self.message.length:
+                index = self.message.decode(bytes(frame.data), decode_choices=False,
+                                            scaling=False)["TaskIndex"]
+                if index < len(self.names):
+                    self._found.append(self.names[index])
+        return list(self._found)
+
+
+def flasher_facts(report: dict) -> dict:
+    """What W4 keeps of the flasher's report (it stays in the run's directory): its result, each
+    step's outcome in order, the NRCs, the bytes and blocks of the download (the blocks it
+    planned, and those the node answered: the count of the report's blocks_s, one per answered
+    TransferData) and the image it chose. No time: the report's are the tester's clock with
+    QEMU un-icounted."""
+    steps = report.get("steps", [])
+    image = report.get("image") or {}
+    return {"result": report.get("result"), "failed_step": report.get("failed_step"),
+            "steps_ok": {step["name"]: step["ok"] for step in steps},
+            "nrcs": {step["name"]: step["nrc"] for step in steps if "nrc" in step},
+            "bytes": image.get("size"), "blocks": report.get("blocks"),
+            "blocks_answered": len(report.get("blocks_s", [])),
+            "block_data": report.get("block_data"),
+            "chosen_image": {"slot": report.get("slot"), "linked_slot": report.get("linked_slot"),
+                             "file": Path(image["path"]).name if "path" in image else None,
+                             "version": image.get("version"), "sha256": image.get("sha256")}}
+
+
+def w4_not_exercised(flasher: dict, trial: dict | None, reception: dict | None = None) -> list[str]:
+    """Why a W4 run did not exercise what its records cover (the module text, WHAT W4
+    EXERCISED), none if it did: the flasher committed (its transfer and check steps ok), its
+    check step ok, the blocks it planned the image's size in blocks of W4_BLOCK_DATA bytes (the
+    node's block length) and every one of them answered; the trial read as TRIAL_VERSION and
+    ended CONFIRMED in slot B, as the flasher's version_check and confirm_check require; per
+    start in `reception` (W4/A, W4/B), the guest's rx_delivered at least the bridge's
+    frames_in_synced of that start. `trial` None leaves the trial out (before the reset),
+    `reception` None the starts."""
+    wrong = []
+    if flasher.get("result") != "committed":
+        wrong.append(f"the flasher's result is {flasher.get('result')}, not committed (failed "
+                     f"step {flasher.get('failed_step')})")
+    size, blocks = flasher.get("bytes"), flasher.get("blocks")
+    if not isinstance(size, int) or blocks != math.ceil(size / W4_BLOCK_DATA):
+        wrong.append(f"{blocks} blocks for an image of {size} bytes, not one per "
+                     f"{W4_BLOCK_DATA} bytes")
+    if flasher.get("blocks_answered") != blocks:
+        wrong.append(f"{flasher.get('blocks_answered')} of {blocks} blocks answered")
+    if flasher.get("steps_ok", {}).get("check") is not True:
+        wrong.append("the check step is not ok")
+    if trial is not None:
+        after = trial.get("boot_info_after") or {}
+        if trial.get("version_read") != TRIAL_VERSION:
+            wrong.append(f"the trial read as version {trial.get('version_read')}, not "
+                         f"{TRIAL_VERSION}")
+        if after.get("confirm_state") != "CONFIRMED":
+            wrong.append(f"the trial ended {after.get('confirm_state')}, not CONFIRMED")
+        if after.get("slot") != "B":
+            wrong.append(f"the trial ended in slot {after.get('slot')}, not B")
+    for start, counts in (reception or {}).items():
+        delivered, synced = counts.get("rx_delivered"), counts.get("frames_in_synced")
+        if not isinstance(delivered, int) or not isinstance(synced, int) or delivered < synced:
+            wrong.append(f"{start}: the guest delivered {delivered} frames of the {synced} the "
+                         f"bridge took from the bus")
+    return wrong
+
+
+def check_w4(data: dict) -> None:
+    """w4_not_exercised() of every W4 run of a result's data; Refused (exit status 1, no result)
+    naming each run that did not exercise the paths it reports, or if there is no W4 run."""
+    runs = data.get("w4", {}).get("runs", [])
+    wrong = [f"W4 run {run.get('run')}: {why}" for run in runs
+             for why in w4_not_exercised(run.get("flasher", {}), run.get("trial") or {},
+                                         {start: (run.get("reception") or {}).get(start, {})
+                                          for start in ("W4/A", "W4/B")})]
+    if not runs:
+        wrong.append("no W4 run")
+    if wrong:
+        raise Refused(f"W4 did not exercise the paths it reports: {'; '.join(wrong)}")
+
+
+def rx_delivered(board: qemu.Board, image: elf.ElfFile, workdir: Path) -> int:
+    """The frames the stopped guest put into its receive FIFO since its start (cm3_can's
+    rx_delivered)."""
+    return cm3node.read_can_stats(board, image, workdir / "memsave.bin")["rx_delivered"]
+
+
 def measure_node(board: qemu.Board, image: elf.ElfFile, workdir: Path) -> dict:
     """Method B, the main stack and the node's counters, from the stopped guest."""
     scratch = workdir / "memsave.bin"
@@ -515,9 +987,32 @@ def measure_node(board: qemu.Board, image: elf.ElfFile, workdir: Path) -> dict:
             "msp": asdict(msp), "counters": asdict(counters)}
 
 
-def mirror_of(workdir: Path) -> dict:
-    """Method A and the boot facts from the UART1 mirror of a node run in `workdir`."""
-    frames, mirror, unknown = cm3node.decode_mirror(workdir / "uart1.bin")
+def start_offsets(data: bytes) -> list[int]:
+    """Where each start of the node begins in its UART1 stream `data`: the block of the first
+    ONLINE of each nonce other than the one before it, the bridge's rule for a new start
+    (fcn_tools.canbridge, THE EPOCH)."""
+    offsets, nonce = [], None
+    for packet in canmirror.read(data).control:
+        if packet.type == canmirror.ONLINE and packet.value.nonce != nonce:
+            nonce = packet.value.nonce
+            offsets.append(packet.offset)
+    return offsets
+
+
+def mirror_of(workdir: Path, start: int | None = None) -> dict:
+    """Method A and the boot facts from the UART1 mirror of a node run in `workdir`: the whole
+    stream, or with `start` (from 1) the stream from that start of the node on (start_offsets();
+    W4/B's, after node A's frames in the same file). Refused if the stream has no such start."""
+    path = workdir / "uart1.bin"
+    if start is not None:
+        data = path.read_bytes()
+        offsets = start_offsets(data)
+        if len(offsets) < start:
+            raise Refused(f"{path}: {len(offsets)} starts of the node, no start {start}")
+        path = workdir / f"start{start}" / canbridge.UART1_FILE
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data[offsets[start - 1]:])
+    frames, mirror, unknown = cm3node.decode_mirror(path)
     boot_info = sorted({(frame.signals["BootMode"], frame.signals["BootEvent"],
                          frame.signals["BootEventSlot"], frame.raw["BootAttempt"])
                         for frame in frames if frame.name == "BMS_BootInfo"})
@@ -956,10 +1451,11 @@ def node_runs(workloads: dict) -> list[tuple[str, str, dict]]:
 
 
 #: The tasks whose deep paths need a bus with another node on it (docs/target.md, The CAN
-#: controller model and its UART1 wire): the node is alone on lib/can's modelled bus, receives
-#: nothing, and its confirm's CAN conditions are the model's verdict on a bus nobody disturbs, so
-#: their peaks are those of the paths that ran, not of reception, the diagnostics or a download
-#: over UDS.
+#: controller model and its UART1 wire): in a run without a bridge the node is alone on lib/can's
+#: modelled bus, receives nothing, and its confirm's CAN conditions are the model's verdict on a
+#: bus nobody disturbs, so their peaks are those of the paths that ran, not of reception, the
+#: diagnostics or a download over UDS. The marks of a result without W4's records (stacks_of()),
+#: which the bench no longer writes (check_w4()).
 NO_BUS = "deep paths not exercised: no bus"
 NOT_EXERCISED = {
     "can_rx": f"{NO_BUS} (no frame was received: the node is alone on its modelled bus)",
@@ -967,22 +1463,38 @@ NOT_EXERCISED = {
     "flash": f"{NO_BUS} (no download over UDS: the slot writer did not run; W2's confirm held "
              "its CAN conditions as the model's verdict on a lone node)",
 }
-NOT_EXERCISED_NOTE = (
-    "The node is alone on lib/can's modelled bus (docs/target.md, The CAN controller model and "
-    "its UART1 wire): it receives nothing, and the model acknowledges its frames as it does for "
-    "a lone node, so the trial's CAN conditions of the confirm hold on a bus nobody disturbs and "
-    "W2's confirm proves the supervision part only. Reception, ISO-TP and UDS, the diagnostics, "
-    "a download over UDS and the flash task's slot writer did not run: the peaks of can_rx, diag "
-    "and flash are those of the paths that ran, not those tasks' needs (each is marked in "
-    "stacks).")
+#: The result's not_exercised with W4 (module text, WHAT W4 EXERCISED).
+W4_EXERCISED_NOTE = (
+    "W1 to W3 run without a bridge: the node is alone on lib/can's modelled bus and receives "
+    "nothing in them. W4 updates node A over a UDP "
+    "CAN bus that it is on through UART1 and the bridge, so reception, ISO-TP and UDS, the "
+    "diagnostics, a download over UDS and the flash task's check and commit ran in node A "
+    "(W4/A, measured before the reset), and the reset into the trial, its UDS reads and the "
+    "routine confirm in node B (W4/B). A result is written only when every W4 run committed the "
+    "whole image with its check step ok, its trial ended CONFIRMED and each start's guest "
+    "received every frame the bridge took from the bus for it (otherwise exit status 1), "
+    "so no task is marked as not exercised; each task's covered_by names W4's records. The "
+    "controller model acknowledges the node's frames, as no peer on a UDP bus can, and nothing "
+    "disturbs the bus in W2 or W4 (docs/target.md, The CAN controller model and its UART1 wire), "
+    "so the trial's CAN conditions of the confirm (W2's and W4/B's) hold as the model's verdict "
+    "on a bus nobody disturbs, and those confirms prove the supervision part only.")
 
 
 def stacks_of(workloads: dict) -> dict:
     """Per task: configured bytes, peaks by A and by B in each run (over every workload), their
     maximum, per workload their maximum and spread, B - A, whether the methods agree, the
-    margin, and for can_rx, diag and flash what did not run (NOT_EXERCISED)."""
+    margin; with W4's records, what they covered (covered_by, W4_COVERED_BY), and without them,
+    for can_rx, diag and flash, what did not run (NOT_EXERCISED)."""
     runs = [(label, run) for _, label, run in node_runs(workloads)]
     names = [name for name, _, _ in node_runs(workloads)]
+    # W4's records cover the deep paths of every task's image (a result is written only if
+    # they ran: check_w4()); without them the marks of NOT_EXERCISED stand.
+    covered = {name: what for name, what in W4_COVERED_BY.items() if name in names}
+    # W4/B names the routine's confirm only if it ran in every W4/B run (confirmed_by).
+    by_node = [run["run"] for run in workloads.get("W4/B", {}).get("runs", [])
+               if run.get("confirmed_by") != "routine"]
+    if "W4/B" in covered and by_node:
+        covered["W4/B"] = W4_B_CONFIRMED_BY_NODE.format(runs=", ".join(map(str, by_node)))
     out = {}
     for task in cm3node.TASK_STACKS:
         configured = {run["node"]["stacks_b"][task]["configured"] for _, run in runs}
@@ -1004,7 +1516,9 @@ def stacks_of(workloads: dict) -> dict:
                                           for d in differences),
                      "max_peak_bytes": peak,
                      "margin_bytes": size - peak - MARGIN_RESERVE}
-        if task in NOT_EXERCISED:
+        if covered:
+            out[task]["covered_by"] = dict(covered)
+        if task in NOT_EXERCISED and len(covered) < len(W4_COVERED_BY):
             out[task]["not_exercised"] = NOT_EXERCISED[task]
     return out
 
@@ -1022,16 +1536,154 @@ def check_methods(stacks: dict) -> None:
                       f"expected; one of them read the wrong stack): {'; '.join(wrong)}")
 
 
-def msp_of(workloads: dict) -> dict:
+def msp_of(workloads: dict, model_chain: dict | None = None) -> dict:
+    """The main stack over every node run; with `model_chain` (model_chain_of()), the static
+    chain of the model's handlers next to the measured peaks."""
     runs = node_runs(workloads)
     names = [name for name, _, _ in runs]
     size = runs[0][2]["node"]["msp"]["size"]
     main = [run["node"]["msp"]["main_peak"] for _, _, run in runs]
     handler = [run["node"]["msp"]["handler_peak"] for _, _, run in runs]
+    handlers = over_runs(handler, names)
     return {"size_bytes": size, "runs": [label for _, label, _ in runs],
             "main_before_scheduler_peak_bytes": over_runs(main, names),
-            "handler_peak_bytes": over_runs(handler, names),
+            "handler_peak_bytes": handlers,
+            # The handlers' peak per workload. W4 adds UART1's receive handler, the link's decoder
+            # and the model's reception to the handlers that run in every workload (the model's
+            # passes in IRQ 31 and timer 1, which also repeats ONLINE until a SYNC, UART0's and
+            # UART1's transmit), so its peak can equal theirs: the figures need not differ, and a
+            # rise over pre_m8_handler_peak (the peak an earlier tree had, cited, not measured
+            # here) that W1 to W3 show too is the model's passes, not W4's receive path.
+            "by_workload": {name: found["max"] for name, found in
+                            handlers["by_workload"].items()},
+            # What the simulator's own code needs of the main stack by the compiler's count, so
+            # that its share of the peaks above is visible (model_chain_of()).
+            **({"model_static_chain_bytes": model_chain} if model_chain is not None else {}),
+            "pre_m8_handler_peak": PRE_M8_HANDLER_PEAK,
             "margin_bytes": size - max(max(main), max(handler)) - MARGIN_RESERVE}
+
+
+#: The handlers' peak of the main stack before UART1 received anything (the product's handlers
+#: only), cited from the result of an earlier tree: every run of its W1 to W3 had it.
+PRE_M8_HANDLER_PEAK = {
+    "bytes": 224,
+    "source": "results/target.json of tree 10be65f3818cf4e47b71add97d961efeb72657fa (Phase 7, "
+              "the CAN stand-in transmitting only): msp.handler_peak_bytes, W1 to W3"}
+
+#: The objects of the controller model in the node, as the cm3 build's compile commands write
+#: them (relative to its build directory): the driver's handlers and the model they run.
+MODEL_OBJECTS = ("platform/cm3/CMakeFiles/fcn_cm3_node.dir/cm3_can.c.obj",
+                 "lib/can/CMakeFiles/fcn_can.dir/can_ctrl.c.obj")
+#: GCC's options that write each function's static stack (.su) and the call graph with it (.ci,
+#: VCG) next to the object. They change no code, which model_chain_of() checks on the object.
+STACK_USAGE_OPTIONS = ("-fstack-usage", "-fcallgraph-info=su")
+#: sh_flags' SHF_EXECINSTR: a section of code.
+SHF_EXECINSTR = 0x4
+#: A function of a .ci file (its title: "file:name" for a static one, the name for an external
+#: one), and a call. The label of a function compiled in the file ends in its stack: "\n<n>
+#: bytes (<static|dynamic|dynamic,bounded>)", with "\n" written as two characters.
+_CI_NODE = re.compile(r'node: \{ title: "([^"]+)" label: "([^"]*)"')
+_CI_EDGE = re.compile(r'edge: \{ sourcename: "([^"]+)" targetname: "([^"]+)"')
+_CI_STACK = re.compile(r"\\n(\d+) bytes \(([a-z,]+)\)$")
+MODEL_CHAIN_NOTE = (
+    "GCC's count, not a measurement: the cm3 build's own compile commands of the two objects, run "
+    "again with -fstack-usage -fcallgraph-info=su into the bench's work directory (their code "
+    "sections checked byte for byte against the build's objects, so the product is unchanged and "
+    "the count is of its code). Per handler of cm3_can.c, the deepest chain of static frames "
+    "through the functions of the two objects; a call out of them (calls_outside: the link's "
+    "decoder, lib/ring, the time base, the driver's ISR through its pointer, lib/can's helpers) "
+    "is not counted, nor the 32-byte frame the CPU stacks on entry. So a chain bounds what the "
+    "two objects' own frames can take of the main stack on that handler's path, the simulator's "
+    "share, but not the handler's whole need, and it is no figure of what ran: the paint's peaks "
+    "are (handler_peak_bytes, by_workload).")
+
+
+def static_chains(graphs: list[str]) -> dict:
+    """The deepest static stack chain from each handler (a function named *_Handler) through the
+    functions the call graphs `graphs` (GCC .ci texts) define: its bytes (the sum of the frames)
+    and its functions; the most of them (max, entry); the functions called out of the graphs
+    from what the handlers reach (calls_outside); the functions whose frame is not static.
+    ValueError on recursion, which MISRA C forbids (rule 17.2) and a chain cannot bound."""
+    frames, calls, outside = {}, {}, set()
+    for text in graphs:
+        for title, label in _CI_NODE.findall(text):
+            found = _CI_STACK.search(label)
+            if found:
+                frames[title] = (label.split("\\n", 1)[0], int(found[1]), found[2])
+        for source, target in _CI_EDGE.findall(text):
+            calls.setdefault(source, []).append(target)
+    deepest: dict[str, tuple[int, list[str]]] = {}
+    reached: set[str] = set()
+
+    def chain(title: str, path: tuple[str, ...]) -> tuple[int, list[str]]:
+        if title in path:
+            raise ValueError(f"recursion: {' -> '.join(frames[t][0] for t in (*path, title))}")
+        if title not in deepest:
+            reached.add(title)
+            best = (0, [])
+            for target in calls.get(title, []):
+                if target in frames:
+                    best = max(best, chain(target, (*path, title)), key=lambda found: found[0])
+                else:
+                    outside.add("indirect call" if target == "__indirect_call" else target)
+            deepest[title] = (frames[title][1] + best[0], [frames[title][0], *best[1]])
+        return deepest[title]
+
+    by_entry = {}
+    for title, (name, _, _) in sorted(frames.items()):
+        if name.endswith("_Handler"):
+            total, functions = chain(title, ())
+            by_entry[name] = {"bytes": total, "chain": functions}
+    if not by_entry:
+        raise ValueError("no *_Handler in the call graphs")
+    entry = max(by_entry, key=lambda name: by_entry[name]["bytes"])
+    return {"max": by_entry[entry]["bytes"], "entry": entry, "by_entry": by_entry,
+            "calls_outside": sorted(outside),
+            "not_static": sorted(frames[t][0] for t in reached if frames[t][2] != "static")}
+
+
+def _code_sections(path: Path) -> dict[str, bytes]:
+    """The code sections of an object file, by name, with their bytes."""
+    image = elf.read(path)
+    return {section.name: image.data[section.offset:section.offset + section.size]
+            for section in image.sections if section.flags & SHF_EXECINSTR}
+
+
+def model_chain_of(build_dir: Path, workdir: Path, run=subprocess.run) -> dict:
+    """msp.model_static_chain_bytes (MODEL_CHAIN_NOTE): MODEL_OBJECTS compiled again by the cm3
+    build's commands (`build_dir`'s compile_commands.json) with STACK_USAGE_OPTIONS into
+    `workdir`, never into the build. FileNotFoundError without a command or an object of the
+    build; BuildIdMismatch if the code compiled is not the build's object's."""
+    commands = json.loads((build_dir / "compile_commands.json").read_text())
+    workdir.mkdir(parents=True, exist_ok=True)
+    graphs = []
+    for relative in MODEL_OBJECTS:
+        found = []
+        for entry in commands:
+            argv = (shlex.split(entry["command"]) if "command" in entry
+                    else list(entry["arguments"]))
+            if "-o" in argv and argv[argv.index("-o") + 1] == relative:
+                found.append((entry, argv))
+        if len(found) != 1:
+            raise FileNotFoundError(f"{len(found)} compile commands of {relative} in "
+                                    f"{build_dir / 'compile_commands.json'}, one expected: build "
+                                    "it with scripts/build.sh cm3")
+        entry, argv = found[0]
+        scratch = workdir / Path(relative).name
+        argv[argv.index("-o") + 1] = str(scratch)
+        run([argv[0], *STACK_USAGE_OPTIONS, *argv[1:]], cwd=entry["directory"], check=True,
+            capture_output=True)
+        product = build_dir / relative
+        if _code_sections(scratch) != _code_sections(product):
+            raise results.BuildIdMismatch(
+                f"{product} is not the code its compile command makes: build it again "
+                "(scripts/build.sh cm3)")
+        graphs.append(scratch.with_suffix(".ci").read_text())
+    try:
+        chains = static_chains(graphs)
+    except ValueError as error:
+        raise Refused(f"the model's call graph: {error}") from error
+    return {**chains, "objects": list(MODEL_OBJECTS), "note": MODEL_CHAIN_NOTE}
 
 
 HEAP_NOTE = (
@@ -1118,7 +1770,10 @@ def boot_records_of(workloads: dict) -> list[dict]:
     for name, workload in workloads.items():
         for run in workload["runs"]:
             for number, power_on in enumerate(run["power_ons"], 1):
-                for index, start in enumerate(power_on, 1):
+                # A record that holds the later starts of a power-on (W4/B) numbers them from
+                # its first_start, as they were within the power-on.
+                first = run.get("first_start", 1) if number == 1 else 1
+                for index, start in enumerate(power_on, first):
                     image = start["image"] or {}
                     handoff = image.get("handoff") or {}
                     records.append({"workload": name, "run": run["run"], "power_on": number,
@@ -1176,6 +1831,9 @@ def measure(programs: Programs, args: argparse.Namespace) -> tuple[dict, dict[st
     # The sizes first: a link map that is not its ELF's refuses the bench before any run.
     sizes, regions = sizes_of(programs)
     bench = Bench(programs, runner.bench_workdir(NAME))
+    # The model's static chain from the build's own objects, before any run: an object that is
+    # not its compile command's code refuses the bench as a stale build does.
+    model_chain = model_chain_of(paths.build_root() / "cm3", bench.root / "stack_usage")
     workloads: dict = {"W1": {"description": f"power-on, factory adopt of node A, {args.seconds} "
                                              "s of guest time across the tick wrap",
                               "runs": []},
@@ -1185,7 +1843,15 @@ def measure(programs: Programs, args: argparse.Namespace) -> tuple[dict, dict[st
                                              "start of node B", "runs": []},
                        "W3": {"description": "the faulting test payload staged behind node A, "
                                              "rolled back after 3 attempts; node A runs",
-                              "runs": []}}
+                              "runs": []},
+                       "W4/A": {"description": "an update over the bus: node A, after the "
+                                               "flasher's download, check and commit of node "
+                                               f"{TRIAL_VERSION} into slot B, before the reset",
+                                "runs": []},
+                       "W4/B": {"description": "the same run after the ECUReset: the trial of "
+                                               f"node {TRIAL_VERSION} in slot B after its UDS "
+                                               "reads and its confirm", "runs": []}}
+    w4_runs = []
     loops = []
     for run in range(1, args.runs + 1):
         print(f"run {run} of {args.runs}: W1 ({args.seconds} s of guest time) ...", flush=True)
@@ -1194,13 +1860,25 @@ def measure(programs: Programs, args: argparse.Namespace) -> tuple[dict, dict[st
         workloads["W2"]["runs"].append(bench.w2(run))
         print(f"run {run} of {args.runs}: W3 ...", flush=True)
         workloads["W3"]["runs"].append(bench.w3(run))
+        print(f"run {run} of {args.runs}: W4 (an update over the bus) ...", flush=True)
+        record_a, record_b, facts = bench.w4(run)
+        workloads["W4/A"]["runs"].append(record_a)
+        workloads["W4/B"]["runs"].append(record_b)
+        w4_runs.append(facts)
         print(f"run {run} of {args.runs}: the QEMU loop ...", flush=True)
         loops.extend(bench.loop(run))
     check_runs(workloads)
     stacks = stacks_of(workloads)
     check_methods(stacks)
-    data = {"workloads": workloads, "stacks": stacks, "not_exercised": NOT_EXERCISED_NOTE,
-            "msp": msp_of(workloads),
+    data = {"workloads": workloads, "stacks": stacks, "not_exercised": W4_EXERCISED_NOTE,
+            "w4": {"note": "per W4 run: the flasher's report as kept (flasher_facts()), the "
+                           "trial's boot information and who confirmed it, each start's "
+                           "rx_delivered against the bridge's frames_in_synced (reception), the "
+                           "bridge's counters (its host-time diagnostic left out; frames_out "
+                           "counts the node's frames while the run lasts, so it depends on the "
+                           "host's speed); the flasher's report "
+                           "is in the run's directory", "runs": w4_runs},
+            "msp": msp_of(workloads, model_chain),
             "counters": counters_of(workloads), "bootloader": bootloader_of(workloads),
             "boot_records": boot_records_of(workloads), "sizes": sizes, "regions": regions,
             "repeated": bench.repeated, "qemu": qemu_of(loops), "workdir": str(bench.root)}
@@ -1285,6 +1963,9 @@ def config_of(args: argparse.Namespace, programs: Programs) -> dict:
                 flags[name] = value
     return {"runs": args.runs, "w1_guest_seconds": args.seconds, "w2_alive_s": W2_ALIVE,
             "w2_confirmed_alive_s": W2_CONFIRMED_ALIVE, "w3_alive_s": W3_ALIVE,
+            "w4": {"flasher_options": [*W4_FLASHER_OPTIONS, "--slot-a", "--slot-b"],
+                   "node_a_version": NODE_A_VERSION, "trial_version": TRIAL_VERSION,
+                   "block_data_bytes": W4_BLOCK_DATA},
             "quick": args.quick, "binaries": programs.origin,
             "qemu": tool_first_line([qemu.QEMU, "--version"]), "machine": qemu.MACHINE,
             "icount": "off",
@@ -1309,8 +1990,9 @@ TIMING_NOTE = (
     "QEMU's speed on this host and never a figure of the node. Stack peaks, sizes, counts and "
     "boot records are the Cortex-M3 build's own; what a run of fixed guest time holds (the "
     "frames, the log lines) depends on the host, and a high-water mark is the deepest point "
-    "these runs reached, not a bound; the node is alone on its modelled bus and receives "
-    "nothing, so the deep paths of can_rx, diag and flash did not run (see not_exercised).")
+    "these runs reached, not a bound; in W1 to W3 the node is alone on its modelled bus and "
+    "receives nothing, and the deep paths of can_rx, diag and flash run in W4's update over the "
+    "bus (see not_exercised).")
 
 
 # ------------------------------------------------------------------------------------ the plot
@@ -1344,8 +2026,8 @@ def plot(result: dict, path: Path) -> None:
         ax.annotate(f"margin\n{stacks[name]['margin_bytes']} B", (x[i], configured[i]),
                     xytext=(0, 3), textcoords="offset points", ha="center", fontsize=6.5,
                     color=plotstyle.INK_SECONDARY)
-    # The tasks whose deep paths need a bus say so under their name (NOT_EXERCISED).
-    ax.set_xticks(x, [f"{n}\n(no bus)" if n in NOT_EXERCISED else n for n in names])
+    # A task whose deep paths did not run says so under its name (a result without W4).
+    ax.set_xticks(x, [f"{n}\n(no bus)" if "not_exercised" in stacks[n] else n for n in names])
     ax.set_ylim(0, max(configured) * 1.14)  # room for the margins' labels
     ax.set_ylabel("bytes")
     ax.set_title("Task stacks on the Cortex-M3: peak against configured")
@@ -1375,7 +2057,8 @@ def plot(result: dict, path: Path) -> None:
     plotstyle.legend_above(ax)
 
     plotstyle.footnote(fig, f"bench/target.py: QEMU mps2-an385 without -icount, "
-                            f"{result['config']['runs']} run(s) of W1-W3; bytes only, no times. "
+                            f"{result['config']['runs']} run(s) of "
+                            f"{', '.join(result['workloads'])}; bytes only, no times. "
                             f"Margin = configured - max peak - 64 B.")
     plotstyle.save(fig, path)
 
@@ -1426,6 +2109,7 @@ def main(argv: list[str] | None = None) -> int:
         check_payloads(programs)
         check_objects(programs)
         data, reported = measure(programs, args)
+        check_w4(data)
         path = results.write_result(NAME, data, summary_of(data), config_of(args, programs), out,
                                     version=VERSION, preamble=PREAMBLE, timing_note=TIMING_NOTE,
                                     load=load,
@@ -1454,7 +2138,7 @@ def main(argv: list[str] | None = None) -> int:
               f"{entry['peak_a_bytes']['max']}, B max {entry['peak_b_bytes']['max']}, B - A "
               f"{entry['b_minus_a_bytes']['min']}..{entry['b_minus_a_bytes']['max']}, margin "
               f"{entry['margin_bytes']} B; A/B per workload: {by_workload}"
-              + (f" [{NO_BUS}]" if task in NOT_EXERCISED else ""))
+              + (f" [{entry['not_exercised']}]" if "not_exercised" in entry else ""))
     msp = data["msp"]
     print(f"MSP      {msp['size_bytes']} B: main before the scheduler "
           f"{msp['main_before_scheduler_peak_bytes']['max']}, handlers "

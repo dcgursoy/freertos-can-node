@@ -80,17 +80,10 @@ RUN_TIMEOUT_S = 90.0
 #: How long a bridged() run waits for QEMU to connect to the bridge, which it does while it
 #: starts, before the guest runs. No figure: far above what that takes.
 CONNECT_TIMEOUT_S = 30.0
-#: The errors of a flasher step (its report's "error") that a stall of the host can cause: the
-#: words run_step() writes for udsoncan's timeout and unexpected response, and can-isotp's
-#: blocking send that failed (the node's flow control not within N_Bs) or did not end
-#: (--slow-link's bound). A negative response, or an answer the sequence cannot use, is none.
-STALL_ERRORS = ("timeout", "unexpected response", "BlockingSendFailure", "BlockingSendTimeout")
-#: A pause of the guest's bytes at the bridge longer than this, after which the guest wrote
-#: again, is a stall of the host (canbridge.Bridge.guest_silences()): host time, never a figure.
-#: A running node transmits its heartbeat every 10 ms of guest time (app.c), so a pause that
-#: long is no quiet node. Its restart at an ECUReset is a pause too: it counts only together
-#: with a failed step whose error a stall gives (STALL_ERRORS), as any pause does.
-GUEST_SILENCE_S = 0.3
+#: The errors of a flasher step that a stall of the host can cause, and the pause of the guest
+#: that makes one a stall: fcn_tools.tester's, which bench/target.py's W4 applies too.
+STALL_ERRORS = tester.STALL_ERRORS
+GUEST_SILENCE_S = tester.GUEST_SILENCE_S
 
 _CAUSE = re.compile(r"fcn_boot \S+ starting: reset cause (\w+)")
 
@@ -129,23 +122,9 @@ class FlasherRun:
 
 def _stall_of(flashed: FlasherRun, bridge: canbridge.Bridge) -> list[tuple[float, float]]:
     """The guest's silences that let a stall of the host explain the flasher's failure (TIMES),
-    or none: none either for a flasher that did not fail in a step, or failed otherwise.
-
-    The window is the failed step and the step before it. A step's start in the report is
-    seconds from the flasher's first request, which comes after `started`: counted from
-    `started`, the window begins no later than that step really began, and ends when the flasher
-    had ended."""
-    steps = flashed.report.get("steps", [])
-    failed = flashed.report.get("failed_step")
-    at = next((n for n in range(len(steps) - 1, -1, -1)
-               if steps[n]["name"] == failed and not steps[n]["ok"]), None)
-    if flashed.status != 2 or at is None:
-        return []
-    error = str(steps[at].get("error", ""))
-    if not any(word in error for word in STALL_ERRORS):
-        return []
-    begin = flashed.started + steps[max(at - 1, 0)]["start_s"]
-    return bridge.guest_silences(begin, flashed.ended, GUEST_SILENCE_S)
+    or none: fcn_tools.tester.host_stall(), whose text gives the rule and its window."""
+    return tester.host_stall(flashed.status, flashed.report, flashed.started, flashed.ended,
+                             bridge)
 
 
 def _only_an_unexpected_watchdog(console: str, expected_starts: tuple[str, ...] = ()) -> bool:

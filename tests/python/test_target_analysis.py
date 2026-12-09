@@ -10,21 +10,39 @@ microseconds; the summary has a unit for every figure and no unit of time outsid
 raw payload that is not its ELF's loaded bytes is refused. lib/boot's objects are given one by
 one, compiled and linked, from object files tied to the archive the link maps name (an object
 that is not its archive member, or an archive newer than an ELF linked from it, is refused), and
-a missing link map refuses the bench before anything is measured. A heap that heap_4 never set
+a missing link map refuses the bench before anything is measured. The controller model's static
+chain is the deepest sum of static frames from each handler through both call graphs (recursion
+refused), counted on the cm3 build's own objects compiled again into a scratch directory (the
+build untouched; an object whose code is not its command's refused). A heap that heap_4 never set
 up has no minimum ever free in the result, and the result's note does not begin with the POSIX
-port's sentence."""
+port's sentence. W4, the update over the bus: a run whose flasher did not commit the whole image
+(every block planned and answered) with its check step ok, or whose trial did not read as 2.0.0
+and end CONFIRMED in slot B, writes no result (exit status 1); W4's records drop the marks of
+what did not run and say what they covered (the routine's confirm only where it ran); what the
+result keeps of the flasher's report has no time; W4/B's mirror is the stream from node B's
+start, and its boot record is the power-on's second start; the task stats of a growing stream
+are read as from the whole file. With fakes for QEMU, the bridge, the flasher and the tester's
+UDS: a flasher step or a W4/B step that failed by the error of a stall while the guest's bytes
+paused and resumed in it or the step before it is HostStalled, any other failure a plain
+refusal, each with the run's console; the pauses W4 makes itself (the stop of node A, the
+node's restart at the ECUReset) make no stall; and Bench.w4() repeats once a run that a stall
+or a WATCHDOG start broke, a second such run refusing W4."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
 import re
 import shutil
 import sys
+import time
+from types import SimpleNamespace
 
+import can
 import pytest
 
-from fcn_tools import cm3node, elf, paths, results
+from fcn_tools import canmirror, cm3node, elf, paths, results
 
 
 def _load(name: str):
@@ -296,9 +314,31 @@ def test_a_margin_below_zero_is_kept_as_it_is():
     assert bench.stacks_of(workloads)["flash"]["margin_bytes"] == 2044 - 2040 - 64 < 0
 
 
-def _data(workloads: dict) -> dict:
-    """A result's data as measure() puts it together, from `workloads`."""
-    data = {**_rest(workloads), "stacks": bench.stacks_of(workloads)}
+def w4_facts(result: str = "committed", size: int = 66_000, blocks: int = 65,
+             answered: int | None = None, check: bool = True, version: str = "2.0.0",
+             confirm_state: str = "CONFIRMED", slot: str = "B",
+             delivered: tuple = (9527, 40), synced: tuple = (9527, 40)) -> dict:
+    """One W4 run's facts (the result's w4.runs) as Bench.w4() keeps them; `answered` blocks
+    answered, `blocks` by default; W4/A's and W4/B's rx_delivered and frames_in_synced."""
+    steps = {"boot_info": True, "linked_slot": True, "transfer": True, "check": check}
+    return {"run": 1,
+            "flasher": {"result": result, "failed_step": None if check else "check",
+                        "steps_ok": steps, "nrcs": {} if check else {"check": 0x72},
+                        "bytes": size, "blocks": blocks,
+                        "blocks_answered": blocks if answered is None else answered,
+                        "block_data": 1024, "chosen_image": {"slot": "B", "linked_slot": "B"}},
+            "trial": {"version_read": version,
+                      "boot_info_after": {"slot": slot, "confirm_state": confirm_state}},
+            "reception": {start: {"rx_delivered": d, "frames_in_synced": f}
+                          for start, d, f in zip(("W4/A", "W4/B"), delivered, synced)},
+            "bridge": {"starts": 2}}
+
+
+def _data(workloads: dict, w4: list[dict] | None = None) -> dict:
+    """A result's data as measure() puts it together, from `workloads` and W4's facts (one run
+    that exercised its paths, by default)."""
+    data = {**_rest(workloads), "stacks": bench.stacks_of(workloads),
+            "w4": {"runs": [w4_facts()] if w4 is None else w4}}
     data["margins_below_zero"] = bench.margins_below_zero(data)
     return data
 
@@ -687,3 +727,672 @@ def test_the_real_objects_of_lib_boot_compiled_and_linked():
         assert set(linked) == members, name
         for member, entry in linked.items():
             assert 0 < entry["text"] + entry["rodata"] <= compiled[member]["text"], (name, member)
+
+
+def _ci(file: str, functions: dict[str, tuple[int, str]], calls: list[tuple[str, str]]) -> str:
+    """A call graph as GCC's -fcallgraph-info=su writes it for `file`: each function (title ->
+    its stack and its kind) a node, each call an edge, a callee it does not define an ellipse."""
+    lines = [f'graph: {{ title: "{file}"']
+    for title, (stack, kind) in functions.items():
+        name = title.rsplit(":", 1)[-1]
+        lines.append(f'node: {{ title: "{title}" label: "{name}\\n{file}:1:1\\n{stack} bytes '
+                     f'({kind})" }}')
+    for source, target in calls:
+        if target not in functions:
+            lines.append(f'node: {{ title: "{target}" label: "{target}\\n<built-in>" shape : '
+                         'ellipse }')
+        lines.append(f'edge: {{ sourcename: "{source}" targetname: "{target}" '
+                     f'label: "{file}:2:3" }}')
+    return "\n".join([*lines, "}"])
+
+
+DRIVER_CI = _ci("/s/cm3_can.c",
+                {"IRQ31_Handler": (8, "static"), "UART1_RX_Handler": (120, "static"),
+                 "/s/cm3_can.c:pass": (64, "static")},
+                # The deepest callee is not always the first nor the last one called with a frame
+                # (wire_rx's is smaller than pass's path), so the chain is the max over all.
+                [("IRQ31_Handler", "/s/cm3_can.c:pass"), ("IRQ31_Handler", "can_ctrl_wire_rx"),
+                 ("UART1_RX_Handler", "can_ctrl_wire_rx"),
+                 ("UART1_RX_Handler", "/s/cm3_can.c:pass"), ("UART1_RX_Handler", "cm3_link_push"),
+                 ("/s/cm3_can.c:pass", "can_ctrl_tx_submit"),
+                 ("/s/cm3_can.c:pass", "__indirect_call")])
+MODEL_CI = _ci("/s/can_ctrl.c",
+               {"can_ctrl_tx_submit": (24, "static"), "can_ctrl_wire_rx": (16, "static"),
+                "/s/can_ctrl.c:catch_up": (128, "dynamic,bounded")},
+               [("can_ctrl_tx_submit", "/s/can_ctrl.c:catch_up"),
+                ("/s/can_ctrl.c:catch_up", "memset")])
+
+
+def test_the_model_s_static_chain_is_the_deepest_path_from_each_handler():
+    """Per handler, the deepest sum of frames through both files' functions (a call into the
+    other file by its external name); calls out of them listed, never counted; a frame that is
+    not static named; recursion, or no handler, refused."""
+    chains = bench.static_chains([DRIVER_CI, MODEL_CI])
+    assert chains["by_entry"] == {
+        # Each handler through pass (64 + 24 + 128), not wire_rx (16): pass is IRQ31's first
+        # callee with a frame and UART1_RX's last.
+        "IRQ31_Handler": {"bytes": 8 + 64 + 24 + 128,
+                          "chain": ["IRQ31_Handler", "pass", "can_ctrl_tx_submit", "catch_up"]},
+        "UART1_RX_Handler": {"bytes": 120 + 64 + 24 + 128,
+                             "chain": ["UART1_RX_Handler", "pass", "can_ctrl_tx_submit",
+                                       "catch_up"]}}
+    assert (chains["max"], chains["entry"]) == (336, "UART1_RX_Handler")
+    assert chains["calls_outside"] == ["cm3_link_push", "indirect call", "memset"]
+    assert chains["not_static"] == ["catch_up"]
+    # Without the model's graph, its functions are calls out of the driver's.
+    alone = bench.static_chains([DRIVER_CI])
+    assert alone["max"] == 120 + 64 and "can_ctrl_tx_submit" in alone["calls_outside"]
+    looped = _ci("/s/x.c", {"A_Handler": (8, "static"), "/s/x.c:f": (8, "static")},
+                 [("A_Handler", "/s/x.c:f"), ("/s/x.c:f", "A_Handler")])
+    with pytest.raises(ValueError, match="recursion: A_Handler -> f -> A_Handler"):
+        bench.static_chains([looped])
+    with pytest.raises(ValueError, match="no \\*_Handler"):
+        bench.static_chains([MODEL_CI])
+    workloads = {"W1": {"runs": [node_run(1, peaks(300), peaks(300), msp=(832, 552))]}}
+    assert "model_static_chain_bytes" not in bench.msp_of(workloads)
+    assert bench.msp_of(workloads, chains)["model_static_chain_bytes"] == chains
+
+
+CM3_MODEL_OBJECTS = [paths.build_root() / "cm3" / relative for relative in bench.MODEL_OBJECTS]
+
+
+@pytest.mark.skipif(not all(path.exists() for path in CM3_MODEL_OBJECTS)
+                    or shutil.which("arm-none-eabi-gcc") is None,
+                    reason="no cm3 build or no arm-none-eabi-gcc (scripts/test-target.sh "
+                           "--build-only makes the build)")
+def test_the_real_model_chain_is_counted_on_the_build_s_own_code(tmp_path):
+    """The cm3 build's driver and model compiled again by its own commands into a scratch
+    directory, the build untouched: each handler that runs the model reaches can_ctrl's code
+    through the pass, the driver's ISR is an indirect call out of the chain, every frame is
+    static. A build object whose code is not its command's refuses the count."""
+    build_dir = paths.build_root() / "cm3"
+    before = {path: path.stat().st_mtime_ns for path in CM3_MODEL_OBJECTS}
+    chains = bench.model_chain_of(build_dir, tmp_path / "su")
+    assert {path: path.stat().st_mtime_ns for path in CM3_MODEL_OBJECTS} == before
+    assert not any(path.with_suffix(suffix).exists() for path in CM3_MODEL_OBJECTS
+                   for suffix in (".su", ".ci"))
+    assert {"IRQ31_Handler", "TIMER1_Handler", "UART1_RX_Handler"} <= set(chains["by_entry"])
+    for name in ("IRQ31_Handler", "TIMER1_Handler", "UART1_RX_Handler"):
+        found = chains["by_entry"][name]
+        assert found["chain"][:2] == [name, "pass"], found
+        assert any(function.startswith("can_ctrl_") for function in found["chain"]), found
+    assert chains["max"] == max(found["bytes"] for found in chains["by_entry"].values()) > 0
+    assert "indirect call" in chains["calls_outside"] and chains["not_static"] == []
+    assert chains["objects"] == list(bench.MODEL_OBJECTS)
+    # The build's cm3_can object with one byte of its code changed: not the command's code.
+    stale = tmp_path / "stale"
+    stale.mkdir()
+    shutil.copy2(build_dir / "compile_commands.json", stale / "compile_commands.json")
+    for path, relative in zip(CM3_MODEL_OBJECTS, bench.MODEL_OBJECTS, strict=True):
+        (stale / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, stale / relative)
+    image = bench.elf.read(stale / bench.MODEL_OBJECTS[0])
+    code = next(section for section in image.sections
+                if section.flags & bench.SHF_EXECINSTR and section.size)
+    data = bytearray((stale / bench.MODEL_OBJECTS[0]).read_bytes())
+    data[code.offset] ^= 0xFF
+    (stale / bench.MODEL_OBJECTS[0]).write_bytes(bytes(data))
+    with pytest.raises(bench.results.BuildIdMismatch, match="cm3_can.c.obj is not the code"):
+        bench.model_chain_of(stale, tmp_path / "su2")
+
+
+# ---------------------------------------------------------------------------------------- W4
+
+
+@pytest.mark.parametrize("facts, why", [
+    (w4_facts(result="failed"), "the flasher's result is failed, not committed"),
+    (w4_facts(result="trial"), "the flasher's result is trial, not committed"),
+    # 66,000 bytes are 65 blocks of 1,024 (64 whole and one of 464): 64 left one out.
+    (w4_facts(blocks=64), "64 blocks for an image of 66000 bytes, not one per 1024 bytes"),
+    (w4_facts(size=None), "65 blocks for an image of None bytes"),
+    # The whole image planned, one block less answered.
+    (w4_facts(answered=64), "64 of 65 blocks answered"),
+    (w4_facts(check=False), "the check step is not ok"),
+    (w4_facts(version="1.0.0"), "the trial read as version 1.0.0, not 2.0.0"),
+    (w4_facts(confirm_state="WAITING"), "the trial ended WAITING, not CONFIRMED"),
+    (w4_facts(slot="A"), "the trial ended in slot A, not B"),
+    # A frame the bridge took from the bus that the guest never put into its receive FIFO, in
+    # either start; more delivered than counted is fine (frames of the start before W4/B's
+    # SYNC, or a count read while one was on its way).
+    (w4_facts(delivered=(9526, 40)),
+     "W4/A: the guest delivered 9526 frames of the 9527 the bridge took from the bus"),
+    (w4_facts(delivered=(9530, 39)),
+     "W4/B: the guest delivered 39 frames of the 40 the bridge took from the bus"),
+    (w4_facts(delivered=(None, 40)),
+     "W4/A: the guest delivered None frames of the 9527 the bridge took from the bus"),
+])
+def test_a_w4_that_did_not_exercise_its_paths_is_refused(facts, why):
+    assert bench.w4_not_exercised(w4_facts()["flasher"], w4_facts()["trial"],
+                                  w4_facts()["reception"]) == []
+    found = bench.w4_not_exercised(facts["flasher"], facts["trial"], facts["reception"])
+    assert len(found) == 1 and found[0].startswith(why), found
+    with pytest.raises(bench.Refused, match=re.escape(
+            f"W4 did not exercise the paths it reports: W4 run 1: {why}")):
+        bench.check_w4({"w4": {"runs": [facts]}})
+    # Before the reset there is no trial yet: only the flasher's part is checked.
+    assert bench.w4_not_exercised(facts["flasher"], None) == \
+        ([] if why.startswith(("the trial", "W4/")) else found)
+
+
+def test_a_w4_run_without_its_receive_counts_is_refused():
+    facts = w4_facts()
+    del facts["reception"]["W4/B"]
+    with pytest.raises(bench.Refused, match=re.escape(
+            "W4 run 1: W4/B: the guest delivered None frames of the None the bridge took")):
+        bench.check_w4({"w4": {"runs": [facts]}})
+
+
+def test_a_result_without_w4_or_whose_w4_did_not_commit_is_not_written(monkeypatch, tmp_path,
+                                                                        capsys):
+    workloads = {"W1": {"runs": [node_run(1, peaks(300), peaks(300))]}}
+    failed = _data(workloads, [w4_facts(result="failed"), {**w4_facts(), "run": 2}])
+    assert _main_with(monkeypatch, tmp_path / "failed", failed) == 1
+    assert "no result written: W4 did not exercise the paths it reports: W4 run 1: the " \
+        "flasher's result is failed, not committed" in capsys.readouterr().err
+    assert not (tmp_path / "failed" / "target.json").exists()
+    assert _main_with(monkeypatch, tmp_path / "none", _data(workloads, [])) == 1
+    assert "W4 did not exercise the paths it reports: no W4 run" in capsys.readouterr().err
+    assert not (tmp_path / "none" / "target.json").exists()
+    assert _main_with(monkeypatch, tmp_path / "fine", _data(workloads)) == 0
+    assert (tmp_path / "fine" / "target.json").exists()
+
+
+def test_w4_s_records_drop_the_marks_and_say_what_they_covered():
+    workloads = {"W1": {"runs": [node_run(1, peaks(300), peaks(300), msp=(832, 224))]},
+                 "W4/A": {"runs": [node_run(1, peaks(300, flash=1300), peaks(300, flash=1364),
+                                            msp=(832, 304))]},
+                 "W4/B": {"runs": [{**node_run(1, peaks(310), peaks(320), msp=(832, 280)),
+                                    "confirmed_by": "routine"}]}}
+    stacks = bench.stacks_of(workloads)
+    assert [task for task, entry in stacks.items() if "not_exercised" in entry] == []
+    assert all(entry["covered_by"] == bench.W4_COVERED_BY for entry in stacks.values())
+    assert stacks["flash"]["peak_b_bytes"]["by_workload"]["W4/A"]["max"] == 1364
+    assert stacks["flash"]["margin_bytes"] == 2044 - 1364 - 64
+    # W4/A alone (a run cut short) covers only what it ran, and the marks stand.
+    half = bench.stacks_of({key: workloads[key] for key in ("W1", "W4/A")})
+    assert half["flash"]["covered_by"] == {"W4/A": bench.W4_COVERED_BY["W4/A"]}
+    assert {task for task, entry in half.items() if "not_exercised" in entry} == \
+        {"can_rx", "diag", "flash"}
+    msp = bench.msp_of(workloads)
+    assert msp["by_workload"] == {"W1": 224, "W4/A": 304, "W4/B": 280}
+    assert msp["handler_peak_bytes"]["max"] == 304
+    assert msp["pre_m8_handler_peak"]["bytes"] == 224
+    # A W4/B run whose trial confirmed itself first (the routine answered 7F 31 22): W4/B's
+    # covered_by no longer names the routine's confirm.
+    workloads["W4/B"]["runs"].append({**node_run(2, peaks(310), peaks(320)),
+                                      "confirmed_by": "node"})
+    assert {entry["covered_by"]["W4/B"] for entry in bench.stacks_of(workloads).values()} == {
+        "ECUReset, trial start, UDS reads, the trial's own confirm (image B; the routine "
+        "answered 7F 31 22 in run(s) 2)"}
+
+
+def test_what_w4_keeps_of_the_flasher_s_report_has_no_time():
+    report = {"result": "committed", "failed_step": None, "slot": "B", "linked_slot": "B",
+              "blocks": 65, "block_data": 1024, "blocks_s": [0.1] * 65, "total_s": 12.5,
+              "image": {"path": "/w/node_b_2.0.0.img", "size": 66_000, "version": "2.0.0",
+                        "sha256": "ab" * 32},
+              "transfer": {"bytes": 66_000, "duration_s": 9.1, "bytes_per_s": 7252.7},
+              "steps": [{"name": "boot_info", "ok": True, "start_s": 0.0, "duration_s": 0.2},
+                        {"name": "check", "ok": False, "nrc": 0x72, "start_s": 9.5,
+                         "duration_s": 0.4, "error": "NRC"}]}
+    facts = bench.flasher_facts(report)
+    assert facts == {"result": "committed", "failed_step": None,
+                     "steps_ok": {"boot_info": True, "check": False}, "nrcs": {"check": 0x72},
+                     "bytes": 66_000, "blocks": 65, "blocks_answered": 65, "block_data": 1024,
+                     "chosen_image": {"slot": "B", "linked_slot": "B",
+                                      "file": "node_b_2.0.0.img", "version": "2.0.0",
+                                      "sha256": "ab" * 32}}
+    # The report's times (the tester's clock, QEMU un-icounted) are left behind.
+    assert not {"start_s", "duration_s", "blocks_s", "total_s", "transfer"} & \
+        set(re.findall(r'"(\w+)":', json.dumps(facts)))
+
+
+def test_a_w4_run_its_flasher_failed_by_a_stall_is_repeated_once(tmp_path):
+    two_starts = W3_CONSOLE.replace("IMAGE_FAULT", "REQUESTED")
+    causes = [start.cause for start in bench.parse_starts(two_starts)]
+    bench_runs = bench.Bench(bench.Programs({}, {}, "test"), tmp_path)
+    calls = []
+
+    def stalls(times: int):
+        def run(directory):
+            calls.append(directory)
+            if len(calls) <= times:
+                raise bench.HostStalled("step transfer failed while the guest's bytes paused",
+                                        [two_starts])
+            return [two_starts], "measured"
+        return run
+
+    assert bench_runs.attempt("W4 run 1", tmp_path / "W4", causes, stalls(1)) == \
+        ([two_starts], "measured")
+    assert calls == [tmp_path / "W4", tmp_path / "W4" / "repeat"]
+    assert bench_runs.repeated == [{"run": "W4 run 1", "starts": causes,
+                                    "files": str(tmp_path / "W4")}]
+    calls.clear()
+    with pytest.raises(bench.Refused, match="W4 run 2: step transfer failed"):
+        bench_runs.attempt("W4 run 2", tmp_path / "W4b", causes, stalls(2))
+    # Any other refusal, with the starts it expected, is not repeated.
+    calls.clear()
+
+    def refused(directory):
+        calls.append(directory)
+        raise bench.Refused("W4 did not exercise the paths it reports", [two_starts])
+
+    with pytest.raises(bench.Refused, match="W4 run 3: W4 did not exercise"):
+        bench_runs.attempt("W4 run 3", tmp_path / "W4c", causes, refused)
+    assert len(calls) == 1
+
+
+def test_w4_b_s_mirror_is_the_stream_from_node_b_s_start(tmp_path):
+    """A start is the first ONLINE of a nonce other than the one before it (the bridge's rule):
+    the nonces 7, 7, 9, 7 are three starts. W4/B's mirror is the stream from the second."""
+    def frames(count: int) -> bytes:
+        return b"".join(canmirror.encode_frame(can.Message(arbitration_id=0x7F0 + n,
+                                                           data=bytes([n]), is_extended_id=False))
+                        for n in range(count))
+
+    first = canmirror.encode_online(7) + frames(3) + canmirror.encode_online(7) + frames(1)
+    second = canmirror.encode_online(9) + frames(2)
+    third = canmirror.encode_online(7)
+    data = first + second + third
+    assert bench.start_offsets(data) == [0, len(first), len(first) + len(second)]
+    (tmp_path / "uart1.bin").write_bytes(data)
+    assert bench.mirror_of(tmp_path)["unknown_frames"] == 6
+    from_b = bench.mirror_of(tmp_path, start=2)
+    assert (from_b["unknown_frames"], from_b["bad_blocks"]) == (2, 0)
+    with pytest.raises(bench.Refused, match="3 starts of the node, no start 4"):
+        bench.mirror_of(tmp_path, start=4)
+
+
+@pytest.mark.parametrize("names", [("W1", "W2", "W3"), ("W1", "W2", "W3", "W4/A", "W4/B")])
+def test_the_plot_s_footnote_names_the_workloads_of_its_result(monkeypatch, tmp_path, names):
+    """The plot of a result built here (not the committed one, which a later run replaces)
+    names in its footnote the workloads of that result, each once and no other; a task's tick
+    says "(no bus)" only in a result without W4's records."""
+    pyplot = pytest.importorskip("matplotlib.pyplot")
+    workloads = {name: {"runs": [node_run(1, peaks(300), peaks(300))]} for name in names}
+    result = {**_data(workloads), "config": {"runs": 1}}
+    notes, figures = [], []
+    monkeypatch.setattr(bench.plotstyle, "footnote", lambda fig, text: notes.append(text))
+    monkeypatch.setattr(bench.plotstyle, "save", lambda fig, path: figures.append(fig))
+    bench.plot(result, tmp_path / "target.png")
+    (note,) = notes
+    named = re.search(r" 1 run\(s\) of (.*?); ", note)
+    assert named and named.group(1).split(", ") == list(names), note
+    (fig,) = figures
+    ticks = [label.get_text() for label in fig.axes[0].get_xticklabels()]
+    pyplot.close(fig)
+    marked = {tick.split("\n")[0] for tick in ticks if tick.endswith("\n(no bus)")}
+    assert marked == (set() if "W4/A" in names else {"can_rx", "diag", "flash"}), ticks
+
+
+def test_the_task_stats_of_a_growing_stream_are_read_as_from_the_whole_file(tmp_path):
+    """TaskStatsReader decodes only what the file gained since its last call: cut anywhere, a
+    packet cut in two included, it gives what a reader of the file so far gives."""
+    names = list(cm3node.TASK_STACKS)
+
+    def task_stats(index: int) -> bytes:
+        return canmirror.encode_frame(can.Message(arbitration_id=0x600,
+                                                  data=bytes([index]) + bytes(7),
+                                                  is_extended_id=False))
+
+    other = canmirror.encode_frame(can.Message(arbitration_id=0x610, data=bytes(8),
+                                               is_extended_id=False))
+    data = canmirror.encode_online(7) + b"".join(
+        task_stats(n % len(names)) + other for n in range(2 * len(names) + 1))
+    path = tmp_path / "uart1.bin"
+    path.write_bytes(b"")
+    reader = bench.TaskStatsReader(path)
+    for cut in (1, 9, 10, 23, len(data) // 2, len(data) - 3, len(data)):
+        path.write_bytes(data[:cut])
+        (tmp_path / "prefix.bin").write_bytes(data[:cut])
+        assert reader.tasks() == bench.TaskStatsReader(tmp_path / "prefix.bin").tasks(), cut
+    assert reader.tasks() == [names[n % len(names)] for n in range(2 * len(names) + 1)]
+
+
+# ------------------------------------------------- W4's run, with fakes for QEMU, the bus and UDS
+
+_START = "[0.000193] I boot: fcn_boot 0.1.0 starting: reset cause {}\n"
+#: W4's power-on as its console shows it: node A's start, and the trial's after the ECUReset.
+_W4_CONSOLE = _START.format("POWER_ON") + _START.format("REQUESTED")
+#: A first attempt's console: node A's start, the watchdog's FATAL line, a start after it.
+_W4_WATCHDOG = (_START.format("POWER_ON") + "[1.000000] FATAL watchdog: pc 0x21004ef8\n"
+                + _START.format("WATCHDOG"))
+#: How long a pause of the fake guest lasts: any pause it records counts as a stall's (the
+#: fake's guest_silences() takes every one), and this only orders it among the bench's steps.
+_PAUSE_S = 0.002
+
+
+class _FakeBridge:
+    """canbridge.Bridge's face that Bench.update_over_the_bus() uses, with the guest's pauses as
+    a real bridge sees them: QEMU connected, node A synced at once. The guest writes while its
+    CPU runs (one byte at each counters() call); the bench's stop of the CPU is a pause that
+    ends with the guest's first byte after the cont, _PAUSE_S after it, and an ECUReset (the
+    fake client's) is the node's restart, a pause that ends with node B's ONLINE, which the
+    second SYNC answers. pause() is a stall of the host now. guest_silences() gives the pauses
+    that overlap [start, end], as the bridge's does."""
+
+    def __init__(self, spec: str, directory) -> None:
+        self.connected = True
+        self.uart1_path = directory / "uart1.bin"
+        self.uart1_path.write_bytes(b"")
+        self.pauses: list[tuple[float, float]] = []
+        self.guest_bytes = 0
+        self.running_from: float | None = 0.0  # None while the CPU is stopped
+        self.stopped_at = 0.0
+        self.synced_again_at: float | None = None  # the second SYNC, after an ECUReset
+        self.frames_in_synced = 0  # the tester's requests; the guest delivers each
+
+    def __enter__(self) -> "_FakeBridge":
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        return False
+
+    def chardev_args(self) -> list[str]:
+        return []
+
+    def counters(self) -> dict:
+        now = time.monotonic()
+        if self.running_from is not None and now >= self.running_from:
+            self.guest_bytes += 1
+        restarted = self.synced_again_at is not None and now >= self.synced_again_at
+        return {"syncs": 2 if restarted else 1, "starts": 2 if restarted else 1,
+                "guest_bytes": self.guest_bytes, "link_bad": 0, "max_guest_silence_s": 0.5,
+                "frames_in_synced": self.frames_in_synced}
+
+    def guest_silences(self, start: float, end: float, longer_than: float) -> list:
+        return [(begin, stop) for begin, stop in self.pauses if stop > start and begin < end]
+
+    def stop(self) -> None:
+        self.running_from, self.stopped_at = None, time.monotonic()
+
+    def cont(self) -> None:
+        self.running_from = time.monotonic() + _PAUSE_S
+        self.pauses.append((self.stopped_at, self.running_from))
+
+    def restart(self) -> None:
+        self.synced_again_at = time.monotonic() + _PAUSE_S
+        self.pauses.append((time.monotonic(), self.synced_again_at))
+
+    def pause(self) -> None:
+        begin = time.monotonic()
+        time.sleep(_PAUSE_S)
+        self.pauses.append((begin, time.monotonic()))
+
+
+def _committed() -> dict:
+    """A flasher's report of a download it committed, as the flasher writes it."""
+    return {"result": "committed", "failed_step": None, "slot": "B", "linked_slot": "B",
+            "blocks": 65, "block_data": 1024, "blocks_s": [0.1] * 65,
+            "image": {"path": "/w/node_b_2.0.0.img", "size": 66_000, "version": "2.0.0"},
+            "steps": [{"name": "transfer", "ok": True, "start_s": 0.1},
+                      {"name": "check", "ok": True, "start_s": 9.0}]}
+
+
+def _failed(error: str, nrc: int | None = None) -> dict:
+    """A flasher's report whose transfer step failed with `error`."""
+    failed = {"name": "transfer", "ok": False, "start_s": 0.1, "error": error}
+    if nrc is not None:
+        failed["nrc"] = nrc
+    return {"result": "failed", "failed_step": "transfer", "steps": [
+        {"name": "request_download", "ok": True, "start_s": 0.0}, failed]}
+
+
+class _FakeClient:
+    """W4/B's udsoncan client and the steps the bench takes with it (bench.Bench._reset_leg()'s
+    names): a step in `pauses` has a stall of the host in it, and a step raises
+    errors[step].pop(0) while that holds one (None for none). An ECUReset that does not fail
+    restarts the node."""
+
+    def __init__(self) -> None:
+        self.errors: dict[str, list[Exception | None]] = {}
+        self.pauses: set[str] = set()
+        self.bridge: _FakeBridge | None = None
+
+    def take(self, step: str) -> None:
+        self.bridge.frames_in_synced += 1
+        if step in self.pauses:
+            self.bridge.pause()
+        errors = self.errors.get(step) or [None]
+        error = errors.pop(0)
+        if error is not None:
+            raise error
+
+    def ecu_reset(self, kind: int) -> None:
+        self.take("ecu_reset")
+        self.bridge.restart()
+
+    def change_session(self, session: int) -> None:
+        self.take("extended_session")
+
+    def start_routine(self, routine: int) -> None:
+        self.take("confirm")
+
+
+@pytest.fixture
+def w4_fakes(monkeypatch, tmp_path):
+    """A Bench whose W4 runs on fakes: the n-th board shows consoles[n], the flasher's runs give
+    `flasher` in turn ((status, report), or an exception to raise), with a stall of the host in
+    it when `flasher_pauses`, and W4/B's tester talks to `client`; the measurements are
+    stand-ins. No QEMU, no bus."""
+    fakes = SimpleNamespace(consoles=[], flasher=[], boards=[], bridges=[], client=_FakeClient(),
+                            flasher_pauses=False)
+
+    class Bridge(_FakeBridge):
+        def __init__(self, spec: str, directory) -> None:
+            super().__init__(spec, directory)
+            fakes.bridges.append(self)
+            fakes.client.bridge = self
+
+    class FakeBoard:
+        def __init__(self, *args, **kwargs) -> None:
+            self.console = fakes.consoles[len(fakes.boards)]
+            fakes.boards.append(self)
+
+        def start(self) -> None:
+            pass
+
+        kill = start
+
+        def stop(self) -> None:
+            fakes.bridges[-1].stop()
+
+        def cont(self) -> None:
+            fakes.bridges[-1].cont()
+
+        def running(self) -> bool:
+            return True
+
+        def wait_for(self, pattern: str, timeout: float):
+            return SimpleNamespace(ended="matched")
+
+        def uart0(self) -> str:
+            return self.console
+
+    def run_flasher(*args):
+        status, report = fakes.flasher.pop(0)
+        if fakes.flasher_pauses:
+            fakes.bridges[-1].pause()
+        if isinstance(report, Exception):
+            raise report
+        return status, report, None
+
+    @contextlib.contextmanager
+    def connect(spec: str, slow_link: bool = False):
+        yield fakes.client
+
+    def trial_step(step: str, answer):
+        def take(client, *args):
+            client.take(step)
+            return answer
+        return take
+
+    monkeypatch.setattr(bench, "POLL_S", _PAUSE_S / 2)
+    monkeypatch.setattr(bench, "PortAllocator", lambda: SimpleNamespace(
+        take=lambda: SimpleNamespace(bus=0, release=lambda: None)))
+    monkeypatch.setattr(bench.canbridge, "Bridge", Bridge)
+    monkeypatch.setattr(bench.qemu, "Board", FakeBoard)
+    monkeypatch.setattr(bench.tester, "run_flasher", run_flasher)
+    monkeypatch.setattr(bench, "TaskStatsReader", lambda path: None)
+    monkeypatch.setattr(bench.Bench, "_round_of_task_stats", staticmethod(lambda *args: None))
+    monkeypatch.setattr(bench, "_wait_for_the_bridge", lambda bridge: None)
+    monkeypatch.setattr(bench, "measure_node", lambda board, image, workdir: {"image": image})
+    # The guest delivered every frame the bridge took from the bus since node A's start.
+    monkeypatch.setattr(bench, "rx_delivered",
+                        lambda board, image, workdir: fakes.bridges[-1].frames_in_synced)
+    monkeypatch.setattr(bench, "mirror_of", lambda workdir, start=None: {"start": start})
+    monkeypatch.setattr(bench.flasher_tool, "connect", connect)
+    monkeypatch.setattr(bench.flasher_tool, "_wait_for_trial", trial_step(
+        "wait_for_trial", SimpleNamespace(as_dict=lambda: {"slot": "B", "mode": "trial"})))
+    monkeypatch.setattr(bench.diag, "read_version", trial_step("read_version", "2.0.0"))
+    monkeypatch.setattr(bench.diag, "read_boot_info", trial_step(
+        "boot_info_after", SimpleNamespace(as_dict=lambda: {"slot": "B",
+                                                            "confirm_state": "CONFIRMED"})))
+    programs = bench.Programs({"fcn_boot_cm3": tmp_path / "boot.elf"}, {}, "test")
+    fakes.bench = bench.Bench(programs, tmp_path / "bench")
+    fakes.bench.images = {"fcn_node_cm3_a": "node A", "fcn_node_cm3_b": "node B"}
+    fakes.bench.pack = lambda payload, version: payload.encode()
+    fakes.bench.flash_tool = lambda flash, command, image, name: flash.write_bytes(image)
+    fakes.over_the_bus = lambda: fakes.bench.update_over_the_bus(
+        tmp_path / "flash.bin", tmp_path, {"A": tmp_path / "a.img", "B": tmp_path / "b.img"})
+    return fakes
+
+
+@pytest.mark.parametrize("report, paused, stalled", [
+    (_failed("timeout: no answer within 1 s"), True, True),
+    (_failed("BlockingSendTimeout: the send did not end"), True, True),
+    # The error of a stall with no pause of the guest, or a pause beside a negative response:
+    # the run's own failure.
+    (_failed("timeout: no answer within 1 s"), False, False),
+    (_failed("NRC 0x72 generalProgrammingFailure", nrc=0x72), True, False),
+], ids=["timeout-paused", "blocking-send-paused", "timeout-no-pause", "nrc-paused"])
+def test_a_w4_flasher_failed_by_a_stall_is_host_stalled_with_its_console(
+        w4_fakes, report, paused, stalled):
+    w4_fakes.consoles = [_W4_CONSOLE]
+    w4_fakes.flasher = [(2, report)]
+    w4_fakes.flasher_pauses = paused
+    with pytest.raises(bench.Refused) as refused:
+        w4_fakes.over_the_bus()
+    assert type(refused.value) is (bench.HostStalled if stalled else bench.Refused), refused.value
+    assert ("paused and resumed 1 time(s)" in str(refused.value)) is stalled
+    # The console goes with the refusal: attempt() reads its starts.
+    assert refused.value.consoles == [_W4_CONSOLE]
+
+
+def test_any_other_failure_of_a_w4_run_is_refused_with_its_console(w4_fakes):
+    w4_fakes.consoles = [_W4_CONSOLE]
+    w4_fakes.flasher = [(1, OSError("the flasher did not start"))]
+    with pytest.raises(bench.Refused, match="OSError: the flasher did not start") as refused:
+        w4_fakes.over_the_bus()
+    assert type(refused.value) is bench.Refused
+    assert refused.value.consoles == [_W4_CONSOLE]
+
+
+_TIMEOUT = bench.TimeoutException("no answer")
+_UNEXPECTED = bench.UnexpectedResponseException(SimpleNamespace(service=None), "a late answer")
+
+
+@pytest.mark.parametrize("failed, error, paused, stalled", [
+    ("ecu_reset", _TIMEOUT, {"ecu_reset"}, True),
+    ("read_version", _UNEXPECTED, {"read_version"}, True),
+    # A stall in the step before the failed one: its late frames reach the failed step.
+    ("read_version", _TIMEOUT, {"wait_for_trial"}, True),
+    # The error of a stall with only the pauses the run makes itself: the bench's stop of node
+    # A (in every case), and the node's restart at the ECUReset, which ended before the second
+    # SYNC, before the trial's steps began.
+    ("ecu_reset", _TIMEOUT, set(), False),
+    ("wait_for_trial", _TIMEOUT, set(), False),
+    # A stall in a step before the one before the failed one, or beside an error no stall
+    # gives.
+    ("boot_info_after", _TIMEOUT, {"wait_for_trial"}, False),
+    ("ecu_reset", ValueError("not the error of a stall"), {"ecu_reset"}, False),
+], ids=["timeout-paused", "unexpected-paused", "paused-step-before", "only-the-stop-s-pause",
+        "only-the-restart-s-pause", "paused-earlier-step", "other-paused"])
+def test_a_w4_b_step_failed_by_a_stall_is_host_stalled_with_its_console(
+        w4_fakes, failed, error, paused, stalled):
+    w4_fakes.consoles = [_W4_CONSOLE]
+    w4_fakes.flasher = [(0, _committed())]
+    w4_fakes.client.errors = {failed: [error]}
+    w4_fakes.client.pauses = paused
+    with pytest.raises(bench.Refused) as refused:
+        w4_fakes.over_the_bus()
+    assert type(refused.value) is (bench.HostStalled if stalled else bench.Refused), refused.value
+    assert type(error).__name__ in str(refused.value)
+    assert (f"in its step {failed} " in str(refused.value)) is stalled
+    assert refused.value.consoles == [_W4_CONSOLE]
+    # The bridge had the pause of the bench's stop of node A, and after an ECUReset that of
+    # the node's restart: neither made a stall.
+    (bridge,) = w4_fakes.bridges
+    assert len(bridge.pauses) == 1 + (failed != "ecu_reset") + len(paused)
+
+
+def test_a_w4_run_that_committed_and_confirmed_gives_both_records(w4_fakes):
+    w4_fakes.consoles = [_W4_CONSOLE]
+    w4_fakes.flasher = [(0, _committed())]
+    record_a, record_b, facts = w4_fakes.bench.w4(1)
+    assert [[start["cause"] for start in power_on] for power_on in record_a["power_ons"]] == \
+        [["POWER_ON"]]
+    assert [[start["cause"] for start in power_on] for power_on in record_b["power_ons"]] == \
+        [["REQUESTED"]]
+    assert (record_a["node"]["image"], record_b["node"]["image"]) == ("node A", "node B")
+    assert record_b["node"]["mirror"] == {"start": 2}
+    # One power-on, two records: W4/B's boot record is the power-on's second start.
+    assert (record_b["first_start"], record_b["confirmed_by"]) == (2, "routine")
+    assert [(record["workload"], record["power_on"], record["start"], record["reset_cause"])
+            for record in bench.boot_records_of({"W4/A": {"runs": [record_a]},
+                                                 "W4/B": {"runs": [record_b]}})] == [
+        ("W4/A", 1, 1, "POWER_ON"), ("W4/B", 1, 2, "REQUESTED")]
+    assert facts["flasher"]["result"] == "committed"
+    assert (facts["trial"]["version_read"], facts["trial"]["confirmed_by"]) == ("2.0.0",
+                                                                                "routine")
+    assert "max_guest_silence_s" not in facts["bridge"]
+    # W4/B counts the frames after the second SYNC only: the tester's five requests after the
+    # ECUReset, of the six the guest delivered since node A's start (the fake's count).
+    assert facts["reception"] == {"W4/A": {"rx_delivered": 0, "frames_in_synced": 0},
+                                  "W4/B": {"rx_delivered": 6, "frames_in_synced": 5}}
+    assert w4_fakes.bench.repeated == []
+
+
+def test_a_w4_run_whose_trial_did_not_receive_every_frame_is_refused(w4_fakes, monkeypatch):
+    w4_fakes.consoles = [_W4_CONSOLE]
+    w4_fakes.flasher = [(0, _committed())]
+    monkeypatch.setattr(bench, "rx_delivered", lambda board, image, workdir: (
+        0 if image == "node A" else 4))
+    with pytest.raises(bench.Refused, match=re.escape(
+            "W4 did not exercise the paths it reports: W4/B: the guest delivered 4 frames of "
+            "the 5 the bridge took from the bus")):
+        w4_fakes.over_the_bus()
+
+
+@pytest.mark.parametrize("first", ["watchdog", "flasher-stall", "reset-leg-stall"])
+def test_a_w4_run_is_repeated_once_after_a_watchdog_start_or_a_stall(w4_fakes, first):
+    """Bench.w4() through attempt(): a run that a WATCHDOG start broke (its flasher failed with
+    a negative response, its console shows the start), or that a stall failed in the flasher or
+    in W4/B's steps, is repeated once; a second such run refuses W4."""
+    failed = {"watchdog": (2, _failed("NRC 0x72", nrc=0x72)),
+              "flasher-stall": (2, _failed("timeout: no answer within 1 s")),
+              "reset-leg-stall": (0, _committed())}[first]
+    stall = bench.TimeoutException("no answer to 11 01") if first == "reset-leg-stall" else None
+    console = _W4_WATCHDOG if first == "watchdog" else _W4_CONSOLE
+    # A stall of the host in the flasher and in the ECUReset of every run.
+    w4_fakes.flasher_pauses = True
+    w4_fakes.client.pauses = {"ecu_reset"}
+    w4_fakes.consoles = [console, _W4_CONSOLE]
+    w4_fakes.flasher = [failed, (0, _committed())]
+    w4_fakes.client.errors = {"ecu_reset": [stall]}
+    record_a, record_b, facts = w4_fakes.bench.w4(1)
+    assert len(w4_fakes.boards) == 2 and facts["flasher"]["result"] == "committed"
+    assert record_b["node"]["image"] == "node B"
+    (repeated,) = w4_fakes.bench.repeated
+    assert repeated == {"run": "W4 run 1",
+                        "starts": [start.cause for start in bench.parse_starts(console)],
+                        "files": str(w4_fakes.bench.root / "W4" / "run1")}
+
+    # Twice in a row: W4 is refused, with no third run.
+    w4_fakes.boards.clear()
+    w4_fakes.consoles = [console, console]
+    w4_fakes.flasher = [failed, failed]
+    w4_fakes.client.errors = {"ecu_reset": [stall, stall]}
+    with pytest.raises(bench.Refused, match="W4 run 2: "):
+        w4_fakes.bench.w4(2)
+    assert len(w4_fakes.boards) == 2 and len(w4_fakes.bench.repeated) == 2

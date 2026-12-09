@@ -1383,7 +1383,7 @@ newlib-nano) and run on QEMU's mps2-an385, as the target tests run them
 QEMU process is a power-on of the board, the bootloader is loaded at 0x0 and the images reach
 their slots only through the flash file, made by fcn_flash or, for the factory state, by
 `fcn_tools.flash.factory_state()` ([target.md](target.md) describes the target, its boot and
-what QEMU cannot show). Three workloads, each `--runs` times (default 5), each run on a new flash
+what QEMU cannot show). Four workloads, each `--runs` times (default 5), each run on a new flash
 file:
 
 - *W1*: node A in lib/boot's factory state, adopted by the bootloader, running `--seconds` of
@@ -1392,7 +1392,23 @@ file:
   5 s window and runs on to 8 s, so that a whole round of BMS_TaskStats follows the confirm's
   path; then a second power-on starts node B as the confirmed image;
 - *W3*: the test payload that faults (tests/cm3/payload) staged behind node A; it faults in each
-  of its 3 attempts, the bootloader rolls it back, and node A runs to 4 s.
+  of its 3 attempts, the bootloader rolls it back, and node A runs to 4 s;
+- *W4*: an update over the bus. Node A's UART1 is on a UDP CAN bus of its own through the
+  bridge (fcn_tools.canbridge), and the flasher downloads node 2.0.0 into slot B with
+  `--slow-link --no-reset`. Node A is measured after the download, check and commit (*W4/A*),
+  before a reset could paint its stacks again. The bench then asks for the ECUReset, reads the
+  trial's version and confirms it with the routine, and measures the trial (*W4/B*). Recorded,
+  none of them a time: the flasher's result, steps and NRCs, the bytes and blocks of the
+  download, the trial's boot information and who confirmed it, and the bridge's counters.
+
+W1 to W3 run without a bridge, so the deep paths of can_rx, diag and flash (reception, ISO-TP
+and UDS, a download and the slot writer) run in W4 only. A result is written only when every W4
+run exercised them: the flasher committed the whole image, one answered block per 1,024 bytes,
+with its check step ok; the trial read as 2.0.0 and ended CONFIRMED in slot B; and in each of
+W4's two starts the guest delivered at least the frames the bridge took from the bus for it.
+Otherwise the bench exits with status 1 and writes nothing. A W4 run that a stall of the host
+failed (in the flasher's step or in one of the bench's own steps after the reset) is repeated
+once, as a run with an unexpected WATCHDOG start is.
 
 At the end of each node run the bench stops the CPU over QMP and copies guest memory out
 (`memsave`), as [tools/fcn_tools/cm3node.py](../tools/fcn_tools/cm3node.py) reads it:
@@ -1418,13 +1434,21 @@ At the end of each node run the bench stops the CPU over QMP and copies guest me
   context save, which may not have landed at the deepest point. A margin below 0 is a finding,
   which the bench reports and does not hide: the result is written with it
   (`margins_below_zero`, which also takes the main stack's and the bootloader's) and the exit
-  status is 5, as updates' and power_loss's are for theirs, so that run_all.py stops there. can_rx, diag and flash are
-  marked "deep paths not exercised: no bus" in the result (see Not measured), and its
-  `not_exercised` member says why. The main stack, the counters and the bootloader's cases are
-  given per workload in the same way.
+  status is 5, as updates' and power_loss's are for theirs, so that run_all.py stops there. Each
+  task's `covered_by` names what W4's records covered (W4/A's download, check and commit, W4/B's
+  reset into the trial and its confirm), and the result's `not_exercised` member says what W1 to
+  W3 and W4 ran; no task carries a mark of what did not run. The main stack, the counters and the
+  bootloader's cases are given per workload in the same way.
 - *The main stack (MSP)*: main()'s peak before the scheduler, as the node recorded it, and the
   handlers' peak since the first task started, from the paint of the copied main stack (the
-  first task paints it again, [platform/cm3/cm3_stack.h](../platform/cm3/cm3_stack.h)).
+  first task paints it again, [platform/cm3/cm3_stack.h](../platform/cm3/cm3_stack.h)). Next to
+  them, `msp.model_static_chain_bytes`: GCC's count, not a measurement, of the deepest chain of
+  static frames from each of cm3_can.c's handlers through the functions of cm3_can.c and
+  lib/can's can_ctrl.c. The bench compiles the two objects again by the cm3 build's own compile
+  commands with `-fstack-usage -fcallgraph-info=su` into its work directory, and refuses (exit
+  status 4) if their code is not byte for byte the build's objects'. Calls out of the two
+  objects are listed and not counted, so a chain is the model's share of a handler's need, not
+  the whole of it.
 - *The node's counters*, those of plat_reset()'s "counts:" lines, copied out for the same reason
   as the stacks: the log ring's lines, dropped lines and bytes (expected 0) and its peak, the CAN
   stand-in's frames done, aborted and refused and the mirror's drops, and heap_4's free and
@@ -1485,8 +1509,9 @@ never a figure of the node.
 payloads the bench starts (the loop, and the payload that faults in W3) and fcn_flash. An Arm
 ELF cannot be run with `--version`, so `results.binary_build_id()` reads its build id from the
 bytes of its `fcn_build_id` symbol; the bench refuses (exit status 4) before it starts QEMU if
-one of them, or the bench script, is not the tree's, or if a raw payload it packs is not the
-loaded bytes of the ELF it checked. The reported build ids are every `build <id>` line the
+one of them, or the bench script, is not the tree's, if a raw payload it packs is not the
+loaded bytes of the ELF it checked, or if the model's two objects are not the code their
+compile commands make (above). The reported build ids are every `build <id>` line the
 consoles printed (the bootloader at every start, the node, and every start of a test payload,
 which logs "payload <kind>: build <id>"): W3's boot records and its trial peaks of the
 bootloader come from consoles tied to the tree as the node's are. The config records QEMU's and the toolchain's versions, the preset's flags,
@@ -1505,12 +1530,12 @@ bar); and each region's use as a share of its budget, with the bytes beside each
   stamps are dropped from every line the result keeps. Durations only pace a run (the guest
   seconds of W1, the waits for a console line).
 - Bus timing: the CAN stand-in models none.
-- A worst-case stack bound. A high-water mark is the deepest point these runs reached; the deep
+- A worst-case stack bound. A high-water mark is the deepest point these runs reached. The deep
   paths that need a bus (reception, ISO-TP and UDS, diagnostics, a download over UDS and the
-  flash task's slot writer) do not run, because these runs have no bridge, so the stand-in
-  receives nothing, and it makes the confirm's CAN conditions true by construction. The result
-  says so itself (`not_exercised`, and the mark on can_rx, diag and flash in `stacks`), and
-  target.png writes "(no bus)" under them.
+  flash task's slot writer) run in W4's one update, not in every path they could take. The
+  controller model acknowledges the node's frames and nothing disturbs the bus in W2 or W4, so
+  the confirm's CAN conditions hold as the model's verdict on an undisturbed bus; those confirms
+  prove the supervision part only (the result's `not_exercised`).
 - The fault handler's own stack, and power cuts on the target.
 - Anything about silicon: priority bits, VTOR enforcement, XIP while programming, UART baud.
 
@@ -1540,8 +1565,8 @@ dropped none (`counters.can`: `aborted`, `refused`, `mirror_dropped`). The regio
 130,816, a slot 63,980 of 1,048,320. QEMU ran a median of 1,944.6 guest instructions per
 microsecond of timer 0 (`summary.qemu`), QEMU's figure on that host, never the node's.
 
-**Command.** `python bench/target.py` (5 runs of W1 with 60 s of guest time, W2 and W3, and the
-loop; `--runs`, `--seconds`).
+**Command.** `python bench/target.py` (5 runs of W1 with 60 s of guest time, W2, W3 and W4, and
+the loop; `--runs`, `--seconds`).
 
 ## What the figures do not say
 

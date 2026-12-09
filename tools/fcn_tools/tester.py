@@ -55,13 +55,14 @@ if not __debug__:  # pragma: no cover - only under python -O
 
 __all__ = [
     "ANSWER_WAIT_S", "Answer", "BEYOND_S3_S", "BEYOND_TIMEOUT_S", "BLOCK_DATA",
-    "DATA_PAYLOAD_SIZE", "DATA_SIZE", "FLASHER_TIMEOUT_S", "MAX_BLOCK_LENGTH", "NODE_BS",
-    "NODE_RX_BUFFER", "NODE_STMIN", "NODE_TIMEOUT_S", "NRC_NAMES", "NodeEnded", "PADDING",
-    "Progress", "QUIET_S", "REQUEST_ID", "RESPONSE_ID", "RawLink", "S3_SERVER_S", "SERVICE_NAMES",
-    "SLOT_A", "SLOT_B", "START_WAIT_S", "STEPS", "Uds", "blocks", "check_counts", "check_table",
-    "download", "download_request", "erase_request", "flow_control", "hexbytes", "is_padded",
-    "location", "nrc_counts", "run_flasher", "segments", "show", "single_frame", "start_ready",
-    "steps_of", "used_bytes", "wait_until",
+    "DATA_PAYLOAD_SIZE", "DATA_SIZE", "FLASHER_TIMEOUT_S", "GUEST_SILENCE_S", "MAX_BLOCK_LENGTH",
+    "NODE_BS", "NODE_RX_BUFFER", "NODE_STMIN", "NODE_TIMEOUT_S", "NRC_NAMES", "NodeEnded",
+    "PADDING", "Progress", "QUIET_S", "REQUEST_ID", "RESPONSE_ID", "RawLink", "S3_SERVER_S",
+    "SERVICE_NAMES", "SLOT_A", "SLOT_B", "STALL_ERRORS", "START_WAIT_S", "STEPS", "Uds", "blocks",
+    "check_counts", "check_table", "download", "download_request", "erase_request",
+    "flow_control", "hexbytes", "host_stall", "is_padded", "location", "nrc_counts",
+    "run_flasher", "segments", "show", "single_frame", "start_ready", "steps_of", "used_bytes",
+    "wait_until",
 ]
 
 REQUEST_ID = diag.REQUEST_ID
@@ -524,6 +525,47 @@ def run_flasher(can_spec: str, image: Path | None, report: Path,
 def steps_of(report: dict) -> dict[str, dict]:
     """The steps of a flasher's report by name."""
     return {step["name"]: step for step in report["steps"]}
+
+
+#: The errors of a flasher step (its report's "error") that a stall of the host can cause: the
+#: words the flasher's run_step() writes for udsoncan's timeout and unexpected response, and
+#: can-isotp's blocking send that failed (the node's flow control not within N_Bs) or did not
+#: end (--slow-link's bound). A negative response, or an answer the sequence cannot use, is
+#: none.
+STALL_ERRORS = ("timeout", "unexpected response", "BlockingSendFailure", "BlockingSendTimeout")
+#: A pause of a bridged guest's bytes longer than this, after which the guest wrote again, is a
+#: stall of the host (fcn_tools.canbridge.Bridge.guest_silences()): host time, never a figure.
+#: A running node transmits its heartbeat every 10 ms of guest time (app.c), so a pause that
+#: long is no quiet node. Its restart at an ECUReset is a pause too: it counts only together
+#: with a failed step whose error a stall gives (STALL_ERRORS), as any pause does.
+GUEST_SILENCE_S = 0.3
+
+
+def host_stall(status: int, report: dict, started: float, ended: float,
+               bridge) -> list[tuple[float, float]]:
+    """The guest's silences that let a stall of the host explain a failure of the flasher that
+    ran on the bus of the bridge `bridge` (fcn_tools.canbridge.Bridge) from `started` to `ended`
+    (time.monotonic(), just before and just after) with exit status `status` and `report`; none
+    for a flasher that did not fail in a step, or failed otherwise. The harness of the target
+    tests (tests/target/conftest.py) and bench/target.py repeat such a run once: a wedged node
+    never resumes, so it is not repeated, nor is a link too slow for a wait with no pause of
+    the guest in it (a limit of the link, not the host's load).
+
+    The window is the failed step and the step before it, whose late frames reach the failed
+    one. A step's start in the report is seconds from the flasher's first request, which comes
+    after `started`: counted from `started`, the window begins no later than that step really
+    began, and ends when the flasher had ended."""
+    steps = report.get("steps", [])
+    failed = report.get("failed_step")
+    at = next((n for n in range(len(steps) - 1, -1, -1)
+               if steps[n]["name"] == failed and not steps[n]["ok"]), None)
+    if status != 2 or at is None:
+        return []
+    error = str(steps[at].get("error", ""))
+    if not any(word in error for word in STALL_ERRORS):
+        return []
+    begin = started + steps[max(at - 1, 0)]["start_s"]
+    return bridge.guest_silences(begin, ended, GUEST_SILENCE_S)
 
 
 #: How long a test waits for the first status frame of a node it started: a bound only.

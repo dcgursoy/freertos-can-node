@@ -591,9 +591,17 @@ model at the link's rate, slower than the bus carries them, so the wire queue ne
 The confirm of a trial needs CAN conditions (error active, no bus off, an acknowledged frame in
 every health period, [app/update.h](../app/update.h)); on a bus no other node disturbs (no fault, no
 other controller's errors) they hold as the model's verdict, so a confirm on the target proves the
-supervision part only. The bench's runs below have no bridge, so the deep stack paths of can_rx,
-diag and the flash task's slot writer do not run in them, which the results mark "deep paths not
-exercised: no bus".
+supervision part only. The bench's runs below, made before its W4, have no bridge, so the deep
+stack paths of can_rx, diag and the flash task's slot writer do not run in them, which the results
+mark "deep paths not exercised: no bus". bench/target.py's W4 now runs them: an update of node A
+over the bus with the flasher, measured in node A after the commit and in the trial after its
+confirm, and the bench writes no result unless that update committed the whole image, the trial
+ended CONFIRMED and each of the two starts put into its receive FIFO every frame the bridge took
+from the bus for it. Next to the main stack's peaks it gives the static chain of the model's
+handlers (`msp.model_static_chain_bytes`): GCC's `-fstack-usage` and call graph of the build's own
+cm3_can.c and can_ctrl.c, compiled again by the build's commands into the bench's work directory
+(their code checked byte for byte against the build's objects), so the simulator's share of the
+main stack is visible; calls out of those two files are not in it.
 
 ## The measured figures
 
@@ -823,8 +831,13 @@ leaves an armed timer alone did not change that measurably. Under load, runs of 
 against the time base and had watchdog starts, at rates a few runs could not tell apart. The
 self-test's contention phase waits for enough lines from timer 1's interrupt and gives the same hint
 when a loaded host holds it off to its cap. The bench does the same with a start after a WATCHDOG
-reset no workload causes: the run is repeated once and recorded (`repeated`), and a second one
-writes no result.
+reset no workload causes, and with a W4 run that a stall of the host failed by the same rule (its
+flasher's step, `tester.host_stall()`, or one of the bench's own steps after the reset, an error a
+stall gives with such a pause in that step or the one before it): the run is repeated once and
+recorded (`repeated`), and a second one writes no result. The pauses W4 makes itself count for none
+of its steps: the window of the bench's own steps opens only once the guest has written again after
+the bench stopped node A to measure it, and after the ECUReset only once the bridge has synced the
+node's restart.
 
 ## Deviations from the phase 7 plan
 
