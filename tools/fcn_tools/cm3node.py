@@ -4,9 +4,11 @@ lie in its ELF, what a copy of them out of the stopped guest says, and what its 
 Shared by the node scenarios (tests/target/test_node_cm3.py) and bench/target.py.
 
 TWO METHODS for a task's stack peak (docs/target.md, The measured figures):
-  A  the node's own: plat_stack_report() (platform/cm3/cm3_stack.c), the kernel's high-water mark
-     of each task, which app.c sends in BMS_TaskStats over the CAN controller, so in the UART1
-     mirror (task_stats_peaks()), and which plat_reset()'s report prints before a reset;
+  A  the node's own report: the kernel's high-water mark of one task, which app.c's health task
+     takes by plat_stack_task() (platform/cm3/cm3_stack.c; plat_stack_report() gives the same
+     figure for every task, and plat_reset()'s report prints it before a reset) and sends in
+     that task's BMS_TaskStats, so in uart1.bin and, with a bridge, on the bus
+     (task_stats_peaks(): the last frame of each task);
   B  the host's: each task's stack found in the ELF's symbol table (TASK_STACKS), copied out of
      the stopped guest (QMP memsave) and scanned for the kernel's 0xA5 paint (method_b()).
 B is read after A's last frame of a task and a high-water mark only grows, so A <= B; what the

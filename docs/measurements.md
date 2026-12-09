@@ -36,7 +36,7 @@ and a sentence of the bench's own where its figures say more or less than that.
 | [isotp_throughput](#isotp_throughput-the-transfer-rate-of-iso-tp-and-uds) | TransferData rate by block size, each block cut into the turns of both sides; the node's longest response; a labelled projection for 2048-byte blocks | idle bus but for the node's telemetry; SocketCAN and UDP | 10 block sizes of 64 blocks, 500 responses, per transport |
 | [updates](#updates-end-to-end-and-the-256-kib-image) | updates over the bus end to end, step by step; the download of an image whose payload is 256 KiB | SocketCAN and UDP; the 256 KiB image over SocketCAN | 50 updates over SocketCAN, 10 over UDP, 10 downloads of 256 KiB |
 | [power_loss](#power_loss-the-power-loss-campaign) | whether a cut of the supply in any flash operation of an update leaves a state the design does not allow, or a board that cannot boot and be updated again | the real programs, in 8 parallel workers | 1062 trials: every operation of each class cut 8, 4 or 33 times |
-| [target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) | on QEMU's Cortex-M3: task stack peaks by two methods and their margins, the main stack's and the bootloader's peaks, heap_4's minimum ever free (when the heap was set up), log drops, CAN counts, sizes against the memory budgets and lib/boot's objects compiled and linked, boot records; one labelled figure of QEMU itself; no time of the node | the node and bootloader of the cm3 build, QEMU without -icount | 5 runs of W1 (60 s of guest time), W2 (a trial that confirms) and W3 (a trial rolled back) |
+| [target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) | on QEMU's Cortex-M3: task stack peaks by two methods and their margins, the main stack's and the bootloader's peaks, heap_4's minimum ever free (when the heap was set up), log drops, CAN counts, sizes against the memory budgets and lib/boot's objects compiled and linked, boot records; an update over the bus and a bus-off in a trial, with the flasher's result, the update monitor and the bridge's counts; one labelled figure of QEMU itself; no time of the node | the node and bootloader of the cm3 build, QEMU without -icount; lib/can's controller model in the guest, its wire on UART1, in W4 and W5 on a UDP CAN bus through the bridge | 5 runs of W1 (60 s of guest time), W2 (a trial that confirms), W3 (a trial rolled back), W4 (an update over the bus) and W5 (a trial through an injected bus-off) |
 | [platform_timing](#platform_timing-the-host-mechanisms) | tick accuracy (the stock port and the locked tick), simulated interrupt latency, an interrupt storm | the platform self-test | 4 runs of 10 s and 2 storms of 5 s |
 
 ## How every bench works
@@ -601,12 +601,13 @@ The host stack depth, the maximum over every run (`stack_max`, `own_bytes` again
 2,072 against 2,048 in every condition, flash 3,368 of 4,096, and the other tasks 2,248 to 2,536
 of 4,096. These are host threads with x86-64 frames and the port's signal frames (above), not an
 overflow of the target. The target's, measured on the Cortex-M3 build in QEMU
-([results/target.json](../results/target.json), `stacks`: the deepest point seen in 15 runs of
-three workloads, not a bound), are all inside their stacks: flash 1,340 of 2,048 bytes, a margin
-of 644 bytes after the 64-byte reserve, then health 924 of 2,044, process 476, sensor and can_tx
-292, can_rx and diag 260, and IDLE 196 of 1,020. can_rx, diag and flash are marked "deep paths
-not exercised: no bus": these runs give the target no bus (no bridge), so their peaks are those
-of the paths that ran ([target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) below).
+([results/target.json](../results/target.json), `stacks`: the deepest point seen in 30 records
+of 25 runs, 5 of each of five workloads with W4's measured twice, not a bound), are all inside
+their stacks: flash 1,364 of 2,048 bytes, in W4's update over the bus, a margin of 620 bytes
+after the 64-byte reserve, then health 1,012 of 2,044, can_tx 740 (in W5's bus-off), diag 556,
+process 516, sensor 292, can_rx 260, and IDLE 196 of 1,020. No task is marked as not exercised:
+the deep paths of can_rx, diag and flash ran in W4, can_tx's bus-off in W5
+([target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) below).
 
 **Command.** `python bench/node_timing.py`; `--transport`, `--seconds`, `--downloads`,
 `--control-seconds`, `--flood-load` and `--sensor-seed` change the plan, and each is recorded in
@@ -1422,7 +1423,7 @@ Otherwise the bench exits with status 1 and writes nothing. A failing run is ref
 that name its workload ("W5 run 1: W5 did not exercise the paths it reports: ...", or W4's);
 the check of the whole result ("W4/W5 did not exercise the paths it reports") also refuses one
 without a W4 or a W5 run. The result's `limits` say what the bus of these runs is not: its
-timing is the model's in QEMU's real time, there is no bus load or flood, and the
+timing is the model's in QEMU's real time, the bus carries neither load nor flood, and the
 acknowledgement is modelled. A W4 run that a stall of the host failed (in the flasher's step or
 in one of the bench's own steps after the reset) is repeated once, as a run with an unexpected
 WATCHDOG start is.
@@ -1433,7 +1434,10 @@ At the end of each node run the bench stops the CPU over QMP and copies guest me
 - *Task stacks, two methods*, for the 7 tasks and IDLE. Method A is the node's own:
   plat_stack_task() ([platform/cm3/cm3_stack.c](../platform/cm3/cm3_stack.c)), the kernel's
   high-water mark of the frame's task, the figure plat_stack_report() gives for it, from the
-  last BMS_TaskStats of each task in the UART1 mirror.
+  last BMS_TaskStats of each task the node sent. Its frames go onto the controller model's wire,
+  UART1, and so in uart1.bin and, in W4 and W5, on the bus: QEMU's file of UART1 in W1 to W3,
+  the bridge's copy of what the guest wrote in W4 and W5 (W4/A's up to the stop before the
+  reset, W4/B's from the trial's start in the same file).
   The stack report that plat_reset() prints is not used, because it comes only before a reset
   and a run here ends in a power-off, as a run of the node does. Method B is the host's: each
   stack, found by its symbol in the node ELF, copied out and scanned for the kernel's 0xA5
@@ -1467,18 +1471,22 @@ At the end of each node run the bench stops the CPU over QMP and copies guest me
   status 4) if their code is not byte for byte the build's objects'. Calls out of the two
   objects are listed and not counted, so a chain is the model's share of a handler's need, not
   the whole of it.
-- *The node's counters*, those of plat_reset()'s "counts:" lines, copied out for the same reason
-  as the stacks: the log ring's lines, dropped lines and bytes (expected 0) and its peak, the CAN
-  stand-in's frames done, aborted and refused and the mirror's drops, and heap_4's free and
-  minimum ever free bytes. heap_4 sets its heap up at the first pvPortMalloc(); a run in which
-  it was never set up reads 0 for both, and heap_4 then has no minimum ever free to report:
-  `counters.heap` keeps the readings as they were, says which runs set the heap up
-  (`set_up`, `set_up_in_runs`) and gives `minimum_ever_free_bytes` over those runs only, null
-  when none did. The summary gives `heap_set_up_in_runs`, and `heap_minimum_ever_free` (heap_4's
-  own reading, the smallest over the runs that set the heap up) only when one did; no figure
-  stands in for it.
+- *The node's counters*, those of plat_reset()'s "counts:" and "can model:" lines, copied out for
+  the same reason as the stacks: the log ring's lines, dropped lines and bytes (expected 0) and its
+  peak; the CAN driver's frames done, aborted and refused and the transmit ring's drops on the wire
+  (`counters.can`: `done`, `aborted`, `refused`, and `wire_tx_dropped`, which is cm3_can_stats_t's
+  `mirror_dropped`); the controller model's transmitted frames and failed transmission attempts
+  (`model_tx_frames`, `tx_attempts_failed`); and heap_4's free and minimum ever free bytes. The
+  receive side's counts are W4's, under `w4` (each start's `rx_delivered` against the bridge's
+  `frames_in_synced`), and the bus-off's W5's, under `w5`. heap_4 sets its heap up at the first
+  pvPortMalloc(); a run in which it was never set up reads 0 for both, and heap_4 then has no
+  minimum ever free to report: `counters.heap` keeps the readings as they were, says which runs set
+  the heap up (`set_up`, `set_up_in_runs`) and gives `minimum_ever_free_bytes` over those runs only,
+  null when none did. The summary gives `heap_set_up_in_runs`, and `heap_minimum_ever_free`
+  (heap_4's own reading, the smallest over the runs that set the heap up) only when one did; no
+  figure stands in for it.
 
-From the consoles and the mirror, for every start: the bootloader's own stack peak ("stack peak
+From the consoles and uart1.bin, for every start: the bootloader's own stack peak ("stack peak
 n of 8192 bytes"), put in one case by its select line (factory adopt, confirmed, trial,
 rollback); and the boot record: the reset cause, the select line, the image's hand-off as the
 image logged it (slot, mode, attempt, image, event) and its VTOR at entry, with the BMS_BootInfo
@@ -1531,15 +1539,19 @@ one of them, or the bench script, is not the tree's, if a raw payload it packs i
 loaded bytes of the ELF it checked, or if the model's two objects are not the code their
 compile commands make (above). The reported build ids are every `build <id>` line the
 consoles printed (the bootloader at every start, the node, and every start of a test payload,
-which logs "payload <kind>: build <id>"): W3's boot records and its trial peaks of the
-bootloader come from consoles tied to the tree as the node's are. The config records QEMU's and the toolchain's versions, the preset's flags,
-newlib-nano and "icount off". Unless `--no-build`, the bench first runs
-`scripts/build.sh cm3 release` (the cm3 programs and fcn_flash).
+which logs "payload <kind>: build <id>"): W3's boot records and its trial peaks of the bootloader
+come from consoles tied to the tree as the node's are. The config records QEMU's and the toolchain's
+versions, the preset's flags, newlib-nano and "icount off". Unless `--no-build`, the bench first
+runs `scripts/build.sh cm3 release` (the cm3 programs and fcn_flash).
 
 **The plot.** target.png has two charts in bytes and shares, none of them a time: per task, the
-configured stack, the maximum peak over all runs by each method, a dashed line 64 B below the
-configured top (the margin is the gap from the higher peak up to it, and is written above each
-bar); and each region's use as a share of its budget, with the bytes beside each bar.
+configured stack, the maximum peak over all runs by each method (labelled "peak, method A (the
+node's own report), max over runs" and "peak, method B (0xA5 paint scanned by the host), max
+over runs"), a dashed line 64 B below the configured top (the margin is the gap from the higher
+peak up to it, and is written above each bar); and each region's use as a share of its budget,
+with the bytes beside each bar. A task whose deep paths did not run would carry a note under its
+name; in a result the bench writes, which needs W4 and W5 to have exercised them, none does. The
+footnote names the records the maxima are over: 5 runs each of W1, W2, W3, W4/A, W4/B and W5.
 
 **Not measured.**
 
@@ -1547,14 +1559,26 @@ bar); and each region's use as a share of its budget, with the bytes beside each
   a QEMU artefact and is left out), no WCET, latency, boot or flash duration; the console's time
   stamps are dropped from every line the result keeps. Durations only pace a run (the guest
   seconds of W1, the waits for a console line).
-- Bus timing: the CAN stand-in models none.
+- Bus timing: the model's, in QEMU's real time; no figure. lib/can's controller model gives
+  every frame its time at 500 kbit/s in guest time, which follows the host's clock without
+  -icount, and the link to the bridge carries frames at a rate set by QEMU and the host. A
+  late wake-up of the model, which it resynchronises and counts (`late_resyncs`, plat_reset()'s
+  "can model:" line), grows with ordinary TIMER1 latency in QEMU even on a quiet host, so it
+  does not indicate a stall; the target's result does not carry it. The result's `limits` say
+  so, with "no bus load or flood on the target" and "acknowledgement is modelled, as on the
+  host".
 - A worst-case stack bound. A high-water mark is the deepest point these runs reached. The deep
   paths that need a bus (reception, ISO-TP and UDS, diagnostics, a download over UDS and the
-  flash task's slot writer) run in W4's one update, not in every path they could take. The
-  controller model acknowledges the node's frames and nothing disturbs the bus in W2 or W4, so
-  the confirm's CAN conditions hold as the model's verdict on an undisturbed bus; those confirms
-  prove the supervision part only, and W5's injected bus-off the bus-off condition (the
-  result's `not_exercised`).
+  flash task's slot writer) run in W4's update, one per run, not in every path they could take,
+  and the frames of the bus reach the node at the link's rate, not the bus's
+  ([target.md](target.md#what-qemu-cannot-show)).
+- The confirm's CAN conditions made false, other than by W5's bus-off. The controller model
+  acknowledges the node's frames, as no peer on a UDP bus can, and nothing disturbs the bus in W2 or
+  W4, so the trial's CAN conditions (error active, without a bus-off, acknowledged frames) hold
+  there as the model's verdict on an undisturbed bus, and those confirms prove the supervision part
+  only; W5's injected bus-off shows the bus-off condition evaluated (the result's `not_exercised`).
+  The trial under an unacknowledged bus is a test, not a workload (tests/target/test_update_cm3.py,
+  `test_a_trial_nobody_acknowledges_does_not_confirm_until_heard`).
 - The fault handler's own stack, and power cuts on the target.
 - Anything about silicon: priority bits, VTOR enforcement, XIP while programming, UART baud.
 
@@ -1564,25 +1588,65 @@ stall of about 0.4 s lets the node's 500 ms watchdog expire, as the target tests
 run is repeated once and recorded (`repeated`); a second one writes no result.
 
 **Results.** The final run is [results/target.json](../results/target.json), drawn in
-[results/target.png](../results/target.png), from the committed tree 10be65f (`build.tree`)
-with the defaults (`config.runs` 5) and nothing repeated (`repeated` empty);
-[target.md](target.md#the-measured-figures) has every figure with its member. In short: methods A
-and B agreed exactly in every run (`summary.method_b_minus_a_min` and `_max`, 0), and every stack
-peak's spread within a workload was 0 (`stacks.<task>.peak_[ab]_bytes.by_workload.<W>.spread`,
-and so were the main stack's and the bootloader's cases'). Of the counters, only the CAN
-stand-in's frames done differ between the runs of a workload (`counters.can.done`, spreads 13, 8
-and 17 in W1, W2 and W3). No margin is below 0 (`margins_below_zero` empty); the smallest is the
-flash task's, 644 bytes, its peak 1,340 of 2,048 reached in W2's confirm
-(`summary.smallest_task_margin`), and can_rx, diag and flash carry the mark "deep paths not
-exercised: no bus". The main stack, 4,096 bytes, peaked at 832 in main() before the scheduler and
-at 224 in the handlers (`summary.msp_main_before_scheduler_peak`, `msp_handler_peak`), the
-bootloader's 8,192 at 1,376 (`summary.bootloader_peak`). heap_4 was never set up in any run
-(`summary.heap_set_up_in_runs` 0), so there is no heap figure. The log ring dropped nothing
-(`summary.log_dropped_lines` 0), and the CAN stand-in aborted and refused no frame and its mirror
-dropped none (`counters.can`: `aborted`, `refused`, `mirror_dropped`). The regions
-(`regions`): BOOT 22,788 of 65,536 bytes, RAM 11,384 (the bootloader) and 65,096 (each node) of
-130,816, a slot 63,980 of 1,048,320. QEMU ran a median of 1,944.6 guest instructions per
-microsecond of timer 0 (`summary.qemu`), QEMU's figure on that host, never the node's.
+[results/target.png](../results/target.png), from the committed tree 5694d61 (`build.tree`;
+results committed as 42d201c) with the defaults (`config.runs` 5), at a 1-minute load average
+of 0.49 (`provenance.host.load_average_at_start`, `loaded` false). One run was repeated: W5's
+fourth, after a WATCHDOG start that no workload causes, taken for the host's load; its repeat
+passed (`repeated`). [target.md](target.md#the-measured-figures) has every figure with its
+member. In short:
+
+- *Stacks.* Methods A and B differed by 0 to 64 bytes (`summary.method_b_minus_a_min` and
+  `_max`), the 64 in one record, health's in W4/B's fifth run (`stacks.health.b_minus_a_bytes`),
+  at the bound the bench allows; in every other record they agreed exactly. No margin is below 0
+  (`margins_below_zero` empty); the smallest is the flash task's, 620 bytes, its peak 1,364 of
+  2,048 reached in W4/A and W4/B (`summary.smallest_task_margin`, `stacks.flash.peak_b_bytes`;
+  1,340 in W2 and W5, 1,020 in W1 and W3). Per task the largest peak (`summary.task_peak_max`)
+  and its margin (`summary.task_margin`): health 1,012 and 968 (method A's largest 980), can_tx
+  740 and 1,240 (740 only in W5, 292 in every other workload), diag 556 and 1,428 (500 in W4/A,
+  556 in W4/B, 260 to 276 in W1 to W3 and W5), process 516 and 1,464, sensor 292 and 1,688,
+  can_rx 260 and 1,720, IDLE 196 and 760. No task carries a not-exercised mark; each one's
+  `covered_by` names W4/A's, W4/B's and W5's records. Within a workload the peaks spread by 0
+  bytes, except process (16 in W4/A), health (32 in W4/A; in W4/B 0 by method A, 64 by B) and
+  diag (16 in W1 and W3, 8 in W4/A, 64 in W4/B)
+  (`stacks.<task>.peak_[ab]_bytes.by_workload.<W>.spread`).
+- *The main stack*, 4,096 bytes: 936 in main() before the scheduler, in W5's fifth run (840 in
+  every other run, `summary.msp_main_before_scheduler_peak`,
+  `msp.main_before_scheduler_peak_bytes`), and 744 in the handlers (`summary.msp_handler_peak`);
+  a margin of 3,096 after the 64-byte reserve, from main()'s 936, the higher of the two
+  (`summary.msp_margin`). Per workload the handlers' peak was 600 (W1, W2, W3), 744 (W4/A), 680
+  (W4/B) and 704 (W5) (`msp.by_workload`), against 224 in W1 to W3 of the result before the
+  controller model ran in the guest (`msp.pre_m8_handler_peak`, tree 10be65f). GCC's count of
+  the model's static chain is 648 bytes from UART1_RX_Handler, 536 from TIMER1_Handler and 528
+  from IRQ31_Handler (`msp.model_static_chain_bytes`), a count, not a measurement. The
+  bootloader's 8,192 peaked at 1,376 (factory adopt and rollback) and 1,212 (confirmed and
+  trial) (`summary.bootloader_peak`).
+- *W4*, in each of its 5 runs (`w4.runs`): the flasher's result "committed", 72,288 bytes in 71
+  blocks of 1,024 data bytes, all 71 answered, no NRC; the trial read as 2.0.0, confirmed by the
+  routine, CONFIRMED in slot B. The guest delivered every frame the bridge took from the bus for
+  it, 10,389 in W4/A and 8 in W4/B (`reception`: `rx_delivered` against `frames_in_synced`), and
+  the bridge counted no transport overflow, no frame dropped offline, no bad link block and no
+  overflow of its bus socket (`bridge`).
+- *W5*, in each of its 5 runs (`w5.runs`): the guest carried out the injection ("tx_errors" 32);
+  the update monitor ended CONFIRMED with `bus_off_periods` 1, `unacked_periods` 1,
+  `not_active_periods` 1, `window_restarts` 0 and `requested_period` 51 against
+  `periods_needed` 50; can.status gave `bus_off` 1, state active, TEC and REC 0.
+- *Counters.* heap_4 was never set up in any run (`summary.heap_set_up_in_runs` 0), so there is no
+  heap figure. The log ring dropped nothing (`summary.log_dropped_lines` 0) and peaked at 143
+  bytes (`summary.log_ring_peak`). The driver refused no frame and the wire's transmit ring
+  dropped none (`counters.can`: `refused`, `wire_tx_dropped`); it aborted frames only in W5, 3
+  to 6 per run (`aborted`), whose 32 failed attempts are the injection's (`tx_attempts_failed`,
+  0 in every other workload). The frames done differ between the runs of a workload, as a run's
+  frames depend on the host (`counters.can.done`, spreads 15, 11, 13, 5,720, 62 and 17 in W1,
+  W2, W3, W4/A, W4/B and W5; W4/A's count follows how much guest time its download over the link
+  took, which the host decides).
+- *Regions* (`regions`): BOOT 22,788 of 65,536 bytes, RAM 11,384 (the bootloader) and 88,032
+  (each node) of 130,816, a slot 72,032 of 1,048,320.
+- *QEMU* ran a median of 1,472.5 guest instructions per microsecond of timer 0 (`summary.qemu`;
+  1,155.4 to 2,114.9 over the 25 loops, `qemu.instructions_per_virtual_us`), QEMU's figure on
+  that host, never the node's.
+
+The run took 635 s of host time, its build step included (the bench's last line, "bench run
+time 635 s (host)"; a time, so in no member of the result).
 
 **Command.** `python bench/target.py` (5 runs of W1 with 60 s of guest time, W2, W3, W4 and W5,
 and the loop; `--runs`, `--seconds`).
@@ -1594,7 +1658,7 @@ and the loop; `--runs`, `--seconds`).
   instead is the host run time per task, from FreeRTOS's run-time statistics and the node's trace
   (node_timing), which says nothing about a Cortex-M3. Phase 7 builds the node for a Cortex-M3
   under QEMU, which is not cycle-accurate either: without -icount it runs as fast as the host
-  lets it, a median of 1,944.6 guest instructions per microsecond of timer 0 in the final run,
+  lets it, a median of 1,472.5 guest instructions per microsecond of timer 0 in the final run,
   where a 25 MHz Cortex-M3 retires at most 25 (`summary.qemu` in
   [results/target.json](../results/target.json), QEMU's speed on that host and never the node's;
   [target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu)). -icount does not mend
@@ -1615,11 +1679,10 @@ and the loop; `--runs`, `--seconds`).
   downloads on both transports, and one health job in the UDP downloads, each less than a tick
   early, and none on the idle bus. The platform's long-run tick period (platform_timing) is not
   affected.
-- **Host stacks are not target stacks** (node_timing), and the target's are the deepest points
-  its runs reached, not bounds, with the paths a bus would drive not run (target),
-  **the recovery sequence is the model's**
-  (bus_off), **the 2048-byte block is a projection** (isotp_throughput), and **the power-loss
-  counts hold under lib/flash's tear model** (power_loss).
+- **Host stacks are not target stacks** (node_timing), and the target's are the deepest points its
+  runs reached, not bounds, the bus's paths reached by one update and one bus-off per run (target),
+  **the recovery sequence is the model's** (bus_off), **the 2048-byte block is a projection**
+  (isotp_throughput), and **the power-loss counts hold under lib/flash's tear model** (power_loss).
 - **A failure can be the host's; a success is the node's.** A stall of the host past the node's
   watchdog (500 ms) or a protocol timer (ISO-TP, 1 s) resets the node or ends an exchange, and
   the update or trial fails: updates and power_loss count and keep it (exit status 5), the other
@@ -1659,12 +1722,13 @@ provenance names a commit and no other work shares the host:
    platform_timing, the measurement of the host mechanisms the others rest on, closes the run.
 3. Commit results/ with a message naming the commit the results were measured on.
 
-[bench/README.md](../bench/README.md) gives each bench's expected duration, measured in the
-verification's rehearsal and extrapolated to the default.
+[bench/README.md](../bench/README.md) gives each bench's expected duration: phase 6's seven
+measured in the verification's rehearsal and extrapolated to the default, target's from its
+final run.
 
 The final runs of phase 6's seven benches followed this procedure on commit 529f1de with a clean
-tree, on 2026-11-28 EST, before target existed (its result is from the committed tree 10be65f, as
-[target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu) says), with the laptop on AC
+tree, on 2026-11-28 EST, before target existed (its result is from the tree 5694d61, committed as
+42d201c: [target](#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu)), with the laptop on AC
 power the whole time (Windows' PowerLineStatus Online, logged every minute), each bench started
 by bench/run_all.py with `--only` or `--from` in the order above, target left out;
 results/ was committed as 8daa82c, whose message names 529f1de. run_all's own summary, each

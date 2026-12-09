@@ -77,12 +77,15 @@ against its 2048 in all eight: host depths with x86-64 frames and the port's sig
 an overflow of the target. On the target, the Cortex-M3 build in QEMU, 512 words are 2,048
 bytes (2,044 or 2,048 usable, as the port aligns the top down to 8), and the kernel's
 high-water marks (`stacks` in [results/target.json](../results/target.json), the deepest point
-seen in 15 runs of three workloads, not a bound) leave every task a margin: the flash task's
-1,340 bytes are the deepest, a margin of 644 bytes after a 64-byte reserve, in the confirm of a
-trial; then health 924 of 2,044 bytes, process 476, sensor and can_tx 292, can_rx and diag 260,
-and the idle task 196 of its 1,020. can_rx, diag and flash are marked "deep paths not
-exercised: no bus": these runs give the target no bus (no bridge), so no frame was received, no
-diagnostic request served and no download written, and their peaks are those of the paths that ran
+seen in 30 records of 25 runs of five workloads, not a bound) leave every task a margin: the
+flash task's 1,364 bytes are the deepest, a margin of 620 bytes after a 64-byte reserve, in an
+update over the bus, after its download, check and commit and in the trial that followed; then
+health 1,012 of 2,044 bytes, can_tx 740 (through a bus-off and its recovery), diag 556, process
+516, sensor 292, can_rx 260, and the idle task 196 of its 1,020. The Cortex-M3 node's CAN
+controller is lib/can's model, the host's, run in the guest's interrupts with its wire on UART1,
+and in the update and the bus-off a bridge puts that wire on a UDP CAN bus: in the update frames
+were received, diagnostic requests served and a download written, and in the bus-off can_tx went
+through the hold-off and the restart; no task is marked as not exercised
 ([target.md](target.md#the-measured-figures)).
 
 **Why the flash task is the lowest.** A flash operation is synchronous and slow: the driver of a
@@ -430,7 +433,7 @@ a Cortex-M3. The final run's figures per task, transport and condition are in
 [results/node_timing.json](../results/node_timing.json) (`cpu.tasks`), host figures next to the
 design budgets, not in their place. Phase 7 builds the node for a Cortex-M3 under QEMU, which
 is not cycle-accurate either, so the budgets stay design figures there too. QEMU runs it without
--icount, as fast as the host lets it: in the final run it executed a median of 1,944.6 guest
+-icount, as fast as the host lets it: in the final run it executed a median of 1,472.5 guest
 instructions per microsecond of the board's timer, where a 25 MHz Cortex-M3 retires at most 25
 (`summary.qemu` in [results/target.json](../results/target.json), a figure of QEMU on that host,
 never of the node). -icount would not help: with sleep=off SysTick ran at half the rate of timer 0

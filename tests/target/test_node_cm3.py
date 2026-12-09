@@ -23,8 +23,9 @@ judged as the system tests judge it on the host, offline.
   - The test payload that faults, staged behind node A, is rolled back after its three
     attempts, and node A reports the hand-off ROLLBACK.
 
-STACKS. Method A is the node's own report: plat_stack_report() (cm3_stack.c, the kernel's
-high-water mark of each task), sent in BMS_TaskStats. Method B is the host's: each task's stack
+STACKS. Method A is the node's own report, BMS_TaskStats: the kernel's high-water mark of each
+task, taken by plat_stack_task() (cm3_stack.c; the figure plat_stack_report() gives) and read here
+from the last frame of each task in uart1.bin. Method B is the host's: each task's stack
 is found in the node ELF's symbol table, copied out of the stopped guest and scanned for the
 kernel's 0xA5 paint. B is read after A's last frame of each task (up to one round of TaskStats,
 8 x 200 ms, later), and a high-water mark only grows, so A <= B; they must agree within
