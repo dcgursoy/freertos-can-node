@@ -58,6 +58,9 @@ def test_every_word_is_read_by_its_name(tmp_path):
     # (cm3_can.h's order).
     assert (stats["model_rx_frames"], stats["wire_overruns"], stats["rx_lost_fault"],
             stats["link_rx_delivered"]) == (32, 33, 34, 35)
+    # The simulation's counts and the model's bus-off count, appended after those (cm3_can.h's
+    # order).
+    assert (stats["sim_applied"], stats["sim_refused"], stats["bus_off_events"]) == (36, 37, 38)
     assert not (tmp_path / "scratch.bin").exists()
 
 

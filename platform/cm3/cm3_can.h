@@ -34,23 +34,24 @@
  *  eof_ns its end of frame on the modelled bus.
  *
  * THE PASS. Every entry point of the model runs at CM3_PRIO_CAN and ends in one pass, at
- * plat_time_ns(): IRQ 31, pended through ISPR0 by plat_can_tx(), plat_can_abort_tx() and
- * plat_can_request_restart() (no device drives IRQ 31 on the AN385, cm3_regs.h), TIMER1
- * (IRQ 9), a one-shot, and UART1's receive interrupt (IRQ 2) once it has handed the model the
- * frames it read. A pass, in posix_can.c's order: (1) a pending abort; (2) a pending restart;
- * (4) the mailboxes loaded since the last pass into the model, in load order, at the pass's time
- * (the model's time never goes back); (5) the model's actions due now: TX_COMPLETE becomes the
- * mirror's packet and TX_DONE, RX_DELIVER a frame in the receive FIFO, STATE_CHANGED a STATE
- * event (posix_can.c's rule, THE CONTRACT), TX_ABORTED its event; (6) the status
- * plat_can_get_status() reads is published; then the next ONLINE, if one is due (THE EPOCH);
- * (7) TIMER1 is armed for the earliest time one of its users needs a pass, the model's
- * can_ctrl_next_wakeup() and, while no SYNC has come, the next ONLINE, never more than 50 ms
- * ahead, unless it is armed for no later already (that expiry comes first); (8) if events were
- * pushed or frames delivered, the driver's ISR is called with PLAT_CAN_IRQ_EVENT,
- * PLAT_CAN_IRQ_RX or both (rx_irqs counts the calls with PLAT_CAN_IRQ_RX), and the pass yields if
- * it woke a task. (Step 3, the simulation's commands, is not there yet.) The events go into a
- * FIFO of PLAT_CAN_EVENT_FIFO_DEPTH (64) entries, lib/ring's single-producer single-consumer
- * ring, which never refuses an outcome (at most 8 are outstanding).
+ * plat_time_ns(): IRQ 31, pended through ISPR0 by plat_can_tx(), plat_can_abort_tx(),
+ * plat_can_request_restart() and cm3_can_sim() (no device drives IRQ 31 on the AN385, cm3_regs.h),
+ * TIMER1 (IRQ 9), a one-shot, and UART1's receive interrupt (IRQ 2) once it has handed the model
+ * the frames it read or queued a SIM. A pass, in posix_can.c's order: (1) a pending abort; (2) a
+ * pending restart; (3) the simulation commands queued since the last pass (THE SIMULATION), at the
+ * pass's time; (4) the mailboxes loaded since the last pass into the model, in load order, at the
+ * pass's time (the model's time never goes back); (5) the model's actions due now: TX_COMPLETE
+ * becomes the mirror's packet and TX_DONE, RX_DELIVER a frame in the receive FIFO, STATE_CHANGED a
+ * STATE event (posix_can.c's rule, THE CONTRACT), TX_ABORTED its event; (6) the status
+ * plat_can_get_status() reads is published; then the SIM_DONEs of step 3's commands, and the next
+ * ONLINE, if one is due (THE EPOCH); (7) TIMER1 is armed for the earliest time one of its users
+ * needs a pass, the model's can_ctrl_next_wakeup() and, while no SYNC has come, the next ONLINE,
+ * never more than 50 ms ahead, unless it is armed for no later already (that expiry comes first);
+ * (8) if events were pushed or frames delivered, the driver's ISR is called with
+ * PLAT_CAN_IRQ_EVENT, PLAT_CAN_IRQ_RX or both (rx_irqs counts the calls with PLAT_CAN_IRQ_RX), and
+ * the pass yields if it woke a task. The events go into a FIFO of PLAT_CAN_EVENT_FIFO_DEPTH (64)
+ * entries, lib/ring's single-producer single-consumer ring, which never refuses an outcome (at most
+ * 8 are outstanding).
  *
  * THE MIRROR. Every frame completed with TX_DONE, the frames the bus carried, is written to
  * UART1 as one packet, so that the node's telemetry can be decoded offline with dbc/fcn.dbc and
@@ -119,11 +120,40 @@
  * frame), about four times the fastest the link was measured at (32 kB/s, M8's design stage),
  * so in the tests it never fills (wire_overruns is asserted 0); nor does the receive FIFO (its
  * 512 entries hold more than the 500 frames of the largest burst a test writes), so
- * rx_fifo_overruns stays unexercised on the target. A SIM is only counted.
+ * rx_fifo_overruns stays unexercised on the target. A SIM goes to THE SIMULATION.
+ *
+ * THE SIMULATION. A SIM (cm3_link.h) controls the bus and the controller's silicon as the host
+ * node's simulation control does (platform/posix/posix_can.c, can.status, can.fault and
+ * can.inject): the bridge's sim port turns those commands into SIMs. lib/ and app/ can neither
+ * send nor see one; a product's link would not have them. UART1's receive interrupt queues each
+ * SIM the gate delivers (CM3_CAN_SIM_QUEUE of them, and the interrupt then ends in a pass), and
+ * cm3_can_sim() queues one from a task. Step 3 of the pass carries them out in order, at the
+ * pass's time: CM3_LINK_SIM_STATUS changes nothing; CM3_LINK_SIM_FAULT sets the bus fault
+ * (can_ctrl_set_fault(), arg 0 to 3); CM3_LINK_SIM_INJECT_TX and _RX destroy the next arg
+ * transmission attempts or received frames (can_ctrl_inject_tx_errors(), _rx_errors(), arg at
+ * least 1, as the host refuses 0). Anything else is refused, and so is a SIM that finds the
+ * queue full (answered at once by the receive interrupt). Each is answered with a SIM_DONE, after
+ * step 6, so that it shows the controller after the pass: its id and op, ok 1 (carried out) or
+ * 0 (refused), the model's state, the fault as last set, TEC and REC, then 12 counts cut to 32
+ * bits: the model's tx_frames, tx_attempts_failed, tx_aborted, rx_frames, rx_errors,
+ * rx_lost_fault, wire_overruns, bus_off_events and late_resyncs, and the driver's
+ * rx_fifo_overruns, link_bad and rx_before_sync. The node reacts to what follows through its
+ * driver, as it would to a real bus (STATE events, TX_DONE withheld, bus off). posix_can.c takes
+ * its commands before the driver's requests in a pass; here they come after the abort and the
+ * restart, which only changes which of two requests of the same pass comes first. A FRAME_IN goes
+ * to the model as soon as its packet ends, a SIM at the pass that ends the receive interrupt's
+ * entry, so within one entry a frame can overtake an earlier SIM. Under QEMU an entry reads few
+ * bytes (its UART takes the next byte from its character device only once the guest has read
+ * one, cm3_regs.h), so the order holds packet by packet as QEMU delivers them. For the same
+ * reason a SIM of the link does not find the queue full: every entry that queued one ends in a
+ * pass, which empties it, and a full queue needs 9 SIMs, 90 bytes, read in one entry. That
+ * refusal is defensive and unexercised on the target; the queue's bound is tested through
+ * cm3_can_sim() (tests/cm3/can_selftest.c).
  */
 #ifndef FCN_CM3_CAN_H
 #define FCN_CM3_CAN_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "cm3_link.h"
@@ -187,7 +217,14 @@ typedef struct {
                                        fault or to bus off */
     uint32_t link_rx_delivered;   /**< of rx_delivered, the frames delivered by the pass of UART1's
                                        receive interrupt (THE LINK'S RECEIVE SIDE) */
+    uint32_t sim_applied;         /**< simulation commands carried out (THE SIMULATION) */
+    uint32_t sim_refused;         /**< simulation commands refused: unknown, out of range, or a
+                                       SIM of the link with no room in the queue */
+    uint32_t bus_off_events;      /**< the model's bus_off_events: times the node went bus off */
 } cm3_can_stats_t;
+
+/** Simulation commands one pass can take: those queued between two passes (THE SIMULATION). */
+#define CM3_CAN_SIM_QUEUE 8U
 
 /** The time between two ONLINEs while no SYNC has come (THE EPOCH). */
 #define CM3_CAN_ONLINE_REPEAT_MS 200U
@@ -206,6 +243,14 @@ void cm3_can_stats(cm3_can_stats_t *out);
  *  both. With every interrupt masked only (plat_reset()'s report): the transmit interrupt must
  *  not run meanwhile, as it is the ring's other consumer. */
 void cm3_can_flush_bounded(void);
+
+/** A simulation command (THE SIMULATION) from a task, for a test program that has no link:
+ *  `op` is one of CM3_LINK_SIM_*, `arg` its argument. It is carried out, or refused, by the next
+ *  pass, which answers it on UART1 with a SIM_DONE whose id counts the calls that queued a
+ *  command, from 0 (modulo 256), and counts it in sim_applied or sim_refused. False, and nothing
+ *  queued, answered or counted, if the queue is full. Not used by the node: its commands come
+ *  over the link. */
+bool cm3_can_sim(uint8_t op, uint32_t arg);
 
 /** IRQ 31, the controller's interrupt for the task side's requests (THE PASS). */
 void IRQ31_Handler(void);

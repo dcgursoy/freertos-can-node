@@ -40,7 +40,9 @@ some of them delivered by the receive interrupt's own pass (link_rx_delivered, w
 pass counts: without it the other entry points' passes would deliver every frame, later); the
 driver's ISR called for the frames (rx_irqs) at least once and at most once per frame. The
 frames delivered go to the application as from a bus; one of them is a ping, answered with a
-pong that the reader takes.
+pong that the reader takes. The last test writes SIMs, the simulation's commands, among frames:
+each is carried out or refused, packet by packet as QEMU delivers them, and answered with a
+SIM_DONE, which the reader takes too.
 
 QEMU runs without -icount: no time here is a figure, and a wait is for an outcome, with a
 timeout far above what it needs. The console, uart1.bin and QEMU's log are in the artifacts
@@ -87,6 +89,9 @@ STALE_FRAMES = 20
 #: 22 FD 00 requests timed one after another over the bus: enough for a distribution of the
 #: link's round trip on the host that runs the test, which is printed and never asserted.
 POLLS = 50
+#: The first id of the statuses the SIM test polls with, and the most it sends.
+SIM_POLL_ID = 0x50
+SIM_POLLS = 100
 #: How long the tester waits for a pong: far above what it needs (milliseconds); never a figure.
 #: Shorter than WAIT_S, so that a node that receives nothing fails the test well within its
 #: timeout. A UDS request waits for udsoncan's P2client, fcn_tools.diag's 1 s.
@@ -114,12 +119,13 @@ _NODE_START = re.compile(r"I main: fcn_node \S+ starting")
 
 class Uart1Reader:
     """What the node transmits, read off the host's end of UART1 in a thread of its own until
-    the connection ends: every byte into `path` and `data`, and the nonces of its ONLINEs as
-    they come (canmirror.StreamDecoder, the node's direction)."""
+    the connection ends: every byte into `path` and `data`, and the nonces of its ONLINEs and
+    its SIM_DONEs as they come (canmirror.StreamDecoder, the node's direction)."""
 
     def __init__(self, link: socket.socket, path: Path) -> None:
         self.data = bytearray()
         self.onlines: list[int] = []
+        self.sim_dones: list[canmirror.SimDone] = []
         self._link = link
         self._path = path
         self._decoder = canmirror.StreamDecoder(canmirror.NODE_TO_HOST)
@@ -139,9 +145,13 @@ class Uart1Reader:
                 out.write(data)
                 with self._changed:
                     self.data += data
-                    self.onlines += [item.value.nonce for item in self._decoder.feed(data)
-                                     if isinstance(item, canmirror.Packet)
-                                     and item.type == canmirror.ONLINE]
+                    for item in self._decoder.feed(data):
+                        if not isinstance(item, canmirror.Packet):
+                            continue
+                        if item.type == canmirror.ONLINE:
+                            self.onlines.append(item.value.nonce)
+                        elif item.type == canmirror.SIM_DONE:
+                            self.sim_dones.append(item.value)
                     self._changed.notify_all()
 
     def wait_onlines(self, count: int, timeout: float) -> list[int]:
@@ -150,6 +160,16 @@ class Uart1Reader:
         with self._changed:
             self._changed.wait_for(lambda: len(self.onlines) >= count, timeout)
             return list(self.onlines)
+
+    def wait_sim_done(self, sim_id: int, timeout: float) -> canmirror.SimDone | None:
+        """The SIM_DONE with `sim_id` read last, once there is one (None if `timeout` ran
+        out)."""
+        def last() -> canmirror.SimDone | None:
+            return next((done for done in reversed(self.sim_dones) if done.id == sim_id), None)
+
+        with self._changed:
+            self._changed.wait_for(lambda: last() is not None, timeout)
+            return last()
 
     def join(self) -> None:
         self._thread.join(timeout=10)
@@ -856,3 +876,70 @@ def test_bad_blocks_are_counted_as_bad_and_the_packets_after_them_still_decode(n
     assert (change["rx_delivered"], change["rx_fifo_overruns"]) == (len(good), 0), change
     _check_through_the_model(change)
     assert 0 < change["rx_irqs"] <= len(good), change
+
+
+def test_sim_packets_are_carried_out_in_order_with_the_frames_and_answered(node):
+    """The simulation's commands over the link (cm3_can.h, THE SIMULATION), as the bridge's sim
+    port sends them: each SIM the gate delivers is queued, carried out by the pass that ends the
+    receive interrupt's entry, packet by packet as QEMU delivers them, and answered with a
+    SIM_DONE carrying its id and the controller as that pass left it. Only commands that leave
+    node A as it was: a status, an op the node does not know (refused), and one injected receive
+    error, which destroys the next frame received and no other, and raises REC to 1 until the
+    frame after it succeeds."""
+    before = node.counts()
+    first = node.uart1.wait_sim_done(0x40, 0)
+    assert first is None, first                   # the ids are this test's alone
+    frames = _frames(2)
+    node.link.sendall(canmirror.encode_sim(0x40, canmirror.SIM_STATUS)
+                      + canmirror.encode_sim(0x41, 9)
+                      + canmirror.encode_sim(0x42, canmirror.SIM_INJECT_RX, 1)
+                      + canmirror.encode_frame_in(frames[0]))
+    status = node.uart1.wait_sim_done(0x40, WAIT_S)
+    refused = node.uart1.wait_sim_done(0x41, WAIT_S)
+    injected = node.uart1.wait_sim_done(0x42, WAIT_S)
+    answered = (status, refused, injected)
+    assert None not in answered, node.uart1.sim_dones
+    # Statuses until one shows the first frame destroyed, at its end of frame on the modelled
+    # bus, which comes after its packet: as the bridge's can.status would poll.
+    destroyed = None
+    polls = 0
+    deadline = time.monotonic() + WAIT_S
+    while polls < SIM_POLLS and time.monotonic() < deadline:
+        node.link.sendall(canmirror.encode_sim(SIM_POLL_ID + polls, canmirror.SIM_STATUS))
+        answer = node.uart1.wait_sim_done(SIM_POLL_ID + polls, WAIT_S)
+        polls += 1
+        assert answer is not None, node.uart1.sim_dones
+        if answer.counters["rx_errors"] != status.counters["rx_errors"]:
+            destroyed = answer
+            break
+        time.sleep(0.1)
+    assert destroyed is not None, (polls, node.uart1.sim_dones[-1])
+    # The second frame, then a status once it was delivered.
+    node.link.sendall(canmirror.encode_frame_in(frames[1]))
+    change = _counts_once(node, before, lambda c: c["link_rx_packets"] >= 3 + polls + len(frames)
+                          and c["rx_delivered"] >= 1)
+    node.link.sendall(canmirror.encode_sim(0x43, canmirror.SIM_STATUS))
+    after = node.uart1.wait_sim_done(0x43, WAIT_S)
+    assert after is not None, node.uart1.sim_dones
+
+    _check_ran_without_a_reset(node)
+    assert [(done.id, done.op, done.ok) for done in (*answered, after)] == [
+        (0x40, canmirror.SIM_STATUS, 1), (0x41, 9, 0), (0x42, canmirror.SIM_INJECT_RX, 1),
+        (0x43, canmirror.SIM_STATUS, 1)]
+    # Node A as it was: error active, no fault; the answers carry the driver's own counts too.
+    assert (status.state, status.fault, status.tec, status.rec) == (0, 0, 0, 0), status
+    assert status.counters["rx_before_sync"] == node.at_sync["rx_before_sync"], status
+    # The injected error destroyed the first frame (the model's rx_errors, not delivered) and
+    # raised REC by 1 (ISO 11898-1's rule 1): still error active, TEC untouched.
+    assert destroyed.counters["rx_errors"] - status.counters["rx_errors"] == 1, destroyed
+    assert destroyed.counters["rx_frames"] == status.counters["rx_frames"], destroyed
+    assert (destroyed.state, destroyed.fault, destroyed.tec, destroyed.rec) == (0, 0, 0, 1), \
+        destroyed
+    # The second was delivered, and its success took REC back to 0.
+    assert after.counters["rx_errors"] - status.counters["rx_errors"] == 1, (status, after)
+    assert after.counters["rx_frames"] - status.counters["rx_frames"] == 1, (status, after)
+    assert (after.state, after.tec, after.rec) == (0, 0, 0), after
+    assert (change["link_rx_packets"], change["link_bad"]) == (3 + polls + len(frames), 0), \
+        change
+    assert (change["sim_applied"], change["sim_refused"]) == (2 + polls, 1), change
+    assert (change["rx_delivered"], change["rx_fifo_overruns"]) == (1, 0), change

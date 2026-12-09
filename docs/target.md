@@ -429,19 +429,20 @@ ends at its arrival, so the receive interrupt's own pass delivers it and also co
 `link_rx_delivered`: the passes of the other entry points would deliver it too, only later, so that
 count is what shows the receive interrupt's pass. A frame the model refuses is lost and counted by
 it, as on the host: `wire_overruns` when its 64-frame wire queue is full, `rx_lost_fault` under a
-bus fault or while the node is bus off. A SIM is only counted. The wire queue fills only if more
-than 64 frames arrive faster than the bus carries them: for the tests' frames, about 0.16 ms each on
-the bus, that needs a sustained rate above about 120 kB/s on UART1 (20 bytes a frame), about four
-times the fastest rate measured at M8's design stage (6.7 to 32 kB/s, host-dependent); a review's
-instrumented build saw at most 2 frames in it during the 500-frame burst. So the tests assert
-`wire_overruns` 0; nor does the receive FIFO fill (its 512 entries hold more than the largest burst
-a test writes, 500 frames), so `rx_fifo_overruns` is not exercised on the target. With UART1 a file
-nothing arrives (node A's 40 s run in test_node_cm3.py ends with every receive count 0, the model's
-included). The handler clears INTSTATUS.RX before it reads DATA, and then reads while STATE.RXFULL:
-QEMU's model holds the interrupt line at INTSTATUS.RX and offers its next byte only once DATA has
-been read, so clearing after the reads would wipe the flag of a byte that arrived in between and
-stall the link for good (cm3_can.c says why, in the handler). QEMU paces the sender by the guest's
-reads: a byte waits in the socket until DATA has been read, so nothing overruns.
+bus fault or while the node is bus off. A SIM goes to the simulation (below). The wire queue fills
+only if more than 64 frames arrive faster than the bus carries them: for the tests' frames, about
+0.16 ms each on the bus, that needs a sustained rate above about 120 kB/s on UART1 (20 bytes a
+frame), about four times the fastest rate measured at M8's design stage (6.7 to 32 kB/s,
+host-dependent); a review's instrumented build saw at most 2 frames in it during the 500-frame
+burst. So the tests assert `wire_overruns` 0; nor does the receive FIFO fill (its 512 entries hold
+more than the largest burst a test writes, 500 frames), so `rx_fifo_overruns` is not exercised on
+the target. With UART1 a file nothing arrives (node A's 40 s run in test_node_cm3.py ends with every
+receive count 0, the model's included). The handler clears INTSTATUS.RX before it reads DATA, and
+then reads while STATE.RXFULL: QEMU's model holds the interrupt line at INTSTATUS.RX and offers its
+next byte only once DATA has been read, so clearing after the reads would wipe the flag of a byte
+that arrived in between and stall the link for good (cm3_can.c says why, in the handler). QEMU paces
+the sender by the guest's reads: a byte waits in the socket until DATA has been read, so nothing
+overruns.
 
 [tests/target/test_link_cm3.py](../tests/target/test_link_cm3.py) runs node A through the bridge
 (below): its stream starts with the lone delimiter and ONLINE, the bridge answers with SYNC, and the
@@ -467,6 +468,31 @@ overlong), an echoed FRAME_OUT and ONLINE, and four FRAME_INs whose layout holds
 bad, none delivered, without taking the good packet after each along. The CAN controller's own test
 shows the stream's start and three ONLINEs without a bridge: the start's and those of two timer 1
 one-shots in a row.
+
+**The simulation.** A SIM packet controls the bus and the controller's silicon as the host node's
+simulation control does ([can-simulation.md](can-simulation.md): `can.status`, `can.fault`,
+`can.inject`); lib/ and app/ can neither send nor see one, and a product's link would not have it.
+The receive interrupt queues each SIM the gate delivers (8 at most between two passes; one that
+finds the queue full is refused at once) and ends in a pass, whose step after the restart carries
+the commands out in order at the pass's time: a status, a bus fault (none, short, dominant, no
+acknowledgement), or the next n transmission attempts or received frames destroyed. An unknown op, a
+fault out of range or an injection of 0 is refused. Each is answered with a SIM_DONE, written after
+the pass has run the model: the id and op, whether it was carried out, the error state, the fault,
+TEC and REC, and 12 counts cut to 32 bits (the model's and the driver's,
+[cm3_can.h](../platform/cm3/cm3_can.h), THE SIMULATION). `cm3_can_sim()` queues the same commands
+from a task, for the CAN controller's own test, which has no link: there, 32 injected transmission
+errors take the node error passive at TEC 128 and bus off at 256 with its frame kept, and a restart
+brings it back to error active with TEC = REC = 0 before the frame is sent; 24 bus-offs in a row
+with 8 frames outstanding and no event taken make 72 state changes, of which the event FIFO takes 56
+and merges the rest, so the 8 outcomes still find room and the chain of states stays unbroken; and
+without acknowledgement the node stays error passive at TEC 128, never bus off, its frame not done
+until the fault is removed. test_link_cm3.py sends SIMs over the link among frames: a status, an
+unknown op refused, and one injected receive error that destroys the next frame and not the one
+after it, REC 1 in between and 0 after. Under QEMU the receive interrupt reads a few bytes per entry
+and every entry that queued a SIM ends in a pass, so a SIM of the link does not find the queue full:
+that refusal is defensive and not exercised on the target (the queue's bound is tested through
+`cm3_can_sim()`). For the same reason SIMs and frames keep their order packet by packet; within one
+entry a frame would go to the model before an earlier SIM, which waits for the entry's pass.
 
 Two cases of test_link_cm3.py reset the node. Across an ECUReset through the bridge the tester gets
 its `51 01`, and pings from the request until the bridge has the new start's ONLINE: the new start
@@ -524,9 +550,13 @@ interrupt, with the frames paced by the model; the contract
 ([tests/target/test_can_cm3.py](../tests/target/test_can_cm3.py) with
 [tests/cm3/can_selftest.c](../tests/cm3/can_selftest.c), which waits for each check's outcomes: bus
 order, the ninth frame refused, the abort mark, an abort of the frames the model holds, invalid
-frames, two of timer 1's one-shots in a row, the link's opening and its repeated ONLINE, a mirror
-that holds exactly the frames sent, a full ring sent by the reset report's flush with the
-transmit interrupt off); and all telemetry, Heartbeat, PackStatus, NodeInfo, BootInfo
+frames, two of timer 1's one-shots in a row, the simulation's commands and their bounded queue, 32
+injected transmission errors taking the node error passive at TEC 128 and bus off at 256 and a
+restart bringing it back with TEC = REC = 0, 72 state changes with 8 frames outstanding that lose no
+outcome, no acknowledgement holding the node error passive at TEC 128 without bus off or TX_DONE,
+the link's opening and its repeated ONLINE, a mirror that holds exactly the frames sent and a
+SIM_DONE for every command, a full ring sent by the reset report's flush with the transmit interrupt
+off); and all telemetry, Heartbeat, PackStatus, NodeInfo, BootInfo
 and TaskStats, decoded, the protected ones E2E-checked, with every frame sent by the model at the
 first attempt ([tests/target/test_node_cm3.py](../tests/target/test_node_cm3.py)).
 
@@ -554,9 +584,10 @@ not. Node A erases slot B, takes the transfer and refuses the image at the check
 [test_download_faults.py](../tests/system/test_download_faults.py)); the flasher stops there, with
 no ECUReset, the node, watched for 5 of its seconds with no second start, still answers on the bus
 from slot A, confirmed, slot B stays WRITING in the flash, and the next power-on starts slot A. What
-these tests do not test: bus faults and bus off, and a burst at the bus's rate (the frames the
-bridge writes reach the model at the link's rate, slower than the bus carries them, so the wire
-queue never fills; [below](#what-qemu-cannot-show)).
+these tests do not test: bus faults and bus off through the bridge (the CAN controller's test
+applies them in the guest), and a burst at the bus's rate (the frames the bridge writes reach the
+model at the link's rate, slower than the bus carries them, so the wire queue never fills;
+[below](#what-qemu-cannot-show)).
 The confirm of a trial needs CAN conditions (error active, no bus off, an acknowledged frame in
 every health period, [app/update.h](../app/update.h)); on a bus no other node disturbs (no fault, no
 other controller's errors) they hold as the model's verdict, so a confirm on the target proves the
@@ -709,7 +740,8 @@ and runs every test labelled for the target, in two parts:
    the high-water mark of a known 600-byte frame, every fatal path); the CAN controller's test
    ([test_can_cm3.py](../tests/target/test_can_cm3.py): lib/can's model in the guest's interrupts,
    with bus order, the ninth frame refused, the abort mark and an abort of frames the model holds,
-   invalid frames, two TIMER1 one-shots in a row, the stream's lone delimiter and repeated ONLINE,
+   invalid frames, two TIMER1 one-shots in a row, bus off and its restart, a flood of state changes,
+   no acknowledgement, the simulation's commands, the stream's lone delimiter and repeated ONLINE,
    the mirror, and a full ring sent by `cm3_can_flush_bounded()`, the reset report's polled flush,
    with the transmit interrupt off); UART1 as a TCP client of a listener on the host (QEMU connects
    as it starts, and does not start without the listener); the link's epoch, node A's ONLINE
@@ -721,17 +753,18 @@ and runs every test labelled for the target, in two parts:
    reading, whose reset report cuts what the full ring holds at its bound, so that the reset's cause
    stays REQUESTED; UART1's receive side, node A counting the packets the test writes to it over its
    own listener and delivering their frames, and the bad blocks, echoes and FRAME_INs that hold no
-   frame of the bus as bad; a variant of node A that clears the receive interrupt's flag after its
-   reads stalling the link where node A does not, each start synced first; node A's telemetry read
-   from a UDP bus through the bridge, equal frame for frame to UART1's stream, none lost while the
-   bridge's reader stops until more than two of the node's 8 KiB rings wait in its connection, or 6
-   s pass; an update over that bus, the host's flasher downloading node B into slot B and resetting
-   the node into the trial, the trial confirmed (by the flasher's routine or by its own window,
-   whichever comes first on the host), and node B starting confirmed at the next power-on, with the
-   transfer's inbound byte rate printed ([test_update_cm3.py](../tests/target/test_update_cm3.py));
-   an image that does not validate refused at the check routine with `7F 31 72`, the node staying on
-   slot A; the harness's repeat of a bridged run after a host-load watchdog start or after a flasher
-   step failed by a stall of the host, checked with fakes
+   frame of the bus as bad, and SIMs among frames, each carried out or refused and answered with a
+   SIM_DONE; a variant of node A that clears the receive interrupt's flag after its reads stalling
+   the link where node A does not, each start synced first; node A's telemetry read from a UDP bus
+   through the bridge, equal frame for frame to UART1's stream, none lost while the bridge's reader
+   stops until more than two of the node's 8 KiB rings wait in its connection, or 6 s pass; an
+   update over that bus, the host's flasher downloading node B into slot B and resetting the node
+   into the trial, the trial confirmed (by the flasher's routine or by its own window, whichever
+   comes first on the host), and node B starting confirmed at the next power-on, with the transfer's
+   inbound byte rate printed ([test_update_cm3.py](../tests/target/test_update_cm3.py)); an image
+   that does not validate refused at the check routine with `7F 31 72`, the node staying on slot A;
+   the harness's repeat of a bridged run after a host-load watchdog start or after a flasher step
+   failed by a stall of the host, checked with fakes
    ([test_bridged_repeat_cm3.py](../tests/target/test_bridged_repeat_cm3.py)); and the node
    scenarios: node A adopted for 40 s of guest time across the tick wrap, its mirror decoded with
    the DBC and E2E, its stacks by both methods within 64 B, its build id the ELF's, nothing received

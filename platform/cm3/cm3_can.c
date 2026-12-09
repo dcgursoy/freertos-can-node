@@ -4,31 +4,34 @@
  * (cm3_can.h).
  *
  * WHO TOUCHES WHAT. Every entry point of the model runs at one priority, CM3_PRIO_CAN: IRQ 31
- * (pended by the task side's requests), TIMER1 (IRQ 9, the one-shot wake-up) and UART1's receive
- * interrupt (IRQ 2, which hands the model the frames of the link); each ends in a pass, the
- * receive interrupt when it handed in a frame. Handlers of one priority never preempt each other
- * on a Cortex-M3, so the model (s_ctrl) is never re-entered and needs no lock, and the times it
- * is given, each read from plat_time_ns() when it is called, never go back. The mailboxes, the
- * outstanding count, the abort mark and the restart flag are shared by the driver's task
- * (plat_can_tx(), plat_can_event(), plat_can_abort_tx(), plat_can_request_restart()) and the
- * pass. The task side changes them in a critical section, which holds off CM3_PRIO_CAN (below
- * configMAX_SYSCALL_INTERRUPT_PRIORITY), and then pends IRQ 31; the pass cannot be interrupted
- * by the task. The model never runs in task context, so no task stack carries it. The status the
- * pass publishes is read by plat_can_get_status() in a critical section. The event FIFO is
- * lib/ring's SPSC ring: the pass pushes, the driver's task pops. The byte ring toward UART1 has
+ * (pended by the task side's requests and by cm3_can_sim()), TIMER1 (IRQ 9, the one-shot wake-up)
+ * and UART1's receive interrupt (IRQ 2, which hands the model the frames of the link); each ends in
+ * a pass, the receive interrupt when it handed in a frame or queued a SIM. Handlers of one priority
+ * never preempt each other on a Cortex-M3, so the model (s_ctrl) is never re-entered and needs no
+ * lock, and the times it is given, each read from plat_time_ns() when it is called, never go back.
+ * The mailboxes, the outstanding count, the abort mark and the restart flag are shared by the
+ * driver's task (plat_can_tx(), plat_can_event(), plat_can_abort_tx(), plat_can_request_restart())
+ * and the pass. The task side changes them in a critical section, which holds off CM3_PRIO_CAN
+ * (below configMAX_SYSCALL_INTERRUPT_PRIORITY), and then pends IRQ 31; the pass cannot be
+ * interrupted by the task. The model never runs in task context, so no task stack carries it. The
+ * status the pass publishes is read by plat_can_get_status() in a critical section. The event FIFO
+ * is lib/ring's SPSC ring: the pass pushes, the driver's task pops. The byte ring toward UART1 has
  * one producer priority and one consumer, UART1's transmit interrupt (lower priority, so it never
- * interrupts a producer): the pass writes its frames and the repeated ONLINE, and
- * cm3_can_start() writes the epoch's first bytes before it enables any source at CM3_PRIO_CAN.
- * The producer writes the bytes and then the head count, the consumer reads the head count and
- * then the bytes, each a volatile access, and each count is one 32-bit word, read and written
- * whole. At a reset cm3_can_flush_bounded() takes the consumer's place, with every interrupt
- * masked, so that neither side runs meanwhile. The link's decoder and the epoch gate belong to
- * UART1's receive interrupt; the pass reads whether the gate is open, at the same priority, and
- * the receive interrupt takes the ONLINE's wake-up back when the gate opens. The receive FIFO is
- * another of lib/ring's SPSC rings: the pass pushes the frames the model delivers, the driver's
- * receive task pops (plat_can_rx(), one task by plat_can.h's rule). The counts are written by the
- * pass, UART1's receive interrupt (both at CM3_PRIO_CAN, so neither interrupts the other) and the
- * task side inside its critical section, which holds both off.
+ * interrupts a producer): the pass writes its frames, the repeated ONLINE and the SIM_DONEs, the
+ * receive interrupt the SIM_DONE of a SIM it refused for want of room in the queue, and
+ * cm3_can_start() writes the epoch's first bytes before it enables any source at CM3_PRIO_CAN. The
+ * producer writes the bytes and then the head count, the consumer reads the head count and then the
+ * bytes, each a volatile access, and each count is one 32-bit word, read and written whole. At a
+ * reset cm3_can_flush_bounded() takes the consumer's place, with every interrupt masked, so that
+ * neither side runs meanwhile. The link's decoder and the epoch gate belong to UART1's receive
+ * interrupt; the pass reads whether the gate is open, at the same priority, and the receive
+ * interrupt takes the ONLINE's wake-up back when the gate opens. The receive FIFO is another of
+ * lib/ring's SPSC rings: the pass pushes the frames the model delivers, the driver's receive task
+ * pops (plat_can_rx(), one task by plat_can.h's rule). The counts are written by the pass, UART1's
+ * receive interrupt (both at CM3_PRIO_CAN, so neither interrupts the other) and the task side
+ * inside its critical section, which holds both off. The simulation's queue is filled the same way,
+ * by the receive interrupt and by cm3_can_sim() inside its critical section, and emptied by the
+ * pass.
  */
 #include "cm3_can.h"
 
@@ -127,7 +130,8 @@ static plat_can_rx_t s_rx_storage[PLAT_CAN_RX_FIFO_DEPTH];
 static spsc_ring_t s_rx;
 
 static volatile uint8_t s_mirror[CM3_CAN_MIRROR_RING_BYTES];
-/* The head: the producers' (WHO TOUCHES WHAT: the pass, cm3_can_start() before it). */
+/* The head: the producers' (WHO TOUCHES WHAT: the pass, the receive interrupt for a refused
+ * SIM's SIM_DONE, cm3_can_start() before both). */
 static volatile uint32_t s_mirror_head;
 static volatile uint32_t s_mirror_tail; /* UART1's drain's */
 
@@ -135,6 +139,19 @@ static cm3_can_stats_t s_stats;
 
 static cm3_link_decoder_t s_link_rx; /* UART1's receive interrupt's */
 static cm3_link_gate_t s_gate;       /* UART1's receive interrupt's; the pass reads `open` */
+
+/* A simulation command waiting for its pass (cm3_can.h, THE SIMULATION); `ok` is step 3's
+ * verdict, which its SIM_DONE carries. */
+typedef struct {
+    uint32_t arg;
+    uint8_t id;
+    uint8_t op;
+    bool ok;
+} sim_t;
+
+static sim_t s_sims[CM3_CAN_SIM_QUEUE]; /* WHO TOUCHES WHAT: the simulation's queue */
+static uint32_t s_sim_count;
+static uint8_t s_sim_local_id; /* cm3_can_sim()'s next id, inside its critical section */
 
 static void pass(entry_t entry); /* below: every entry point at CM3_PRIO_CAN ends in one */
 
@@ -307,6 +324,113 @@ static void repeat_online(uint64_t now_ns)
     }
 }
 
+/* ----------------------------------------------------------------------------- the simulation */
+
+/* The bus faults by their number in a SIM (cm3_link.h): can_bus_fault_t's order. */
+static const can_bus_fault_t SIM_FAULTS[] = {CAN_BUS_FAULT_NONE, CAN_BUS_FAULT_SHORT,
+                                             CAN_BUS_FAULT_STUCK_DOMINANT, CAN_BUS_FAULT_NO_ACK};
+
+/* A command into the simulation's queue, for the next pass; false if it is full. At
+ * CM3_PRIO_CAN, or in a critical section (WHO TOUCHES WHAT). */
+static bool queue_sim(uint8_t id, uint8_t op, uint32_t arg)
+{
+    bool queued = false;
+
+    if (s_sim_count < CM3_CAN_SIM_QUEUE) {
+        s_sims[s_sim_count].id = id;
+        s_sims[s_sim_count].op = op;
+        s_sims[s_sim_count].arg = arg;
+        s_sims[s_sim_count].ok = false;
+        s_sim_count++;
+        queued = true;
+    }
+
+    return queued;
+}
+
+/* The SIM_DONE of command `id`, `op` into the ring: `ok`, and the controller as it is now
+ * (cm3_can.h, THE SIMULATION). At CM3_PRIO_CAN only: it reads the model. */
+static void answer_sim(uint8_t id, uint8_t op, bool ok)
+{
+    const can_ctrl_stats_t *const stats = can_ctrl_stats(&s_ctrl);
+    const uint32_t counts[CM3_LINK_SIM_DONE_COUNTS] = {(uint32_t)stats->tx_frames,
+                                                       (uint32_t)stats->tx_attempts_failed,
+                                                       (uint32_t)stats->tx_aborted,
+                                                       (uint32_t)stats->rx_frames,
+                                                       (uint32_t)stats->rx_errors,
+                                                       (uint32_t)stats->rx_lost_fault,
+                                                       (uint32_t)stats->wire_overruns,
+                                                       (uint32_t)stats->bus_off_events,
+                                                       (uint32_t)stats->late_resyncs,
+                                                       s_stats.rx_fifo_overruns,
+                                                       s_stats.link_bad,
+                                                       s_stats.rx_before_sync};
+    const uint16_t tec = can_ctrl_tec(&s_ctrl);
+    const uint16_t rec = can_ctrl_rec(&s_ctrl);
+    uint8_t payload[CM3_LINK_SIM_DONE_BYTES];
+    uint8_t wire[CM3_LINK_WIRE_MAX];
+
+    payload[0] = id;
+    payload[1] = op;
+    payload[2] = ok ? 1U : 0U;
+    payload[3] = (uint8_t)can_ctrl_state(&s_ctrl);
+    payload[4] = (uint8_t)can_ctrl_fault(&s_ctrl);
+    payload[5] = 0U;
+    payload[6] = (uint8_t)(tec & 0xFFU);
+    payload[7] = (uint8_t)(tec >> 8U);
+    payload[8] = (uint8_t)(rec & 0xFFU);
+    payload[9] = (uint8_t)(rec >> 8U);
+    for (uint32_t i = 0U; i < CM3_LINK_SIM_DONE_COUNTS; i++) {
+        cm3_link_put_u32(&payload[10U + (4U * i)], counts[i]);
+    }
+    wire_out(wire, cm3_link_encode(CM3_LINK_SIM_DONE, payload, CM3_LINK_SIM_DONE_BYTES, wire));
+}
+
+/* One command carried out at `now_ns`, or refused: whether it was carried out. */
+static bool apply_sim(const sim_t *sim, uint64_t now_ns)
+{
+    bool ok = true;
+
+    if (sim->op == CM3_LINK_SIM_STATUS) {
+        /* nothing to change: its SIM_DONE is the answer */
+    } else if ((sim->op == CM3_LINK_SIM_FAULT) &&
+               (sim->arg < (uint32_t)(sizeof(SIM_FAULTS) / sizeof(SIM_FAULTS[0])))) {
+        can_ctrl_set_fault(&s_ctrl, SIM_FAULTS[sim->arg], now_ns);
+    } else if ((sim->op == CM3_LINK_SIM_INJECT_TX) && (sim->arg > 0U)) {
+        can_ctrl_inject_tx_errors(&s_ctrl, sim->arg);
+    } else if ((sim->op == CM3_LINK_SIM_INJECT_RX) && (sim->arg > 0U)) {
+        can_ctrl_inject_rx_errors(&s_ctrl, sim->arg);
+    } else {
+        ok = false;
+    }
+
+    return ok;
+}
+
+/* The pass's step 3: every queued command, in order, at the pass's time. */
+static void serve_sims(uint64_t now_ns)
+{
+    for (uint32_t i = 0U; i < s_sim_count; i++) {
+        s_sims[i].ok = apply_sim(&s_sims[i], now_ns);
+        if (s_sims[i].ok) {
+            s_stats.sim_applied++;
+        } else {
+            s_stats.sim_refused++;
+        }
+    }
+}
+
+/* After the pass's step 6: the SIM_DONEs of step 3's commands, which leave the queue. Nothing
+ * can queue a command between the two steps: the pass runs at CM3_PRIO_CAN, and the task side's
+ * critical sections cannot run inside it. */
+static void answer_sims(void)
+{
+    for (uint32_t i = 0U; i < s_sim_count; i++) {
+        answer_sim(s_sims[i].id, s_sims[i].op, s_sims[i].ok);
+    }
+    s_sim_count = 0U;
+}
+
 /* --------------------------------------------------------------------- the link's receive side */
 
 /* A FRAME_IN the gate delivered, onto the model's wire at the time its packet ended, as
@@ -332,10 +456,27 @@ static bool receive(const cm3_link_packet_t *packet)
     return handed_in;
 }
 
+/* A SIM the gate delivered into the simulation's queue for the pass, or, if it is full, refused
+ * and answered at once (cm3_can.h, THE SIMULATION). True if it was queued. */
+static bool receive_sim(const cm3_link_packet_t *packet)
+{
+    const uint8_t id = packet->payload[0];
+    const uint8_t op = packet->payload[1];
+    const bool queued = queue_sim(id, op, cm3_link_get_u32(&packet->payload[2]));
+
+    s_stats.link_rx_packets++;
+    if (!queued) {
+        s_stats.sim_refused++;
+        answer_sim(id, op, false);
+    }
+
+    return queued;
+}
+
 void UART1_RX_Handler(void)
 {
     cm3_link_packet_t packet;
-    bool handed_in = false;
+    bool pass_due = false; /* a frame handed to the model, or a SIM queued */
 
     /* THE ORDER IS A RULE: clear INTSTATUS.RX first, then read DATA while STATE.RXFULL. QEMU's
      * model (cm3_regs.h, The interrupts) offers its next byte only once DATA has been read.
@@ -352,11 +493,12 @@ void UART1_RX_Handler(void)
         if (verdict == CM3_LINK_GATE_DELIVER) {
             if (packet.type == CM3_LINK_FRAME_IN) {
                 if (receive(&packet)) {
-                    handed_in = true;
+                    pass_due = true;
                 }
+            } else if (receive_sim(&packet)) {
+                pass_due = true;
             } else {
-                /* A SIM: counted only, until the controller has a fault to set. */
-                s_stats.link_rx_packets++;
+                /* refused and answered: nothing for a pass to do */
             }
         } else if (verdict == CM3_LINK_GATE_BAD) {
             s_stats.link_bad++;
@@ -383,8 +525,9 @@ void UART1_RX_Handler(void)
      * for the next pass of another entry point (a transmission, or TIMER1 armed for something
      * else, up to MAX_WAKEUP_NS away), and a burst could fill the wire queue meanwhile. The
      * frames this pass delivers are counted (link_rx_delivered): the other entry points deliver
-     * them too, later, so only that count shows this pass. */
-    if (handed_in) {
+     * them too, later, so only that count shows this pass. A queued SIM is carried out and
+     * answered by this pass too, for the same reason: no other pass may come for 50 ms. */
+    if (pass_due) {
         pass(ENTRY_LINK_RX);
     }
 }
@@ -472,10 +615,11 @@ static bool tell_state(uint8_t state, uint16_t tec, uint16_t rec, uint64_t time_
     return told;
 }
 
-/* The pass's steps 1, 2 and 4 (THE PASS in cm3_can.h): the task side's requests, in posix_can.c's
- * order. A pass runs whole between two critical sections of the task side, so every frame the
- * model already holds was loaded before a pending abort: can_ctrl_tx_abort_all() takes them,
- * and the abort mark is needed only for the mailboxes loaded and not yet handed to the model. */
+/* The pass's steps 1 to 4 (THE PASS in cm3_can.h): the task side's requests, in posix_can.c's
+ * order, and the simulation's commands. A pass runs whole between two critical sections of the
+ * task side, so every frame the model already holds was loaded before a pending abort:
+ * can_ctrl_tx_abort_all() takes them, and the abort mark is needed only for the mailboxes loaded
+ * and not yet handed to the model. */
 static void serve_driver(uint64_t now_ns, uint32_t *causes)
 {
     uint32_t index;
@@ -501,6 +645,8 @@ static void serve_driver(uint64_t now_ns, uint32_t *causes)
         can_ctrl_request_restart(&s_ctrl, now_ns);
         s_restart_pending = false;
     }
+
+    serve_sims(now_ns);
 
     /* Into the model in load order, which is its order for equal arbitration keys. At the
      * pass's now, not at the load's time: the model's time never goes back (can_ctrl.h, TIME). */
@@ -595,12 +741,14 @@ static void publish(void)
     s_stats.model_rx_frames = (uint32_t)stats->rx_frames;
     s_stats.wire_overruns = (uint32_t)stats->wire_overruns;
     s_stats.rx_lost_fault = (uint32_t)stats->rx_lost_fault;
+    s_stats.bus_off_events = (uint32_t)stats->bus_off_events;
 }
 
 /* ------------------------------------------------------------------------------------ the pass */
 
 /* One pass at plat_time_ns() (THE PASS in cm3_can.h): every entry point at CM3_PRIO_CAN ends in
- * one, UART1's receive interrupt when it handed the model a frame; `entry` says which. */
+ * one, UART1's receive interrupt when it handed the model a frame or queued a SIM; `entry` says
+ * which. */
 static void pass(entry_t entry)
 {
     const uint64_t now_ns = plat_time_ns();
@@ -610,6 +758,7 @@ static void pass(entry_t entry)
     serve_driver(now_ns, &causes);
     run_model(now_ns, entry, &causes);
     publish();
+    answer_sims();
     repeat_online(now_ns);
     wake_at(WAKE_MODEL, can_ctrl_next_wakeup(&s_ctrl));
     wake_arm(now_ns);
@@ -789,6 +938,24 @@ void cm3_can_start(void)
     NVIC_IPR(UART1_RX_IRQ) = (uint8_t)CM3_PRIO_CAN;
     NVIC_ICPR0 = NVIC_BIT_UART1_RX;
     NVIC_ISER0 = NVIC_BIT_UART1_RX;
+}
+
+bool cm3_can_sim(uint8_t op, uint32_t arg)
+{
+    bool queued;
+
+    taskENTER_CRITICAL();
+    queued = queue_sim(s_sim_local_id, op, arg);
+    if (queued) {
+        s_sim_local_id = (uint8_t)(s_sim_local_id + 1U);
+    }
+    taskEXIT_CRITICAL();
+
+    if (queued) {
+        NVIC_ISPR0 = NVIC_BIT_SOFT;
+    }
+
+    return queued;
 }
 
 void cm3_can_stats(cm3_can_stats_t *out)

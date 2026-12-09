@@ -63,6 +63,14 @@
 #define CM3_LINK_SIM_BYTES       6U
 #define CM3_LINK_SIM_DONE_COUNTS 12U /**< the u32 counters at the end of a SIM_DONE */
 
+/** The operations of a SIM (its byte 1, echoed in the SIM_DONE): report the controller's state;
+ *  set a bus fault (arg: lib/can's can_bus_fault_t, 0 none, 1 short, 2 dominant, 3 no ack);
+ *  destroy the next `arg` transmission attempts, or received frames (arg at least 1). */
+#define CM3_LINK_SIM_STATUS    0U
+#define CM3_LINK_SIM_FAULT     1U
+#define CM3_LINK_SIM_INJECT_TX 2U
+#define CM3_LINK_SIM_INJECT_RX 3U
+
 /** The link version ONLINE carries. */
 #define CM3_LINK_VERSION 1U
 

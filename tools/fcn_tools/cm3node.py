@@ -68,7 +68,7 @@ CAN_STATS = ("tx_done", "tx_aborted", "tx_refused", "mirror_dropped", "link_rx_p
              "rx_fifo_overruns", "rx_irqs", "wire_tx_drained_at_reset", "wire_tx_cut_at_reset",
              "model_tx_frames", "tx_attempts_failed", "late_resyncs", "state_changes",
              "state_events_merged", "passes", "timer_wakeups", "model_rx_frames", "wire_overruns",
-             "rx_lost_fault", "link_rx_delivered")
+             "rx_lost_fault", "link_rx_delivered", "sim_applied", "sim_refused", "bus_off_events")
 #: PLAT_CAN_TX_MAILBOXES (platform/include/plat_can.h): the most frames one pass of the
 #: controller model can complete, so the most by which tx_done can lead model_tx_frames when the
 #: CPU is stopped inside a pass (read_can_stats).

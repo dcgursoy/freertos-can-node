@@ -14,6 +14,14 @@ comes, which never does here. Last, the program fills the ring with UART1's tran
 off and empties it with cm3_can_flush_bounded(), as the node's reset report does with every
 interrupt masked.
 
+The bus faults a lone node never meets come from the simulation's commands (cm3_can.h, THE
+SIMULATION), which the program gives through cm3_can_sim() as the link's SIMs would: 32 injected
+transmission errors take the node error passive and bus off and a restart brings it back with
+TEC = REC = 0; 72 state changes with eight frames outstanding lose no outcome (the state events
+stop at 64 - 8 and are merged); without acknowledgement the node is error passive at TEC 128,
+never bus off, and its frame is not done until the fault is removed. Each command is answered
+with a SIM_DONE on UART1, which canmirror decodes here, the host's reader of the bridge's packets.
+
 The console and the mirror are in the artifacts directory, test_can_cm3/. QEMU runs without
 -icount; nothing here is a figure.
 """
@@ -57,6 +65,8 @@ FRAMES |= {601 + i: (0x600 + i, False, False, 8) for i in range(8)}
 FRAMES |= {609: (0x609, False, False, 8)}
 FRAMES |= {503: (0x503, False, False, 3), 701: (0x701, False, False, 8),
            702: (0x702, False, False, 8)}
+FRAMES |= {811: (0x711, False, False, 8), 821: (0x721, False, False, 8)}
+FRAMES |= {801 + i: (0x7A0 + i, False, False, 8) for i in range(8)}
 #: The FLUSH check's frames (can_selftest.c), last on UART1: handle 1000 + i, identifier
 #: 0x400 + i % 256, 8 bytes, sent one at a time; 20 bytes each on the wire, 7,600 in all, which
 #: the ring of CM3_CAN_MIRROR_RING_BYTES (8 KiB) holds and the 2 KiB one before it did not.
@@ -69,7 +79,33 @@ ONLINE_WIRE = len(canmirror.encode_online(0))
 EVENT_LINES = [r"can order: accepted \d+; (.*)", r"can refuse events: (.*)", r"can abort: (.*)",
                r"can abort idle: (.*)", r"can abort model: (.*)",
                r"can invalid: \w+ \w+ \w+; (.*)",
-               r"can timer: (.*); wakeups \d+; expires in \d+ counts with \d+ done"]
+               r"can timer: (.*); wakeups \d+; expires in \d+ counts with \d+ done",
+               r"can bus off: inject \w+; (.*); status \w \d+ \d+; restart (.*); "
+               r"failed \d+, bus off \d+",
+               r"can flood: inject \w+; restarts \d+; sent [\w ]+; outcomes (.*)",
+               r"can flood states: \d+, \d+ before the first outcome, \d+ chain breaks; "
+               r"then (.*)",
+               r"can noack: fault \w+; (.*); status \w \d+ \d+; failed \d+, bus off \d+; "
+               r"none \w+; (.*)"]
+#: The lines of the checks before the simulation's (EVENT_LINES' first seven).
+BEFORE_SIM = 7
+#: The transmission errors that take a node from TEC 0 to bus off (8 each: 16 to 128, error
+#: passive, 16 more to 256), and the bus-offs in a row of the flood check (can_selftest.c).
+BUS_OFF_ERRORS = 32
+FLOOD_CYCLES = 24
+#: The event FIFO's entries and the mailboxes (PLAT_CAN_EVENT_FIFO_DEPTH, PLAT_CAN_TX_MAILBOXES):
+#: state events fill the FIFO only up to their difference (posix_can.c's rule).
+EVENT_FIFO = 64
+MAILBOXES = 8
+#: The SIM ops (canmirror.SIM_*) and the commands the program gives, in order, each with whether
+#: the controller carries it out: the SIM check's five, the eight of the queue check (the ninth
+#: is refused by cm3_can_sim() and gets no id), the bus-off check's, the flood's, the noack
+#: check's two.
+SIMS = ([(canmirror.SIM_STATUS, 1), (9, 0), (canmirror.SIM_FAULT, 0),
+         (canmirror.SIM_INJECT_TX, 0), (canmirror.SIM_INJECT_RX, 0)]
+        + [(canmirror.SIM_STATUS, 1)] * 8
+        + [(canmirror.SIM_INJECT_TX, 1), (canmirror.SIM_INJECT_TX, 1),
+           (canmirror.SIM_FAULT, 1), (canmirror.SIM_FAULT, 1)])
 #: The controller's bit rate (CM3_CAN_BITRATE) and the time base's count (CM3_TIME_NS_PER_COUNT).
 BITRATE = 500_000
 COUNT_NS = 40
@@ -101,9 +137,20 @@ def _line(console: Console, pattern: str) -> re.Match:
 
 
 def _events(text: str) -> list[tuple[int, str]]:
-    """The events of a line, "<handle><letter>" each, as (handle, letter)."""
+    """The outcomes of a line, "<handle><letter>" each, as (handle, letter); its STATE events,
+    "S<old>><new>:<tec>:<rec>" (_states()), are left out."""
     assert "(waited out)" not in text, f"outcomes missing: {text}"
-    return [(int(event[:-1]), event[-1]) for event in text.split()]
+    return [(int(event[:-1]), event[-1]) for event in text.split() if not event.startswith("S")]
+
+
+def _states(text: str) -> list[str]:
+    """The STATE events of a line."""
+    return [event for event in text.split() if event.startswith("S")]
+
+
+def _line_events(console: Console, pattern: str) -> str:
+    """The events of a line of EVENT_LINES, all its groups joined."""
+    return " ".join(group for group in _line(console, pattern).groups() if group)
 
 
 @pytest.fixture(scope="module")
@@ -209,18 +256,30 @@ def test_two_timer1_one_shots_in_a_row_both_fire(run):
 
 def test_the_counts_and_the_isr_agree_with_the_events(run):
     console, _ = run
-    events = [event for pattern in EVENT_LINES for event in _events(_line(console, pattern)[1])]
+    lines = [_line_events(console, pattern) for pattern in EVENT_LINES]
+    events = [event for line in lines for event in _events(line)]
     match = _line(console, r"can stats: done (\d+) aborted (\d+) refused (\d+) mirror dropped "
-                           r"(\d+); model tx (\d+) failed (\d+); isr calls (\d+)")
-    done, aborted, refused, dropped, model_tx, failed, isr_calls = \
+                           r"(\d+); model tx (\d+) failed (\d+); isr calls (\d+); state events "
+                           r"(\d+)")
+    done, aborted, refused, dropped, model_tx, failed, isr_calls, state_events = \
         (int(group) for group in match.groups())
     assert done == sum(kind == "D" for _, kind in events)
     assert aborted == sum(kind == "A" for _, kind in events)
     assert (refused, dropped) == (2, 0)
-    # Every TX_DONE is a frame the model transmitted, at the first attempt (a lone node the
-    # model acknowledges).
-    assert (model_tx, failed) == (done, 0)
-    assert 0 < isr_calls <= done + aborted
+    # Every TX_DONE is a frame the model transmitted; the attempts that failed are those the
+    # bus-off and flood checks injected, and those without acknowledgement.
+    noack_failed = int(_line(console, r"can noack counts: failed (\d+)")[1])
+    assert model_tx == done
+    assert failed == BUS_OFF_ERRORS * (1 + FLOOD_CYCLES) + noack_failed
+    # The STATE events the checks took: those they printed, and the flood's, which it counted.
+    flood_states = int(_line(console, r"can flood states: (\d+), .*")[1])
+    assert state_events == sum(len(_states(line)) for line in lines) + flood_states
+    # Each call of the ISR with PLAT_CAN_IRQ_EVENT follows at least one event pushed.
+    assert 0 < isr_calls <= done + aborted + state_events
+    sims = _line(console, r"can sims: (\d+), applied (\d+), refused (\d+); bus off (\d+)")
+    assert tuple(int(group) for group in sims.groups()) == \
+        (len(SIMS), sum(ok for _, ok in SIMS), sum(not ok for _, ok in SIMS),
+         1 + FLOOD_CYCLES), sims[0]
 
 
 def test_the_link_opens_with_a_delimiter_and_online_repeated_by_two_timer_one_shots(run, uart1):
@@ -236,8 +295,12 @@ def test_the_link_opens_with_a_delimiter_and_online_repeated_by_two_timer_one_sh
     assert mirror.control, "no control packet on UART1"
     nonce = mirror.control[0].value.nonce
     assert uart1.startswith(b"\0" + canmirror.encode_online(nonce)), uart1[:16].hex()
-    assert {packet.value for packet in mirror.control} == {canmirror.Online(nonce)}
-    assert len(mirror.control) >= onlines, (len(mirror.control), onlines)
+    # The other control packets are the SIM_DONEs (test_every_simulation_command_is_answered...).
+    online = [packet for packet in mirror.control if packet.type == canmirror.ONLINE]
+    assert {packet.value for packet in online} == {canmirror.Online(nonce)}
+    assert all(packet.type == canmirror.SIM_DONE for packet in mirror.control
+               if packet.type != canmirror.ONLINE)
+    assert len(online) >= onlines, (len(online), onlines)
     assert mirror.empty == 1, f"{mirror.empty} empty blocks, only the leading delimiter expected"
 
 
@@ -260,7 +323,7 @@ def test_the_mirror_holds_every_done_frame_and_nothing_else_in_bus_order(run):
     # compared whole and in full.
     assert not mirror.bad and mirror.tail_bytes < len(canmirror.encode_online(0))
     done = [handle for pattern in EVENT_LINES
-            for handle, kind in _events(_line(console, pattern)[1]) if kind == "D"]
+            for handle, kind in _events(_line_events(console, pattern)) if kind == "D"]
     done += FLUSH
     found = [(message.arbitration_id, message.is_extended_id, message.is_remote_frame,
               message.dlc, bytes(message.data)) for message in mirror.frames]
@@ -269,3 +332,97 @@ def test_the_mirror_holds_every_done_frame_and_nothing_else_in_bus_order(run):
     assert found == [(can_id, ext, rtr, dlc,
                       b"" if rtr else bytes(((handle & 0xFF) + i) & 0xFF for i in range(dlc)))
                      for handle in done for can_id, ext, rtr, dlc in [FRAMES[handle]]]
+
+
+def test_simulation_commands_are_carried_out_or_refused_and_the_queue_bounded(run):
+    console, _ = run
+    assert _line(console, r"can sim: (.*)")[1] == \
+        "status applied, op 9 refused, fault 4 refused, inject tx 0 refused, inject rx 0 refused"
+    # One command more than the queue holds (CM3_CAN_SIM_QUEUE, 8), queued with no pass between
+    # them: the last refused at once, the others carried out by one pass.
+    assert _line(console, r"can sim queue: (.*)")[1] == \
+        "queued 8 of 9, the last refused; applied 8, refused 0"
+
+
+def test_32_transmission_errors_take_the_node_bus_off_and_a_restart_brings_it_back(run):
+    console, _ = run
+    match = _line(console, r"can bus off: inject (\w+); (.*); status (\w \d+ \d+); restart (.*); "
+                           r"failed (\d+), bus off (\d+)")
+    # Error passive at TEC 128, bus off at 256 (the step that crosses the limit is 8), the frame
+    # kept in its mailbox without an outcome; the restart's recovery reports error active with
+    # both counters 0, the chain unbroken, and the frame is then done.
+    assert match.groups() == ("applied", "Sa>p:128:0 Sp>b:256:0", "b 256 0", "Sb>a:0:0 811D",
+                              str(BUS_OFF_ERRORS), "1"), match[0]
+
+
+def test_72_state_changes_with_8_frames_outstanding_lose_no_outcome(run):
+    console, _ = run
+    match = _line(console, r"can flood: inject (\w+); restarts (\d+); sent ([\w ]+); outcomes (.*)")
+    assert match.groups()[:3] == ("applied", str(FLOOD_CYCLES), "all"), match[0]
+    # One outcome per frame, all done, in bus order once the errors were used up.
+    assert match[4] == " ".join(f"{801 + i}D" for i in range(MAILBOXES)), match[0]
+    states = _line(console, r"can flood states: (\d+), (\d+) before the first outcome, (\d+) "
+                            r"chain breaks; then (.*)")
+    # The state events stopped at 64 - 8, all before the outcomes, which found room; the chain
+    # from error active unbroken (each event's old state the last one told); and once the FIFO
+    # had room, a later pass told the state then: the 56th change was passive to bus off, the
+    # last bus off to active.
+    limit = EVENT_FIFO - MAILBOXES
+    assert states.groups() == (str(limit), str(limit), "0", "Sb>a:0:0"), states[0]
+    counts = _line(console, r"can flood counts: changes (\d+), merged (\d+), failed (\d+), "
+                            r"bus off (\d+)")
+    changes, merged, failed, bus_off = (int(group) for group in counts.groups())
+    assert (changes, failed, bus_off) == \
+        (3 * FLOOD_CYCLES, BUS_OFF_ERRORS * FLOOD_CYCLES, FLOOD_CYCLES), counts[0]
+    assert 0 < merged <= changes - limit, counts[0]
+
+
+def test_without_acknowledgement_the_node_is_error_passive_at_tec_128_and_never_bus_off(run):
+    console, _ = run
+    match = _line(console, r"can noack: fault (\w+); (.*); status (\w \d+ \d+); failed (\d+), "
+                           r"bus off (\d+); none (\w+); (.*)")
+    fault, held, status, failed, bus_off, cleared, removed = match.groups()
+    # Error passive once TEC reached 128 (16 acknowledgement errors of 8 while error active),
+    # then held there however many attempts failed: an error-passive transmitter's
+    # acknowledgement error does not raise TEC (ISO 11898-1's exception). No bus off, no
+    # TX_DONE.
+    assert (fault, held, status, bus_off) == ("applied", "Sa>p:128:0", "p 128 0", "0"), match[0]
+    assert int(failed) >= 16, match[0]
+    # The fault removed, the frame is done, and its success brings TEC to 127: error active.
+    assert (cleared, removed) == ("applied", "Sp>a:127:0 821D"), match[0]
+
+
+def test_every_simulation_command_is_answered_with_a_sim_done_on_uart1(run):
+    console, mirror = run
+    answers = [packet.value for packet in mirror.control if packet.type == canmirror.SIM_DONE]
+    # One SIM_DONE per command that was queued, in order, ids counting from 0, the op echoed and
+    # ok the controller's verdict.
+    assert [(done.id, done.op, done.ok) for done in answers] == \
+        [(sim_id, op, ok) for sim_id, (op, ok) in enumerate(SIMS)]
+    assert all(done.pad == 0 for done in answers)
+    # The first, a status after the checks without faults: error active, no fault, both
+    # counters 0, every frame done so far transmitted at the first attempt. Its counters are
+    # the model's and the driver's in SIM_DONE_COUNTERS' order: the model's tx_aborted counts
+    # only the frames it removed itself (the abort-model check's), not those the driver aborted
+    # by the mark or as invalid.
+    first = answers[0]
+    events = [event for pattern in EVENT_LINES[:BEFORE_SIM]
+              for event in _events(_line_events(console, pattern))]
+    model_aborted = sum(kind == "A" for _, kind in _events(_line(console,
+                                                                 r"can abort model: (.*)")[1]))
+    assert (first.state, first.fault, first.tec, first.rec) == (0, 0, 0, 0), first
+    assert first.counters == {
+        "tx_frames": sum(kind == "D" for _, kind in events), "tx_attempts_failed": 0,
+        "tx_aborted": model_aborted, "rx_frames": 0, "rx_errors": 0, "rx_lost_fault": 0,
+        "wire_overruns": 0, "bus_off_events": 0, "late_resyncs": first.counters["late_resyncs"],
+        "rx_fifo_overruns": 0, "link_bad": 0, "rx_before_sync": 0}, first
+    # The noack check's two: the fault set (3, no ack) before its frame was loaded, so the node
+    # is still error active with TEC 0; then removed (0). The removal shows the node as its pass
+    # left it, still error passive at TEC 128 with REC 0: can_ctrl_set_fault() changes the bus
+    # only after the attempt in flight, so no frame can succeed by that pass's own time. The
+    # last one has seen every bus-off.
+    set_noack, cleared = answers[-2], answers[-1]
+    assert (set_noack.fault, set_noack.state, set_noack.tec) == (3, 0, 0), set_noack
+    assert (cleared.fault, cleared.state, cleared.tec, cleared.rec) == (0, 1, 128, 0), cleared
+    assert cleared.counters["bus_off_events"] == 1 + FLOOD_CYCLES, cleared
+    assert cleared.counters["tx_attempts_failed"] >= BUS_OFF_ERRORS * (1 + FLOOD_CYCLES) + 16
