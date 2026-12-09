@@ -596,6 +596,18 @@ WAITING, and polled, CONFIRMED by its own window. The monitor counts periods wit
 acknowledged frame and periods not error active, none with a bus off, and the confirm asked for no
 earlier than a whole window after them. (A stall of the test of 5 s or more between the removal
 and the first read would read CONFIRMED: accepted, rarer than the 500 ms watchdog's exposure.)
+The fourth, `test_a_bus_off_in_the_trial_restarts_its_window`, stages node B the same way and has
+the bridge, armed through `TargetBoard.bridged(arm=...)`, send `can.inject tx 32` right behind
+the trial's first SYNC: the model fails the trial's first 32 attempts, so the controller goes
+error passive, bus off once, and back to error active after app/can_io.c's hold-off and lib/can's
+recovery, and the trial is still confirmed by its own window. The test asserts `can.status`
+error active with `bus_off` 1, at least three state changes in node B's counts, 19 02 FF listing
+CAN_BUS_OFF (U1001-00, 0xD00100) confirmed, and in the monitor at least one period with a bus
+off and the confirm asked for no earlier than `periods_needed + bus_off_periods`; not the periods
+not error active (one bus off and its hold-off can fall between two health periods) nor the late
+resyncs. The bus off falls in the trial's first period, which as a rule fails the other CAN
+conditions too, so the longer window shows as one more period asked for, not as a window
+restart, and the bus-off condition alone is, like the other two, left to the unit tests below.
 Bus faults reach the node through the bridge too: its sim port serves the host's simulation
 control, and [tests/target/test_bus_cm3.py](../tests/target/test_bus_cm3.py) runs the host's tests
 of a short, a bus held dominant, destroyed transmissions and receptions and no acknowledgement on

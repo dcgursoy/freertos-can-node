@@ -61,7 +61,7 @@ import subprocess
 import time
 import warnings
 from pathlib import Path
-from typing import Callable, Iterator, TypeVar
+from typing import Callable, Iterable, Iterator, TypeVar
 
 import pytest
 
@@ -327,15 +327,19 @@ class TargetBoard:
         return result.uart0
 
     @contextlib.contextmanager
-    def bridged(self, ports: PortBlock, fault: str = "none") -> Iterator["BridgedRun"]:
+    def bridged(self, ports: PortBlock, fault: str = "none",
+                arm: Iterable[tuple[int, str]] = ()) -> Iterator["BridgedRun"]:
         """One QEMU process (a power-on) of the bootloader with UART1 on the UDP bus
         `ports.bus`, for the block of a with statement, which gets the running board and its
         bridge (BridgedRun). The bridge serves simulation control on `ports.sim` (BridgedRun.sim,
         for fcn_tools.simctl.SimControl). `fault` is a bus fault the bridge holds from the
         start (canbridge.FAULTS): it applies it right behind the guest's first SYNC, as early as the
         bridge can, so that in practice no frame of the node is acknowledged before it (the sim
-        port's can.fault, sent once the block begins, can come after the guest has synced). A
-        command for a later start goes through run.bridge.arm_on_sync().
+        port's can.fault, sent once the block begins, can come after the guest has synced).
+        `arm` gives (start, command) pairs for the bridge's arm_on_sync(), armed before QEMU
+        starts, so that a command for the first start (1: the first ONLINE the bridge answers)
+        cannot miss it, as one sent once the block begins could; a later start's command can
+        also go through run.bridge.arm_on_sync() in the block.
 
         The bridge (fcn_tools.canbridge.Bridge, in run<N>/) listens first; QEMU connects to it
         as it starts, before the guest runs, and the block begins once it has. The block waits
@@ -349,6 +353,8 @@ class TargetBoard:
         path = self.dir / f"run{self.runs}"
         spec = f"udp:{ports.bus}"
         with canbridge.Bridge(spec, path, sim_port=ports.sim, fault=fault) as bridge:
+            for start, command in arm:
+                bridge.arm_on_sync(start, [command])
             board = qemu.Board(self.build["boot"], self.flash, path, uart1=bridge.chardev_args())
             board.start()
             try:

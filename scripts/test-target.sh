@@ -45,7 +45,9 @@
 #     slot B, the ECUReset starts it as the trial, which is confirmed (by the flasher's routine or
 #     its own window), the next power-on starts it confirmed; the transfer's inbound byte rate
 #     printed, never asserted; an image that does not validate refused at the check routine, the
-#     node staying on slot A), bus faults on node A through the bridge's sim port
+#     node staying on slot A; a trial on a bus nobody acknowledges confirmed only once it is
+#     heard again; a trial with an injected bus off confirmed by its own window, the bus off
+#     counted against it), bus faults on node A through the bridge's sim port
 #     (tests/target/test_bus_cm3.py: the host's bus faults with the host's client, and a fault held
 #     through a reset of the node), the harness's repeat of a bridged run after a host-load
 #     watchdog start or after a flasher step failed by a stall of the host (checked with fakes in

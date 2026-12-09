@@ -63,6 +63,22 @@ not error active, none with a bus off, and the confirm asked for no earlier than
 after them. A stall of the test of 5 s or more between the fault's removal and the first read
 would read CONFIRMED: accepted, rarer than the 500 ms watchdog's exposure that every case has.
 
+The trial with a bus off: node B 2.0.0 staged the same way, and the bridge armed to send
+can.inject tx 32 right behind the trial's first SYNC (TargetBoard.bridged()'s arm), once. The
+model fails the trial's first 32 attempts: TEC 32 x 8 = 256 goes past 255, so the controller
+goes error passive, then bus off, then back to error active after app/can_io.c's hold-off and
+lib/can's recovery. The trial's own window confirms it (no tester does), and the test
+asserts what does not depend on timing: the command's SIM_DONE; can.status after the confirm,
+error active with one bus off; at least three state changes and one bus off in node B's counts;
+19 02 FF listing CAN_BUS_OFF (U1001-00) confirmed; and in the monitor, at least one period with
+a bus off and the confirm asked for no earlier than a whole window after it. The count of
+periods not error active is not asserted: one bus off and its hold-off can fall between two
+health periods. If the simulation's command did nothing, or the driver counted no bus off, the
+monitor would count no period with a bus off. The bus off falls in the trial's first period,
+which as a rule also fails the other CAN conditions (unacknowledged, not error active), so the
+window shows as requested_period = periods_needed + 1, not as a window restart, and, as with the
+third case, the bus-off condition alone is left to tests/unit/test_update.c.
+
 HARNESS FIGURES. The test prints the rate of the bytes the bridge wrote to the guest during the
 transfer: the transfer's FRAME_IN packets (counted from its blocks, 20 bytes each on the wire)
 over the transfer step's duration in the report, and the same for every FRAME_IN of the
@@ -76,8 +92,9 @@ far above what it needs. The run is repeated once for a stall of the host, or fo
 start before or after the ECUReset's REQUESTED one (TargetBoard.repeat_on_host_stall(),
 conftest.py, TIMES); the negative case's run, which causes no start of its own, the same way.
 The run's files (uart0.log, qemu.log, uart1.bin, canbridge.json, flash_report.json, and
-inbound_rate.json for the update) stay in the test's work directory. The unacknowledged trial,
-which causes no start of its own and runs no flasher, is repeated once for a WATCHDOG start only.
+inbound_rate.json for the update) stay in the test's work directory. The unacknowledged trial
+and the trial with a bus off, which cause no start of their own and run no flasher, are
+repeated once for a WATCHDOG start only.
 """
 from __future__ import annotations
 
@@ -94,6 +111,7 @@ import pytest
 from fcn_tools import bus as bus_module
 from fcn_tools import canbridge, canmirror, cm3node, diag, elf, simctl
 from fcn_tools import image as image_format
+from fcn_tools import tester as tester_module
 
 pytestmark = [pytest.mark.target, pytest.mark.timeout(600)]
 
@@ -139,6 +157,14 @@ QUIET_S = 0.3
 SILENT_S = 1.0
 #: The trial's line once its own window has confirmed it (app.c).
 WINDOW_CONFIRMED = r"I app: confirmed: slot B, image 2\.0\.0, is the active image"
+#: The command the bridge sends behind the trial's first SYNC in the bus-off case: 32 failed
+#: attempts, 32 x 8 = 256 > 255 on TEC, bus off once (app/update.h).
+INJECT_BUS_OFF = "can.inject tx 32"
+#: CAN_BUS_OFF's DTC, U1001-00 (app/fault.h).
+CAN_BUS_OFF_DTC = 0xD00100
+#: A DTC status's confirmedDTC bit (ISO 14229-1), which CAN_BUS_OFF sets at its first failing
+#: cycle (confirmation threshold 1, app/fault.c) and keeps once healed.
+DTC_CONFIRMED = 0x08
 #: The node's ISO-TP frames: a single frame carries 7 bytes, a first frame 6, a consecutive
 #: frame 7 (classic CAN, lib/isotp).
 SINGLE_FRAME_MAX, FIRST_FRAME_DATA, CONSECUTIVE_FRAME_DATA = 7, 6, 7
@@ -634,6 +660,97 @@ def test_a_trial_nobody_acknowledges_does_not_confirm_until_heard(board, ports):
     assert monitor["requested_period"] >= monitor["periods_needed"] + monitor["unacked_periods"], \
         monitor
     assert got.stats["bus_off_events"] == 0, got.stats
+
+    # After the power-off: the flash read both ways, slot B confirmed and slot A the one before.
+    reading = board.readings_agree()
+    assert [slot["state"] for slot in reading["slots"]] == ["previous", "confirmed"], reading
+
+
+@dataclass
+class BusOff:
+    """One bridged run of the trial with 32 transmit errors injected behind its first SYNC: the
+    run, what the bridge sent behind each SYNC (with the guest's answers), can.status and the
+    node's 19 02 FF answer once the trial is confirmed, and node B's counts, published CAN
+    status and update monitor in the stopped guest."""
+    run: object
+    at_sync: list
+    status: dict
+    dtcs: bytes
+    stats: dict[str, int]
+    published: dict
+    monitor: dict
+
+
+def _dtc_records(answer: bytes) -> list[tuple[int, int]]:
+    """(DTC, status) of each record of a 59 02 answer (59 02, the availability mask, then
+    4-byte records), as test_diag_services.py reads them."""
+    assert answer[:2] == b"\x59\x02" and (len(answer) - 3) % 4 == 0, answer.hex(" ")
+    return [(int.from_bytes(answer[at:at + 3], "big"), answer[at + 3])
+            for at in range(3, len(answer), 4)]
+
+
+def _bus_off(board, ports, image_b: elf.ElfFile) -> BusOff:
+    board.factory(board.image("node", "a", "1.0.0"))
+    board.stage(board.image("node", "b", "2.0.0"))
+    with board.bridged(ports, arm=[(1, INJECT_BUS_OFF)]) as run:
+        started = run.board.wait_for(STARTED, WAIT_S)
+        assert started.ended == "matched", f"node B did not start; see {run.path}"
+        # No tester confirms it: only the trial's own window can.
+        confirmed = run.board.wait_for(WINDOW_CONFIRMED, WAIT_S)
+        assert confirmed.ended == "matched", \
+            f"the trial was not confirmed ({confirmed.ended}); see {run.path}/uart0.log"
+        with simctl.SimControl(run.sim, timeout=SIM_TIMEOUT_S) as sim:
+            status = sim.can_status()
+        with tester_module.Uds(run.can) as uds:
+            dtcs = uds.request("19 02 FF").response
+        _wait_confirm_recorded(run, image_b)
+        at_sync = run.bridge.at_sync()
+        run.board.stop()
+        stats = cm3node.read_can_stats(run.board, image_b, run.path / "stats.bin")
+        published = cm3node.read_can_status(run.board, image_b, run.path / "status.bin")
+        monitor = cm3node.read_update_monitor(run.board, image_b, run.path / "monitor.bin")
+    return BusOff(run, at_sync, status, dtcs, stats, published, monitor)
+
+
+def test_a_bus_off_in_the_trial_restarts_its_window(board, ports):
+    image_b = elf.read(board.build["node_b.elf"])
+    got = board.repeat_on_watchdog(lambda: _bus_off(board, ports, image_b))
+    run, monitor = got.run, got.monitor
+    counters = json.loads((run.path / canbridge.COUNTERS_FILE).read_text())
+    console = run.board.uart0()
+    path = run.path / "uart0.log"
+    print(f"at SYNC {got.at_sync}; status {got.status}; 19 02 FF {got.dtcs.hex(' ')}; published "
+          f"{got.published}; monitor {monitor}; node B {got.stats}; bridge {counters}")
+
+    # The trial's only start, the 32 errors injected once, right behind its first SYNC.
+    assert _BOOT_START.findall(console) == ["POWER_ON"], f"see {path}\n{_tail(console)}"
+    assert "I main: hand-off slot B trial attempt 1, image 2.0.0, event none" in console
+    assert "FATAL" not in console, f"see {path}\n{_tail(console)}"
+    assert [(a.start, a.command, a.held, a.error) for a in got.at_sync] == \
+        [(1, INJECT_BUS_OFF, False, None)], got.at_sync
+    assert got.at_sync[0].reply is not None, f"no SIM_DONE for '{INJECT_BUS_OFF}': {got.at_sync}"
+    assert counters["starts"] == 1 and counters["link_bad"] == 0, counters
+
+    # The first 32 attempts failed: TEC 32 x 8 = 256 > 255, bus off once (error passive on the
+    # way), then the restart to error active (app/can_io.c's hold-off, lib/can's recovery).
+    status = got.status
+    assert (status["state"], status["bus_off"]) == ("active", 1), status
+    assert got.stats["bus_off_events"] == 1, got.stats
+    assert got.stats["state_changes"] >= 3, got.stats
+    assert got.published["state"] == "active", got.published
+
+    # The health task's CAN_BUS_OFF went failing (U1001-00): 19 02 FF lists it confirmed.
+    listed = dict(_dtc_records(got.dtcs))
+    assert listed.get(CAN_BUS_OFF_DTC, 0) & DTC_CONFIRMED, f"19 02 FF: {got.dtcs.hex(' ')}"
+
+    # The monitor: at least one period with the bus off against the trial, and the confirm
+    # asked for no earlier than a whole window after it, by the trial's own window. Not asserted:
+    # not_active_periods (the bus off and its hold-off can fall between two health periods,
+    # design D12) and late_resyncs (ordinary TIMER1 latency, not a stall).
+    assert monitor["state"] == "CONFIRMED" and not monitor["by_routine"], monitor
+    assert monitor["bus_off_periods"] >= 1, monitor
+    assert monitor["requested_period"] >= monitor["periods_needed"] + monitor["bus_off_periods"], \
+        monitor
 
     # After the power-off: the flash read both ways, slot B confirmed and slot A the one before.
     reading = board.readings_agree()
