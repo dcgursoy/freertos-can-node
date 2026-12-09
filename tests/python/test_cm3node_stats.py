@@ -54,6 +54,10 @@ def test_every_word_is_read_by_its_name(tmp_path):
     assert (stats["wire_tx_drained_at_reset"], stats["wire_tx_cut_at_reset"]) == (23, 24)
     # The controller model's words, appended after those (cm3_can.h's order).
     assert (stats["model_tx_frames"], stats["timer_wakeups"]) == (25, 31)
+    # The model's receive counts and the receive interrupt's deliveries, appended after those
+    # (cm3_can.h's order).
+    assert (stats["model_rx_frames"], stats["wire_overruns"], stats["rx_lost_fault"],
+            stats["link_rx_delivered"]) == (32, 33, 34, 35)
     assert not (tmp_path / "scratch.bin").exists()
 
 

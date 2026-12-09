@@ -549,11 +549,11 @@ node's times stay those of phase 6.
   paces the node's frames at 500 kbit/s and acknowledges them; every frame the model completes
   goes to UART1 as one packet, so that the DBC decoder and its E2E check judge the telemetry
   offline ([tools/fcn_tools/canmirror.py](tools/fcn_tools/canmirror.py)). UART1 also receives:
-  through a bridge to a UDP bus of the host, reception, ISO-TP and UDS run on the target
-  ([tests/target/test_link_cm3.py](tests/target/test_link_cm3.py)), the received frames not yet
-  through the model, and so does an update over the bus through the host's flasher, with the
-  model transmitting, from the download to node B confirmed, and the refusal at the check routine
-  of an image that does not validate, the node staying on slot A
+  through a bridge to a UDP bus of the host, the bus's frames go through the model, and
+  reception, ISO-TP and UDS run on the target
+  ([tests/target/test_link_cm3.py](tests/target/test_link_cm3.py)), and so does an update over
+  the bus through the host's flasher, from the download to node B confirmed, and the refusal at
+  the check routine of an image that does not validate, the node staying on slot A
   ([tests/target/test_update_cm3.py](tests/target/test_update_cm3.py)). The confirm's CAN
   conditions are the model's verdict on a bus no other node disturbs, so a confirm there proves
   the supervision part only.

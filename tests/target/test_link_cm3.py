@@ -2,7 +2,8 @@
 """UART1's link on the Cortex-M3 node (platform/cm3/cm3_can.c): the epoch that opens it
 (cm3_can.h, THE EPOCH) and its receive side (UART1_RX_Handler), which cuts the bytes the host
 writes into cm3_link.h's packets, puts them through the epoch gate, counts them and hands the
-frame of each FRAME_IN to the node's receive FIFO, where the CAN driver takes it.
+frame of each FRAME_IN to the wire of the CAN controller model, which delivers it into the node's
+receive FIFO, where the CAN driver takes it.
 
 The first three tests run node A on a bus through the bridge (TargetBoard.bridged(),
 conftest.py; fcn_tools.canbridge). In the first the node's stream starts with a lone delimiter and
@@ -33,9 +34,13 @@ read out of the guest with QMP memsave, fcn_tools.cm3node.read_can_stats()) afte
 them to take its packets in, with the CPU stopped over QMP, and asserts them exactly: before
 SYNC every block in rx_before_sync, after it every FRAME_IN in link_rx_packets and its frame in
 rx_delivered, and every bad block, packet of the node's own direction or FRAME_IN that holds no
-frame of the bus in link_bad, nothing twice and nothing more; the driver's ISR called for the
-frames (rx_irqs) at least once and at most once per frame. The frames delivered go to the
-application as from a bus; one of them is a ping, answered with a pong that the reader takes.
+frame of the bus in link_bad, nothing twice and nothing more; the frames delivered by the model
+(model_rx_frames, the model's own count), none lost on its wire (wire_overruns, rx_lost_fault);
+some of them delivered by the receive interrupt's own pass (link_rx_delivered, which only that
+pass counts: without it the other entry points' passes would deliver every frame, later); the
+driver's ISR called for the frames (rx_irqs) at least once and at most once per frame. The
+frames delivered go to the application as from a bus; one of them is a ping, answered with a
+pong that the reader takes.
 
 QEMU runs without -icount: no time here is a figure, and a wait is for an outcome, with a
 timeout far above what it needs. The console, uart1.bin and QEMU's log are in the artifacts
@@ -323,6 +328,33 @@ def _counts_once(node: Node, before: dict[str, int],
     return {key: now[key] - before[key] for key in now}
 
 
+def _all_received(counts: dict[str, int]) -> bool:
+    """Every frame handed to the model (a FRAME_IN that holds one: link_rx_packets, no SIM being
+    sent here) has an outcome: delivered at its end of frame on the modelled bus, which can come
+    after its packet was counted, or counted lost."""
+    return (counts["rx_delivered"] + counts["rx_fifo_overruns"] + counts["wire_overruns"]
+            + counts["rx_lost_fault"]) >= counts["link_rx_packets"]
+
+
+def _check_through_the_model(counts: dict[str, int]) -> None:
+    """The frames received went through the controller model, which delivered each of them and
+    lost none (counts, or their change, of the stopped guest). The stop can fall inside a pass,
+    after it counted a delivery and before it copied the model's count, so model_rx_frames may
+    trail by up to a pass's deliveries (cm3node.read_can_stats). UART1's receive interrupt ran
+    its own pass after handing frames in, and that pass delivered some of them: a frame that
+    reaches a free bus ends at its arrival (can_ctrl.h, Receive), and only one that arrives while
+    a frame of the node's is on the bus waits for a later pass. The passes of the other entry
+    points (a transmission, TIMER1) would deliver every frame as well, only later, so
+    link_rx_delivered, which only the receive interrupt's pass counts, is what shows that pass.
+    It needs no more than a few frames: each case here sends at least 11, at the link's rate."""
+    delivered = counts["rx_delivered"] + counts["rx_fifo_overruns"]
+    lead = cm3node.CAN_WIRE_QUEUE + cm3node.CAN_ACTION_QUEUE
+    assert counts["model_rx_frames"] > 0, counts
+    assert 0 <= delivered - counts["model_rx_frames"] <= lead, counts
+    assert (counts["wire_overruns"], counts["rx_lost_fault"]) == (0, 0), counts
+    assert 0 < counts["link_rx_delivered"] <= counts["rx_delivered"], counts
+
+
 def _check_starts_once(console: str, work: Path) -> None:
     """One power-on, one start of the node, no fatal error: the console of the run in `work`."""
     path = work / "uart0.log"
@@ -467,12 +499,13 @@ def test_through_the_bridge_node_a_answers_pings_and_uds_requests(board, ports, 
         (True, "A", "confirmed", "1.0.0"), got.boot
     assert got.session == b"\x03", got.session
     assert got.polls == [got.boot] * POLLS, got.polls
-    # The node: frames delivered into its receive FIFO, none lost, nothing bad, nothing before
-    # its SYNC; its own frames all went out.
+    # The node: frames delivered into its receive FIFO by the model, none lost, nothing bad,
+    # nothing before its SYNC; its own frames all went out.
     assert stats["rx_delivered"] > 0 and stats["rx_delivered"] == stats["link_rx_packets"], stats
-    # The receive cause raised for them, once per entry of UART1's interrupt that delivered any:
-    # without it the receive task still finds the frames on its own timeout, later, so only the
-    # count shows it.
+    _check_through_the_model(stats)
+    # The receive cause raised for them, once per pass of the model that delivered any (from any
+    # of its entry points: UART1's receive interrupt, TIMER1 or IRQ 31): without it the receive
+    # task still finds the frames on its own timeout, later, so only the count shows it.
     assert 0 < stats["rx_irqs"] <= stats["rx_delivered"], stats
     assert (stats["rx_fifo_overruns"], stats["link_bad"], stats["rx_before_sync"]) == (0, 0, 0), \
         stats
@@ -606,10 +639,11 @@ def test_through_the_bridge_an_ecu_reset_is_answered_and_the_new_start_takes_no_
     _, _, _, dropped, received, bad, drained, cut = (int(word) for word in reports[0])
     print(f"the old start's reset report: {reports[0]}")
     assert (dropped, bad, cut) == (0, 0, 0) and received >= 1, reports[0]
-    # Every frame done went through the model, each sent at its first attempt (the node is alone
-    # on its modelled bus: the frames the bridge writes reach the driver past it), with no
-    # change of state, and TIMER1's one-shots woke it. The report reads the counts with every
-    # interrupt masked, after the last pass ended, so the model's count is the done count.
+    # Every frame done went through the model, each sent at its first attempt (the model
+    # acknowledges them, and the tester's frames it receives only win or lose arbitration against
+    # them, which is no failed attempt), with no change of state, and TIMER1's one-shots woke it.
+    # The report reads the counts with every interrupt masked, after the last pass ended, so the
+    # model's count is the done count.
     done = int(reports[0][0])
     models = _MODEL_COUNTS.findall(console)
     assert len(models) == 1, f"{len(models)} model counts; see {run.path}/uart0.log"
@@ -751,6 +785,9 @@ def test_before_its_sync_the_node_drops_everything_and_the_sync_opens_the_gate(n
     # echoed ONLINE bad, nothing delivered.
     assert at_sync["rx_before_sync"] == STALE_FRAMES + 2, at_sync
     assert (at_sync["link_bad"], at_sync["link_rx_packets"]) == (1, 0), at_sync
+    received = (at_sync["model_rx_frames"], at_sync["rx_delivered"],
+                at_sync["link_rx_delivered"])
+    assert received == (0, 0, 0), at_sync
     # The stream: a lone delimiter, then the start's ONLINE; each ONLINE with the same nonce.
     assert bytes(node.uart1.data).startswith(b"\0" + canmirror.encode_online(node.nonce))
     assert set(node.uart1.onlines) == {node.nonce}, node.uart1.onlines
@@ -776,15 +813,19 @@ def test_frame_in_packets_written_to_uart1_are_each_counted_once(node):
     frames = _frames(FRAMES)
     node.link.sendall(b"".join(canmirror.encode_frame_in(frame) for frame in frames))
 
-    change = _counts_once(node, before, lambda c: c["link_rx_packets"] + c["link_bad"] >= FRAMES)
+    change = _counts_once(node, before, lambda c: c["link_rx_packets"] + c["link_bad"] >= FRAMES
+                          and _all_received(c))
 
     # A reset first: it would make the counts' change meaningless.
     _check_ran_without_a_reset(node)
     assert (change["link_rx_packets"], change["link_bad"]) == (FRAMES, 0), change
     assert (change["rx_before_sync"], change["link_synced"]) == (0, 0), change
-    # Each one's frame into the receive FIFO, which holds more than FRAMES: none lost, whatever
-    # the receive task took meanwhile.
+    # Each one's frame through the model into the receive FIFO, which holds more than FRAMES:
+    # none lost, whatever the receive task took meanwhile. None lost on the model's wire either,
+    # which assumes the link is slower than the bus: the 64-frame wire queue would fill only if
+    # these 500 frames (81 ms on the bus) came in under about 71 ms, about 140 kB/s on UART1.
     assert (change["rx_delivered"], change["rx_fifo_overruns"]) == (FRAMES, 0), change
+    _check_through_the_model(change)
     assert 0 < change["rx_irqs"] <= FRAMES, change
 
 
@@ -805,11 +846,13 @@ def test_bad_blocks_are_counted_as_bad_and_the_packets_after_them_still_decode(n
     node.link.sendall(data)
 
     change = _counts_once(node, before,
-                          lambda c: c["link_rx_packets"] + c["link_bad"] >= len(bad) + len(good))
+                          lambda c: c["link_rx_packets"] + c["link_bad"] >= len(bad) + len(good)
+                          and _all_received(c))
 
     _check_ran_without_a_reset(node)
     assert (change["link_rx_packets"], change["link_bad"]) == (len(good), len(bad)), change
     assert (change["rx_before_sync"], change["link_synced"]) == (0, 0), change
     # Only the good packets' frames reach the receive FIFO: not those no bus carries.
     assert (change["rx_delivered"], change["rx_fifo_overruns"]) == (len(good), 0), change
+    _check_through_the_model(change)
     assert 0 < change["rx_irqs"] <= len(good), change

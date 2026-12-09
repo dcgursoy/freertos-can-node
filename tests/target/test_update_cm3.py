@@ -34,10 +34,10 @@ slot A confirmed and slot B WRITING (never started), and the next power-on, with
 starts slot A confirmed.
 
 The node transmits through lib/can's controller model (platform/cm3/cm3_can.c), which paces
-its frames at 500 kbit/s and acknowledges them, the frames of the bus reaching the driver past
-it: the conditions of the trial's confirm on the bus (error active, no bus off, acknowledged
-frames, app/update.h) are the model's verdict on a bus no other node disturbs, and this test
-asserts none of them.
+its frames at 500 kbit/s, acknowledges them and delivers the frames of the bus to the driver
+(cm3_can.h, THE LINK'S RECEIVE SIDE): the conditions of the trial's confirm on the bus (error
+active, no bus off, acknowledged frames, app/update.h) are the model's verdict on a bus no other
+node disturbs, and this test asserts none of them.
 
 HARNESS FIGURES. The test prints the rate of the bytes the bridge wrote to the guest during the
 transfer: the transfer's FRAME_IN packets (counted from its blocks, 20 bytes each on the wire)
@@ -255,10 +255,12 @@ def test_an_update_over_the_bus_confirms_slot_b(board, ports, capsys):
     transfer_frames = _transfer_frames(size, report["block_data"])
     assert (aborted, refused, dropped, bad, cut) == (0, 0, 0, 0, 0), reports[0]
     assert received >= transfer_frames, (reports[0], transfer_frames)
-    # Node B's counts in the stopped guest: frames received and delivered, none lost, nothing
-    # bad; its own frames all out.
+    # Node B's counts in the stopped guest: frames received and delivered by the controller
+    # model, none lost on its wire or in the receive FIFO, nothing bad; its own frames all out.
     assert stats["link_synced"] == 1 and stats["rx_delivered"] > 0, stats
+    assert stats["model_rx_frames"] > 0, stats
     assert (stats["rx_fifo_overruns"], stats["link_bad"]) == (0, 0), stats
+    assert (stats["wire_overruns"], stats["rx_lost_fault"]) == (0, 0), stats
     assert (stats["mirror_dropped"], stats["tx_aborted"], stats["tx_refused"]) == (0, 0, 0), stats
 
     # The bridge: two starts of the node (A, then B), nothing bad, nothing lost on the way.

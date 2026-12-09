@@ -321,8 +321,9 @@ def test_node_a_is_adopted_and_runs_40_s_across_the_tick_wrap_without_a_fault(no
     # step (QEMU without -icount): a review run measured 352 ONLINEs against about 4,000
     # heartbeats, under the bound of 1,000; a repeat 10 times too fast sends about 2,000.
     stats = node_a.can_stats
-    received = (stats["link_rx_packets"], stats["link_bad"], stats["rx_before_sync"])
-    assert received == (0, 0, 0), f"UART1 received {stats}"
+    received = (stats["link_rx_packets"], stats["link_bad"], stats["rx_before_sync"],
+                stats["model_rx_frames"], stats["rx_delivered"], stats["link_rx_delivered"])
+    assert received == (0, 0, 0, 0, 0, 0), f"UART1 received {stats}"
     assert stats["link_synced"] == 0 and stats["link_onlines"] > 2, stats
     heartbeats = node_a.slots["BMS_Heartbeat"].produced
     assert stats["link_onlines"] <= heartbeats // 4, \

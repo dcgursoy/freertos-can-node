@@ -67,11 +67,20 @@ CAN_STATS = ("tx_done", "tx_aborted", "tx_refused", "mirror_dropped", "link_rx_p
              "link_bad", "rx_before_sync", "link_onlines", "link_synced", "rx_delivered",
              "rx_fifo_overruns", "rx_irqs", "wire_tx_drained_at_reset", "wire_tx_cut_at_reset",
              "model_tx_frames", "tx_attempts_failed", "late_resyncs", "state_changes",
-             "state_events_merged", "passes", "timer_wakeups")
+             "state_events_merged", "passes", "timer_wakeups", "model_rx_frames", "wire_overruns",
+             "rx_lost_fault", "link_rx_delivered")
 #: PLAT_CAN_TX_MAILBOXES (platform/include/plat_can.h): the most frames one pass of the
 #: controller model can complete, so the most by which tx_done can lead model_tx_frames when the
 #: CPU is stopped inside a pass (read_can_stats).
 CAN_TX_MAILBOXES = 8
+#: CAN_CTRL_WIRE_QUEUE and CAN_CTRL_ACTION_QUEUE (lib/can/can_ctrl.h): the received frames one
+#: pass of the model can deliver are at most those its wire queue holds when the pass starts and
+#: those whose delivery is already queued as an action (the model counts a frame in rx_frames
+#: when it queues its delivery, which a can_ctrl_wire_rx() between two passes can do). Their sum
+#: is the most by which rx_delivered + rx_fifo_overruns can lead model_rx_frames when the CPU is
+#: stopped inside a pass (read_can_stats).
+CAN_WIRE_QUEUE = 64
+CAN_ACTION_QUEUE = 16
 
 
 class NodeImageError(LookupError):
@@ -215,7 +224,9 @@ def read_can_stats(board: qemu.Board, image: elf.ElfFile, scratch: Path) -> dict
     for counts of one moment; a running guest gives each word as it was when read. A stop can
     still fall inside a pass of the controller model (QMP stops the CPU wherever it is), where
     tx_done already counts the frames the pass completed and model_tx_frames, copied at the
-    pass's end, does not yet: so tx_done - model_tx_frames is 0 to CAN_TX_MAILBOXES."""
+    pass's end, does not yet: so tx_done - model_tx_frames is 0 to CAN_TX_MAILBOXES, and
+    rx_delivered + rx_fifo_overruns - model_rx_frames, the received frames, 0 to
+    CAN_WIRE_QUEUE + CAN_ACTION_QUEUE."""
     symbol = local_symbol(image, "cm3_can.c", "s_stats")
     if symbol.size != 4 * len(CAN_STATS):
         raise NodeImageError(f"cm3_can.c's s_stats has {symbol.size} bytes, CAN_STATS names "

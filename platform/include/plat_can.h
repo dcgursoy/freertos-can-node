@@ -11,11 +11,11 @@
  * QEMU's AN385, the Cortex-M3 target of phase 7, has no CAN controller (and QEMU's CAN devices
  * need a PCI bus it lacks), so platform/cm3/cm3_can.c runs the same model of lib/can in the
  * guest's interrupts (IRQ 31 for the driver's requests, a TIMER1 one-shot for the model's
- * wake-ups) and keeps this contract for transmission: the 8 mailboxes, one event per accepted
- * frame, the abort mark, the model's error state. The frames a host bridges to it over UART1 go
- * straight into its receive FIFO, not yet through the model (cm3_can.h, THE CONTRACT;
- * docs/target.md). A driver for a real controller replaces that file (node_main_cm3.c calls
- * only its start and its counters); app/can_io.c stays as it is.
+ * wake-ups, UART1's receive interrupt for the frames a host bridges to it) and keeps this
+ * contract: the 8 mailboxes, one event per accepted frame, the abort mark, the model's error
+ * state, and the received frames delivered by the model into the receive FIFO (cm3_can.h, THE
+ * CONTRACT; docs/target.md). A driver for a real controller replaces that file (node_main_cm3.c
+ * calls only its start and its counters); app/can_io.c stays as it is.
  *
  * The shape is that of real CAN hardware: a few transmit mailboxes that the driver loads one
  * frame at a time, a receive FIFO it drains, a status it can read, and one interrupt that

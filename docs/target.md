@@ -254,7 +254,7 @@ more urgent:
 | configMAX_SYSCALL_INTERRUPT_PRIORITY | | 0xA0 | BASEPRI inside a critical section |
 | the CAN controller model | 31 (pended through ISPR0) | 0xC0 (`CM3_PRIO_CAN`) | the driver's requests: a pass of the model, then the driver's ISR, a yield |
 | the CAN controller model | 9, timer 1 | 0xC0 | the one-shot wake-up the model and the link's repeated ONLINE share: stops the timer, then a pass, which sends the next ONLINE while no SYNC has come and arms the timer again |
-| UART1 receive | 2 | 0xC0 | cuts the link's bytes into packets, puts them through the epoch gate and counts them, puts each received frame into the receive FIFO and calls the driver's ISR; clears INTSTATUS.RX first, then reads while RXFULL |
+| the CAN controller model | 2, UART1 receive | 0xC0 | cuts the link's bytes into packets, puts them through the epoch gate and counts them, hands each received frame to the model's wire, then a pass, which delivers the frames due into the receive FIFO and calls the driver's ISR; clears INTSTATUS.RX first, then reads while RXFULL |
 | UART0 transmit | 1 | 0xE0 (`CM3_PRIO_UART`) | drains the log ring |
 | UART1 transmit | 3 | 0xE0 | drains the CAN mirror |
 | PendSV, SysTick | | 0xFF (port.c:390-391) | the kernel |
@@ -327,16 +327,18 @@ interrupts: [cm3_can.c](../platform/cm3/cm3_can.c) keeps the driver's side of
 their bus time at 500 kbit/s, sends them in arbitration order and decides whether they are
 acknowledged. Every entry point of the model runs at one priority, 0xC0, so the model is never
 re-entered and needs no lock; the task side only loads mailboxes and sets requests inside a
-critical section (BASEPRI 0xA0 holds 0xC0 off) and then pends IRQ 31. Each entry ends in one
-pass, in posix_can.c's order ([cm3_can.h](../platform/cm3/cm3_can.h), THE PASS): a pending abort,
-a pending restart, the newly loaded mailboxes into the model in load order (at the pass's time,
-because the model's time never goes back), the model's actions due now (a transmitted frame
-becomes the mirror's packet and TX_DONE, a change of state a STATE event), the status
-`plat_can_get_status()` reads, timer 1 armed, and the driver's ISR if events were pushed.
+critical section (BASEPRI 0xA0 holds 0xC0 off) and then pends IRQ 31. The entry points are IRQ 31,
+timer 1 and UART1's receive interrupt, and each ends in one pass, in posix_can.c's order
+([cm3_can.h](../platform/cm3/cm3_can.h), THE PASS): a pending abort, a pending restart, the newly
+loaded mailboxes into the model in load order (at the pass's time, because the model's time never
+goes back), the model's actions due now (a transmitted frame becomes the mirror's packet and
+TX_DONE, a received frame goes into the receive FIFO, a change of state becomes a STATE event),
+the status `plat_can_get_status()` reads, timer 1 armed, and the driver's ISR if events were
+pushed or frames delivered.
 
 A bus of the host reaches the node through UART1 and a bridge process (below, on the bus), and UART1
 carries both directions: the frames the node transmits, and the frames of the bus it receives, which
-do not go through the model yet (below, the link's receive side).
+go onto the model's wire as a host node's transport hands them in (below, the link's receive side).
 
 **Timer 1 is one one-shot** at the earliest time any of its users needs a pass: the model's next
 wake-up, `can_ctrl_next_wakeup()`, and, until the host's SYNC, the link's next ONLINE (below, the
@@ -361,14 +363,17 @@ The contract of plat_can.h holds as on the host:
   wire completes, or is aborted if its attempt fails), and those loaded but not yet handed to it, by
   their load serial, as posix_can.c does.
 - The error state, TEC and REC are the model's, and a change of state is a STATE event, of which the
-  latest is told if the driver falls behind.
-- `plat_can_rx()` returns the frames UART1 received, in their order, from a 512-entry receive FIFO
-  (lib/ring's SPSC ring, `PLAT_CAN_RX_FIFO_DEPTH`); a frame that finds it full is lost and counted
-  in `rx_fifo_overruns`, which `plat_can_get_status()` reports, as on the host.
+  latest is told if the driver falls behind (posix_can.c's rule: state events fill the event FIFO
+  only up to 64 - 8 entries, so that every outcome finds room, and the state then is told later).
+- `plat_can_rx()` returns the frames the model delivered, in the order UART1 received them, each
+  with its end of frame on the modelled bus, from a 512-entry receive FIFO (lib/ring's SPSC ring,
+  `PLAT_CAN_RX_FIFO_DEPTH`); a frame that finds it full is lost and counted in
+  `rx_fifo_overruns`, which `plat_can_get_status()` reports, as on the host.
 
-No frame reaches the model yet, with a bridge or without, so the model sees the node alone on its
-bus: it acknowledges the node's frames as it does for a lone node, and it stays error active. The
-frames of the bus reach the driver past the model (below, the link's receive side).
+Without a bridge no frame reaches the model, so it sees the node alone on its bus: it acknowledges
+the node's frames as it does for a lone node, and the node stays error active. With one, the frames
+of the bus go through the model as on the host (below, the link's receive side); the model still
+gives the acknowledgement, since no peer on a UDP bus can.
 
 **The mirror.** Every frame completed with TX_DONE is written to UART1 as one packet: a type byte,
 the UDP bus's 16-byte frame layout (platform/posix/can_backend.h) and a CRC-8/SAE-J1850 of both,
@@ -413,19 +418,30 @@ the gate (`link_synced`) and stops the repeats; after it a FRAME_IN or SIM is de
 (`link_rx_packets`) and a bad block counts in `link_bad`, as does a FRAME_IN whose layout holds no
 frame of the bus, by the checks of the host's UDP bus (`can_udp_decode()`). The counts are
 cm3_can.h's `cm3_can_stats_t`, read by `fcn_tools.cm3node.read_can_stats()`. The frame of a
-delivered FRAME_IN goes straight into the receive FIFO (`rx_delivered`), and once the handler has
-read what UART1 held it calls the driver's ISR with `PLAT_CAN_IRQ_RX` (`rx_irqs`), as a controller
-interrupts for a receive FIFO that is not empty: from there the driver (app/can_io.c), ISO-TP and
-UDS take the frames as on the host. This path bypasses the model for now, with no arbitration
-against the node's own frames and no error counting, and handing the frames to the model's wire is
-to take it over; a SIM is only counted. No test fills the receive FIFO (its 512 entries hold more
-than the largest burst a test writes, 500 frames), so `rx_fifo_overruns` is not exercised on the
-target. With UART1 a file nothing arrives (node A's 40 s run in test_node_cm3.py ends with every
-receive count 0). The handler clears INTSTATUS.RX before it reads DATA, and then reads while
-STATE.RXFULL: QEMU's model holds the interrupt line at INTSTATUS.RX and offers its next byte only
-once DATA has been read, so clearing after the reads would wipe the flag of a byte that arrived in
-between and stall the link for good (cm3_can.c says why, in the handler). QEMU paces the sender by
-the guest's reads: a byte waits in the socket until DATA has been read, so nothing overruns.
+delivered FRAME_IN is handed to the model's wire (`can_ctrl_wire_rx()`) at the time its packet
+ended, as posix_can.c hands in a frame its transport read, and once the handler has read what UART1
+held it ends in a pass. The model puts the frame on its bus, where it arbitrates against the node's
+own frames and takes its bit time, and delivers it at its end of frame (`model_rx_frames`): the pass
+puts it into the receive FIFO (`rx_delivered`) and calls the driver's ISR with `PLAT_CAN_IRQ_RX`
+(`rx_irqs`), as a controller interrupts for a receive FIFO that is not empty; from there the driver
+(app/can_io.c), ISO-TP and UDS take the frames as on the host. A frame that passed on a free bus
+ends at its arrival, so the receive interrupt's own pass delivers it and also counts it in
+`link_rx_delivered`: the passes of the other entry points would deliver it too, only later, so that
+count is what shows the receive interrupt's pass. A frame the model refuses is lost and counted by
+it, as on the host: `wire_overruns` when its 64-frame wire queue is full, `rx_lost_fault` under a
+bus fault or while the node is bus off. A SIM is only counted. The wire queue fills only if more
+than 64 frames arrive faster than the bus carries them: for the tests' frames, about 0.16 ms each on
+the bus, that needs a sustained rate above about 120 kB/s on UART1 (20 bytes a frame), about four
+times the fastest rate measured at M8's design stage (6.7 to 32 kB/s, host-dependent); a review's
+instrumented build saw at most 2 frames in it during the 500-frame burst. So the tests assert
+`wire_overruns` 0; nor does the receive FIFO fill (its 512 entries hold more than the largest burst
+a test writes, 500 frames), so `rx_fifo_overruns` is not exercised on the target. With UART1 a file
+nothing arrives (node A's 40 s run in test_node_cm3.py ends with every receive count 0, the model's
+included). The handler clears INTSTATUS.RX before it reads DATA, and then reads while STATE.RXFULL:
+QEMU's model holds the interrupt line at INTSTATUS.RX and offers its next byte only once DATA has
+been read, so clearing after the reads would wipe the flag of a byte that arrived in between and
+stall the link for good (cm3_can.c says why, in the handler). QEMU paces the sender by the guest's
+reads: a byte waits in the socket until DATA has been read, so nothing overruns.
 
 [tests/target/test_link_cm3.py](../tests/target/test_link_cm3.py) runs node A through the bridge
 (below): its stream starts with the lone delimiter and ONLINE, the bridge answers with SYNC, and the
@@ -435,19 +451,22 @@ over ISO-TP from `fcn_tools.diag` (udsoncan and can-isotp, the host's oracle): `
 version) and `22 FD 00` (the boot information), whose answers take a first frame and consecutive
 frames, which only the tester's flow control, received by the node, releases; `10 03`, then `3E 00`
 and `22 F1 86` reading the extended session, and `10 01`. The node's counts end with every frame the
-bridge wrote delivered, none lost and nothing bad. The test also times 50 `22 FD 00` requests one
-after another and prints the round trips' minimum, median and maximum to the job's log (and to
-round_trips.json): a figure of the harness on the host that runs it, QEMU un-icounted and the link's
-bytes paced by the host, never asserted. Then the test is the host's end of the link itself (a TCP
-listener, no bridge): it answers only after two ONLINEs; the 20 FRAME_INs, the SYNC of another nonce
-and the bad block written before its SYNC are all stale, the echoed ONLINE is bad; once synced the
-node sends no more ONLINE; 500 FRAME_IN packets written in one go are each counted once and each
-frame delivered into the receive FIFO, none lost, with the driver's ISR called for them; and one bad
-block of each kind (CRC, cut short, unknown type, wrong length, overlong), an echoed FRAME_OUT and
-ONLINE, and four FRAME_INs whose layout holds no frame of the bus (the error flag, a length of 9, a
-base identifier above 0x7FF, a non-zero pad byte) are counted as bad, none delivered, without taking
-the good packet after each along. The CAN controller's own test shows the stream's start and three
-ONLINEs without a bridge: the start's and those of two timer 1 one-shots in a row.
+bridge wrote delivered by the model (its own count of delivered frames agrees), none lost and
+nothing bad, and some of them delivered by the receive interrupt's own pass (`link_rx_delivered`
+above 0). The test also times 50 `22 FD 00` requests one after another and prints the round trips'
+minimum, median and maximum to the job's log (and to round_trips.json): a figure of the harness on
+the host that runs it, QEMU un-icounted and the link's bytes paced by the host, never asserted. Then
+the test is the host's end of the link itself (a TCP listener, no bridge): it answers only after two
+ONLINEs; the 20 FRAME_INs, the SYNC of another nonce and the bad block written before its SYNC are
+all stale, the echoed ONLINE is bad; once synced the node sends no more ONLINE; 500 FRAME_IN packets
+written in one go are each counted once and each frame delivered by the model into the receive FIFO,
+none lost on its wire or in the FIFO, some by the receive interrupt's own pass, with the driver's
+ISR called for them; and one bad block of each kind (CRC, cut short, unknown type, wrong length,
+overlong), an echoed FRAME_OUT and ONLINE, and four FRAME_INs whose layout holds no frame of the bus
+(the error flag, a length of 9, a base identifier above 0x7FF, a non-zero pad byte) are counted as
+bad, none delivered, without taking the good packet after each along. The CAN controller's own test
+shows the stream's start and three ONLINEs without a bridge: the start's and those of two timer 1
+one-shots in a row.
 
 Two cases of test_link_cm3.py reset the node. Across an ECUReset through the bridge the tester gets
 its `51 01`, and pings from the request until the bridge has the new start's ONLINE: the new start
@@ -511,37 +530,39 @@ transmit interrupt off); and all telemetry, Heartbeat, PackStatus, NodeInfo, Boo
 and TaskStats, decoded, the protected ones E2E-checked, with every frame sent by the model at the
 first attempt ([tests/target/test_node_cm3.py](../tests/target/test_node_cm3.py)).
 
-The reception of frames, the receive task, ISO-TP and UDS run on the Cortex-M3 too, through the
-bridge ([tests/target/test_link_cm3.py](../tests/target/test_link_cm3.py), above), and so does a
-whole update over the bus, with the model transmitting the node's frames
-([tests/target/test_update_cm3.py](../tests/target/test_update_cm3.py)): from a tester on the test's
-UDP bus, the host's flasher (`python -m fcn_tools.flasher --slow-link --slot-a A --slot-b B`, node
-2.0.0 linked for each slot) downloads node B into slot B of node A 1.0.0, which checks and commits
-it, resets at the ECUReset and starts it as the trial; the flasher finds the trial over the bus and
-confirms it (or finds it confirmed by its own window, whichever comes first on the host), and the
-next power-on starts node B confirmed. The test asserts the report (the host's steps, with
-`linked_slot` after `boot_info`), the console of both starts, both starts' counts (nothing bad, lost
-or left in UART1's ring at the reset), the bridge's counters, the stream on UART1 (every frame in
-the DBC, no bad block) and the flash read both ways. It prints the rate of the bytes the bridge
-wrote to the guest during the transfer, a figure of the harness on the host that runs it (QEMU
-un-icounted, the link's bytes paced by the host), never asserted: 3.1-11.8 kB/s over the transfer in
-22 runs on the development laptop, shared with other work at a load average of 4-28 on its 8 CPUs.
-The module's second case, `test_a_bad_image_is_refused_at_the_check`, downloads, over the same bus
-but as one positional image without `--check-linked-slot`, an image that does not validate: the test
-payload linked for slot B with one bit of its last payload byte flipped, so that its digest breaks
-and its vector table does not. Node A erases slot B, takes the transfer and refuses the image at the
-check routine with `7F 31 72` (generalProgrammingFailure, as on the host in
+The reception of frames through the model, the receive task, ISO-TP and UDS run on the Cortex-M3
+too, through the bridge ([tests/target/test_link_cm3.py](../tests/target/test_link_cm3.py), above),
+and so does a whole update over the bus, with the model transmitting the node's frames and receiving
+the tester's ([tests/target/test_update_cm3.py](../tests/target/test_update_cm3.py)): from a tester
+on the test's UDP bus, the host's flasher
+(`python -m fcn_tools.flasher --slow-link --slot-a A --slot-b B`, node 2.0.0 linked for each slot)
+downloads node B into slot B of node A 1.0.0, which checks and commits it, resets at the ECUReset
+and starts it as the trial; the flasher finds the trial over the bus and confirms it (or finds it
+confirmed by its own window, whichever comes first on the host), and the next power-on starts node B
+confirmed. The test asserts the report (the host's steps, with `linked_slot` after `boot_info`), the
+console of both starts, both starts' counts (nothing bad, lost or left in UART1's ring at the
+reset), the bridge's counters, the stream on UART1 (every frame in the DBC, no bad block) and the
+flash read both ways. It prints the rate of the bytes the bridge wrote to the guest during the
+transfer, a figure of the harness on the host that runs it (QEMU un-icounted, the link's bytes paced
+by the host), never asserted: 3.1-11.8 kB/s over the transfer in 22 runs on the development laptop,
+shared with other work at a load average of 4-28 on its 8 CPUs. The module's second case,
+`test_a_bad_image_is_refused_at_the_check`, downloads, over the same bus but as one positional image
+without `--check-linked-slot`, an image that does not validate: the test payload linked for slot B
+with one bit of its last payload byte flipped, so that its digest breaks and its vector table does
+not. Node A erases slot B, takes the transfer and refuses the image at the check routine with
+`7F 31 72` (generalProgrammingFailure, as on the host in
 [test_download_faults.py](../tests/system/test_download_faults.py)); the flasher stops there, with
 no ECUReset, the node, watched for 5 of its seconds with no second start, still answers on the bus
 from slot A, confirmed, slot B stays WRITING in the flash, and the next power-on starts slot A. What
-these tests do not test: bus faults and bus off, and reception as a controller does it (the frames
-the bridge writes reach the driver past the model, at the link's rate, with no arbitration against
-the node's own frames and no error counting).
+these tests do not test: bus faults and bus off, and a burst at the bus's rate (the frames the
+bridge writes reach the model at the link's rate, slower than the bus carries them, so the wire
+queue never fills; [below](#what-qemu-cannot-show)).
 The confirm of a trial needs CAN conditions (error active, no bus off, an acknowledged frame in
-every health period, [app/update.h](../app/update.h)); on a bus where the node is alone they hold as
-the model's verdict on a bus nobody disturbs, so a confirm on the target proves the supervision part
-only. The bench's runs below have no bridge, so the deep stack paths of can_rx, diag and the flash
-task's slot writer do not run in them, which the results mark "deep paths not exercised: no bus".
+every health period, [app/update.h](../app/update.h)); on a bus no other node disturbs (no fault, no
+other controller's errors) they hold as the model's verdict, so a confirm on the target proves the
+supervision part only. The bench's runs below have no bridge, so the deep stack paths of can_rx,
+diag and the flash task's slot writer do not run in them, which the results mark "deep paths not
+exercised: no bus".
 
 ## The measured figures
 
@@ -838,6 +859,15 @@ hardware:
   real part's UART takes 10 bit times a byte, about 87 µs at 115,200 baud (computed, not
   measured): whether the log's 4 KiB ring and the mirror's 8 KiB ring keep up with the node at
   that rate is not shown here.
+- **Received frames come at the link's rate, not the bus's.** The frames of the bus reach the model
+  over UART1 as fast as QEMU and the host carry them: a frame's 20 bytes took about 0.6 to 3 ms at
+  the rates measured at M8's design stage (6.7 to 32 kB/s, host-dependent), and a frame of the bus
+  takes at most about 0.3 ms at 500 kbit/s. So the consecutive frames of an ISO-TP block sent with
+  STmin 0 reach the node several times further apart than on a bus, the model's wire queue barely
+  fills (2 frames at most in a review's instrumented run of the 500-frame burst), and whether the
+  node's reception (the receive FIFO, the receive task, ISO-TP) keeps up with such a block at the
+  bus's rate is not shown on the target. The wire queue's overflow is shown on the host
+  (tests/unit/test_can_ctrl.c, tests/system/test_can_flood.py).
 
 Beyond these, every time (QEMU is not cycle-accurate, [above](#the-measured-figures)), the bus
 (no CAN controller), the reset cause (no register: the cell only) and power cuts on the target

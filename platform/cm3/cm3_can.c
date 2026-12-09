@@ -4,29 +4,31 @@
  * (cm3_can.h).
  *
  * WHO TOUCHES WHAT. Every entry point of the model runs at one priority, CM3_PRIO_CAN: IRQ 31
- * (pended by the task side's requests) and TIMER1 (IRQ 9, the one-shot wake-up); both end in a
- * pass. Handlers of one priority never preempt each other on a Cortex-M3, so the model (s_ctrl)
- * is never re-entered and needs no lock. The mailboxes, the outstanding count, the abort mark
- * and the restart flag are shared by the driver's task (plat_can_tx(), plat_can_event(),
- * plat_can_abort_tx(), plat_can_request_restart()) and the pass. The task side changes them in a
- * critical section, which holds off CM3_PRIO_CAN (below configMAX_SYSCALL_INTERRUPT_PRIORITY),
- * and then pends IRQ 31; the pass cannot be interrupted by the task. The model never runs in
- * task context, so no task stack carries it. The status the pass publishes is read by
- * plat_can_get_status() in a critical section. The event FIFO is lib/ring's SPSC ring: the pass
- * pushes, the driver's task pops. The byte ring toward UART1 has one producer priority and one
- * consumer, UART1's transmit interrupt (lower priority, so it never interrupts a producer): the
- * pass writes its frames and the repeated ONLINE, and cm3_can_start() writes the epoch's first
- * bytes before it enables any source at CM3_PRIO_CAN. The producer writes the bytes and then the
- * head count, the consumer reads the head count and then the bytes, each a volatile access, and
- * each count is one 32-bit word, read and written whole. At a reset cm3_can_flush_bounded()
- * takes the consumer's place, with every interrupt masked, so that neither side runs meanwhile.
- * The link's decoder and the epoch gate belong to UART1's receive interrupt; the pass reads
- * whether the gate is open, at the same priority, and the receive interrupt takes the ONLINE's
- * wake-up back when the gate opens. The receive FIFO is another of lib/ring's SPSC rings: UART1's
- * receive interrupt pushes, the driver's receive task pops (plat_can_rx(), one task by
- * plat_can.h's rule). The counts are written by the pass, UART1's receive interrupt (both at
- * CM3_PRIO_CAN, so neither interrupts the other) and the task side inside its critical section,
- * which holds both off.
+ * (pended by the task side's requests), TIMER1 (IRQ 9, the one-shot wake-up) and UART1's receive
+ * interrupt (IRQ 2, which hands the model the frames of the link); each ends in a pass, the
+ * receive interrupt when it handed in a frame. Handlers of one priority never preempt each other
+ * on a Cortex-M3, so the model (s_ctrl) is never re-entered and needs no lock, and the times it
+ * is given, each read from plat_time_ns() when it is called, never go back. The mailboxes, the
+ * outstanding count, the abort mark and the restart flag are shared by the driver's task
+ * (plat_can_tx(), plat_can_event(), plat_can_abort_tx(), plat_can_request_restart()) and the
+ * pass. The task side changes them in a critical section, which holds off CM3_PRIO_CAN (below
+ * configMAX_SYSCALL_INTERRUPT_PRIORITY), and then pends IRQ 31; the pass cannot be interrupted
+ * by the task. The model never runs in task context, so no task stack carries it. The status the
+ * pass publishes is read by plat_can_get_status() in a critical section. The event FIFO is
+ * lib/ring's SPSC ring: the pass pushes, the driver's task pops. The byte ring toward UART1 has
+ * one producer priority and one consumer, UART1's transmit interrupt (lower priority, so it never
+ * interrupts a producer): the pass writes its frames and the repeated ONLINE, and
+ * cm3_can_start() writes the epoch's first bytes before it enables any source at CM3_PRIO_CAN.
+ * The producer writes the bytes and then the head count, the consumer reads the head count and
+ * then the bytes, each a volatile access, and each count is one 32-bit word, read and written
+ * whole. At a reset cm3_can_flush_bounded() takes the consumer's place, with every interrupt
+ * masked, so that neither side runs meanwhile. The link's decoder and the epoch gate belong to
+ * UART1's receive interrupt; the pass reads whether the gate is open, at the same priority, and
+ * the receive interrupt takes the ONLINE's wake-up back when the gate opens. The receive FIFO is
+ * another of lib/ring's SPSC rings: the pass pushes the frames the model delivers, the driver's
+ * receive task pops (plat_can_rx(), one task by plat_can.h's rule). The counts are written by the
+ * pass, UART1's receive interrupt (both at CM3_PRIO_CAN, so neither interrupts the other) and the
+ * task side inside its critical section, which holds both off.
  */
 #include "cm3_can.h"
 
@@ -96,6 +98,11 @@ typedef struct {
     box_state_t state;
 } mailbox_t;
 
+/* The entry point a pass runs for. Only UART1's receive interrupt is told apart: the frames its
+ * pass delivers are counted (link_rx_delivered), the one sign that this pass runs at all, since
+ * the passes of the other entry points deliver the same frames too, only later. */
+typedef enum { ENTRY_REQUEST = 0, ENTRY_TIMER, ENTRY_LINK_RX } entry_t;
+
 static mailbox_t s_mailboxes[PLAT_CAN_TX_MAILBOXES];
 static uint32_t s_outstanding; /* accepted frames whose event the driver has not taken */
 static uint32_t s_next_serial;
@@ -115,7 +122,7 @@ static spsc_ring_t s_events;
 static plat_can_isr_t s_isr;
 static void *s_isr_context;
 
-/* The frames received: UART1's receive interrupt pushes, the driver's receive task pops. */
+/* The frames received: the pass pushes what the model delivers, the driver's receive task pops. */
 static plat_can_rx_t s_rx_storage[PLAT_CAN_RX_FIFO_DEPTH];
 static spsc_ring_t s_rx;
 
@@ -128,6 +135,8 @@ static cm3_can_stats_t s_stats;
 
 static cm3_link_decoder_t s_link_rx; /* UART1's receive interrupt's */
 static cm3_link_gate_t s_gate;       /* UART1's receive interrupt's; the pass reads `open` */
+
+static void pass(entry_t entry); /* below: every entry point at CM3_PRIO_CAN ends in one */
 
 /* --------------------------------------------------------------------------------- the mirror */
 
@@ -300,35 +309,33 @@ static void repeat_online(uint64_t now_ns)
 
 /* --------------------------------------------------------------------- the link's receive side */
 
-/* A FRAME_IN the gate delivered, straight into the receive FIFO, as if a bus had carried it
- * (cm3_can.h, THE LINK'S RECEIVE SIDE). Temporary: a FRAME_IN is to go to the model's wire, and
- * the model to deliver the frame. True if it went in. */
+/* A FRAME_IN the gate delivered, onto the model's wire at the time its packet ended, as
+ * posix_can.c hands the model a frame its transport read (cm3_can.h, THE LINK'S RECEIVE SIDE).
+ * The model delivers it at its end of frame on the modelled bus (RX_DELIVER, in a pass), or
+ * counts it lost: wire_overruns, rx_lost_fault. True if it reached the model. */
 static bool receive(const cm3_link_packet_t *packet)
 {
-    plat_can_rx_t received = {.eof_ns = 0U};
-    bool delivered = false;
+    can_frame_t frame;
+    bool handed_in = false;
 
-    if (!cm3_link_layout_to_frame(packet->payload, &received.frame)) {
+    if (!cm3_link_layout_to_frame(packet->payload, &frame)) {
         /* No frame of the bus: what can_udp_decode() refuses on the host. */
         s_stats.link_bad++;
     } else {
         s_stats.link_rx_packets++;
-        received.eof_ns = plat_time_ns();
-        if (spsc_ring_push(&s_rx, &received)) {
-            s_stats.rx_delivered++;
-            delivered = true;
-        } else {
-            s_stats.rx_fifo_overruns++;
-        }
+        /* The model counts what it refuses; every frame of the layout is a valid CAN frame, so
+         * a refusal is the bus's (a fault, the node bus off) or a full wire queue. */
+        (void)can_ctrl_wire_rx(&s_ctrl, &frame, plat_time_ns());
+        handed_in = true;
     }
 
-    return delivered;
+    return handed_in;
 }
 
 void UART1_RX_Handler(void)
 {
     cm3_link_packet_t packet;
-    bool received = false;
+    bool handed_in = false;
 
     /* THE ORDER IS A RULE: clear INTSTATUS.RX first, then read DATA while STATE.RXFULL. QEMU's
      * model (cm3_regs.h, The interrupts) offers its next byte only once DATA has been read.
@@ -345,7 +352,7 @@ void UART1_RX_Handler(void)
         if (verdict == CM3_LINK_GATE_DELIVER) {
             if (packet.type == CM3_LINK_FRAME_IN) {
                 if (receive(&packet)) {
-                    received = true;
+                    handed_in = true;
                 }
             } else {
                 /* A SIM: counted only, until the controller has a fault to set. */
@@ -369,20 +376,16 @@ void UART1_RX_Handler(void)
     UART_INTSTATUS(UART1_BASE) = UART_INTSTATUS_RX;
 #endif
 
-    /* One call for all the frames of this entry, as a controller raises its receive interrupt
-     * once for a FIFO that is not empty. Before app_start() installs the ISR the frames wait in
-     * the FIFO, and the receive task finds them on its first wake-up. */
-    if (received && (s_isr != NULL)) {
-        BaseType_t woken = pdFALSE;
-
-        s_isr(s_isr_context, PLAT_CAN_IRQ_RX, &woken);
-        /* Counted, because the receive task also wakes on its own timeout and finds the frames
-         * then: without this call only the latency would show it. */
-        s_stats.rx_irqs++;
-        /* As in pass(): portYIELD_FROM_ISR() without its unsuffixed literal. */
-        if (woken != pdFALSE) {
-            SCB_ICSR = ICSR_PENDSVSET;
-        }
+    /* One pass for all the frames of this entry, as posix_can.c runs the model once after the
+     * frames of one read of its transport. A frame that passed on a free bus ends at its
+     * arrival and is delivered by this pass; one that waits for the bus, by the pass of
+     * TIMER1's wake-up at its end of frame, which this pass arms. Without it a frame would wait
+     * for the next pass of another entry point (a transmission, or TIMER1 armed for something
+     * else, up to MAX_WAKEUP_NS away), and a burst could fill the wire queue meanwhile. The
+     * frames this pass delivers are counted (link_rx_delivered): the other entry points deliver
+     * them too, later, so only that count shows this pass. */
+    if (handed_in) {
+        pass(ENTRY_LINK_RX);
     }
 }
 
@@ -513,8 +516,8 @@ static void serve_driver(uint64_t now_ns, uint32_t *causes)
     }
 }
 
-/* The pass's step 5: every action due at `now_ns`. */
-static void run_model(uint64_t now_ns, uint32_t *causes)
+/* The pass's step 5: every action due at `now_ns`, in a pass for `entry`. */
+static void run_model(uint64_t now_ns, entry_t entry, uint32_t *causes)
 {
     can_ctrl_action_t action;
 
@@ -546,8 +549,24 @@ static void run_model(uint64_t now_ns, uint32_t *causes)
             abort_box(action.handle, action.time_ns, causes);
             break;
 
-        case CAN_CTRL_ACTION_RX_DELIVER: /* never: no frame is handed in (THE LINK'S RECEIVE
-                                            SIDE in cm3_can.h) */
+        case CAN_CTRL_ACTION_RX_DELIVER: {
+            /* A frame of the link's at its end of frame on the modelled bus, the time the
+             * driver gets, as on the host (posix_can.c). */
+            const plat_can_rx_t received = {.frame = action.frame, .eof_ns = action.time_ns};
+
+            if (spsc_ring_push(&s_rx, &received)) {
+                s_stats.rx_delivered++;
+                if (entry == ENTRY_LINK_RX) {
+                    s_stats.link_rx_delivered++;
+                }
+                *causes |= PLAT_CAN_IRQ_RX;
+            } else {
+                /* The driver did not drain its FIFO: a receive overrun, as on hardware. */
+                s_stats.rx_fifo_overruns++;
+            }
+            break;
+        }
+
         case CAN_CTRL_ACTION_NONE:
         default:
             break;
@@ -559,8 +578,8 @@ static void run_model(uint64_t now_ns, uint32_t *causes)
                      now_ns, causes);
 }
 
-/* The pass's step 6: the status for plat_can_get_status(), and the model's counts. The receive
- * FIFO's overruns are not the model's: plat_can_get_status() reads them from the counts. */
+/* The pass's step 6: the status for plat_can_get_status(), the receive FIFO's overruns among
+ * it (the pass's own count, step 5), and the model's counts. */
 static void publish(void)
 {
     const can_ctrl_stats_t *const stats = can_ctrl_stats(&s_ctrl);
@@ -568,24 +587,28 @@ static void publish(void)
     s_status.state = (uint8_t)can_ctrl_state(&s_ctrl);
     s_status.tec = can_ctrl_tec(&s_ctrl);
     s_status.rec = can_ctrl_rec(&s_ctrl);
+    s_status.rx_fifo_overruns = s_stats.rx_fifo_overruns;
 
     s_stats.model_tx_frames = (uint32_t)stats->tx_frames;
     s_stats.tx_attempts_failed = (uint32_t)stats->tx_attempts_failed;
     s_stats.late_resyncs = (uint32_t)stats->late_resyncs;
+    s_stats.model_rx_frames = (uint32_t)stats->rx_frames;
+    s_stats.wire_overruns = (uint32_t)stats->wire_overruns;
+    s_stats.rx_lost_fault = (uint32_t)stats->rx_lost_fault;
 }
 
 /* ------------------------------------------------------------------------------------ the pass */
 
-/* One pass at plat_time_ns() (THE PASS in cm3_can.h): every entry point at CM3_PRIO_CAN but
- * UART1's receive interrupt ends in one. */
-static void pass(void)
+/* One pass at plat_time_ns() (THE PASS in cm3_can.h): every entry point at CM3_PRIO_CAN ends in
+ * one, UART1's receive interrupt when it handed the model a frame; `entry` says which. */
+static void pass(entry_t entry)
 {
     const uint64_t now_ns = plat_time_ns();
     uint32_t causes = 0U;
 
     s_stats.passes++;
     serve_driver(now_ns, &causes);
-    run_model(now_ns, &causes);
+    run_model(now_ns, entry, &causes);
     publish();
     repeat_online(now_ns);
     wake_at(WAKE_MODEL, can_ctrl_next_wakeup(&s_ctrl));
@@ -595,6 +618,11 @@ static void pass(void)
         BaseType_t woken = pdFALSE;
 
         s_isr(s_isr_context, causes, &woken);
+        /* Counted, because the receive task also wakes on its own timeout and finds the frames
+         * then: without this cause only the latency would show it. */
+        if ((causes & PLAT_CAN_IRQ_RX) != 0U) {
+            s_stats.rx_irqs++;
+        }
         /* What portYIELD_FROM_ISR() does (its register literal lacks a U suffix, MISRA rule
          * 7.2): pend PendSV, which switches tasks once no interrupt is active. */
         if (woken != pdFALSE) {
@@ -605,7 +633,7 @@ static void pass(void)
 
 void IRQ31_Handler(void)
 {
-    pass();
+    pass(ENTRY_REQUEST);
 }
 
 void TIMER1_Handler(void)
@@ -615,7 +643,7 @@ void TIMER1_Handler(void)
     TIMER1_INTSTATUS = 1U;
     s_armed_ns = WAKE_NEVER;
     s_stats.timer_wakeups++;
-    pass();
+    pass(ENTRY_TIMER);
 }
 
 /* ------------------------------------------------------------------------ plat_can.h, task side */
@@ -698,8 +726,6 @@ void plat_can_get_status(plat_can_status_t *out)
 {
     taskENTER_CRITICAL();
     *out = s_status;
-    /* Written by UART1's receive interrupt, which the critical section holds off as well. */
-    out->rx_fifo_overruns = s_stats.rx_fifo_overruns;
     taskEXIT_CRITICAL();
 }
 
