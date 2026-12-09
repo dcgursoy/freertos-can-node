@@ -23,7 +23,7 @@ simulated around it, so that all of it builds, runs and is tested on a laptop an
 | 4 | Simulated NOR flash, bootloader, A/B update logic | done |
 | 5 | ISO-TP, UDS download, end-to-end update | done |
 | 6 | Measurements and plots | done |
-| 7 | Cortex-M3 build in QEMU with a real bootloader jump | done |
+| 7 | Cortex-M3 build in QEMU with a real bootloader jump, and a UDS update over CAN onto it | done |
 | 8 | Final README and documentation | |
 
 ## What phase 0 contains
@@ -366,8 +366,8 @@ about a microcontroller. The final runs of phase 6's seven benches were made on 
 a clean tree, one bench after the other with `python bench/run_all.py` (its `--only` and
 `--from` options) on 2026-11-28, on AC power
 ([docs/measurements.md](docs/measurements.md#the-final-runs) has the record); target's, from
-phase 7, on the committed tree 10be65f. The table at the end of this section quotes their
-headline figures. Every result says
+phase 7 and its update over the bus, on the committed clean tree 5694d61 on 2026-12-09. The table
+at the end of this section quotes their headline figures. Every result says
 which of its figures are host timing of the FreeRTOS POSIX port and which do not depend on the
 host.
 
@@ -483,10 +483,10 @@ reaches 4712 bytes (SocketCAN flood, UDP flood), more than the 4096 bytes it was
 and 4648 bytes in the SocketCAN downloads and on the idle UDP bus; the idle task's is 2072 bytes
 against its 2048 in every condition, because host threads have x86-64 frames; that is no
 overflow of the target's stacks. Phase 7 measures those on the Cortex-M3 in QEMU: the deepest
-points seen in its workloads W1 to W3 are 924 of the health task's 2,044 usable bytes and 196 of
-the idle task's 1,020, and the smallest margin of any task is the flash task's 644 bytes, a task
-whose deep paths, like those of can_rx and diag, did not run, since these runs gave the target
-no bus ([results/target.json](results/target.json) `stacks`; every task in
+points seen in its workloads W1 to W5, an update over the bus and a bus off in a trial among
+them, are 1,012 of the health task's 2,044 usable bytes and 196 of the idle task's 1,020, and
+the smallest margin of any task is the flash task's 620 bytes, after the download, check and
+commit of an update ([results/target.json](results/target.json) `stacks`; every task in
 [the section on phase 7](#what-phase-7-adds)).
 
 ## What phase 7 adds
@@ -503,13 +503,18 @@ cycle-accurate and runs here without -icount, as fast as the host lets it, so no
 under it is a figure of the node: the target's results are bytes, counts and boot facts, and the
 node's times stay those of phase 6.
 
+A UDS update over ISO-TP onto the Cortex-M3 (QEMU) runs through the same flasher as the host,
+and the trial's confirm is shown to wait under an unacknowledged bus and after an injected bus
+off ([tests/target/test_update_cm3.py](tests/target/test_update_cm3.py)).
+
 - **The memory map** ([platform/cm3/ld/memory.ld](platform/cm3/ld/memory.ld)). QEMU models every
-  memory of the AN385 as RAM: there is no flash part, no CAN controller and no reset-cause
-  register. Of the product, only the bootloader is loaded into QEMU, at 0x0, and QEMU writes it
-  back at every reset, so no write can change it, which stands for a write-protected boot
-  sector. The flash is lib/flash's NOR model, with the host's layout, over the 16 MiB PSRAM at
-  0x21000000, which the harness backs with a file that keeps it across resets, QEMU runs and a
-  kill. The retained cell has one address in every program, 0x2001FF00, asserted at link time.
+  memory of the AN385 as RAM: there is no flash part, no CAN controller (lib/can's model stands
+  in for it, below) and no reset-cause register. Of the product, only the bootloader is loaded
+  into QEMU, at 0x0, and QEMU writes it back at every reset, so no write can change it, which
+  stands for a write-protected boot sector. The flash is lib/flash's NOR model, with the host's
+  layout, over the 16 MiB PSRAM at 0x21000000, which the harness backs with a file that keeps it
+  across resets, QEMU runs and a kill. The retained cell has one address in every program,
+  0x2001FF00, asserted at link time.
 - **A bootloader with a real jump** (`fcn_boot_cm3`,
   [platform/cm3/boot_main_cm3.c](platform/cm3/boot_main_cm3.c)). The host's steps and log lines
   on the same lib/boot, behind a validator that adds a check of the slot's vector table to
@@ -552,17 +557,25 @@ node's times stay those of phase 6.
   through a bridge to a UDP bus of the host, the bus's frames go through the model, and
   reception, ISO-TP and UDS run on the target
   ([tests/target/test_link_cm3.py](tests/target/test_link_cm3.py)), and so does an update over
-  the bus through the host's flasher, from the download to node B confirmed, and the refusal at
-  the check routine of an image that does not validate, the node staying on slot A
+  the bus through the host's flasher (with `--slow-link`, since the link is slower than the bus,
+  and `--slot-a/--slot-b`, so that it sends the image linked for the slot the node will write),
+  from the download to node B confirmed, and the refusal at the check routine of an image that
+  does not validate, the node staying on slot A
   ([tests/target/test_update_cm3.py](tests/target/test_update_cm3.py)). The confirm's CAN
-  conditions hold there as the model's verdict on a bus no other node disturbs, and on a bus
-  where nobody acknowledges, the trial's confirm waits until the bus hears it again.
+  conditions hold there as the model's verdict on a bus no other node disturbs, since the model
+  gives the acknowledgement as no peer on a UDP bus can. They are evaluated, not constant: on a
+  bus where nobody acknowledges, the trial goes error passive and its confirm waits until the bus
+  hears it again, and when 32 destroyed transmissions take the trial bus off, it recovers and
+  confirms by its own window, a whole window after the period of the bus off. The host's bus
+  faults run against the node through the bridge too
+  ([tests/target/test_bus_cm3.py](tests/target/test_bus_cm3.py)).
 - **The target's own stack marks** ([bench/target.py](bench/target.py),
   [results/target.json](results/target.json) and [its plot](results/target.png)), by two
   methods: the kernel's high-water mark of each task, which the node sends in BMS_TaskStats
   (method A), and the host's scan of the 0xA5 paint in a copy of each stack taken from the stopped
-  guest over QMP (method B); also the main stack, the bootloader's stack, the use of each memory
-  region and the sizes.
+  guest over QMP (method B); also the main stack, on which the controller model's passes run,
+  with GCC's count of the model's own frames on it, the bootloader's stack, the use of each
+  memory region and the sizes.
   [docs/measurements.md](docs/measurements.md#target-the-node-and-its-bootloader-on-the-cortex-m3-qemu)
   says how.
 - **Tests** ([scripts/test-target.sh](scripts/test-target.sh), CI's `target` job). lib/'s unit
@@ -571,49 +584,67 @@ node's times stay those of phase 6.
   the link contract of every ELF and payload; boot scenarios with test payloads and two
   fault-injection bootloaders; a FreeRTOS self-test (time across a wrap, a critical section
   against an interrupt, the log ring, a known frame seen by the high-water mark, every fatal
-  path's reason read by the next start); the CAN controller's contract, on the model; and the
-  node scenarios, in which node A runs 40 s of guest time across the tick wrap with its mirror
-  decoded, its stacks read by both methods and its build id the ELF's; and a `--quick` run of
+  path's reason read by the next start); the CAN controller's contract, on the model; the link,
+  the bus faults and the update over the bus through the bridge (above); and the node scenarios,
+  in which node A runs 40 s of guest time across the tick wrap with its mirror decoded, its
+  stacks read by both methods and its build id the ELF's; and a `--quick` run of
   bench/target.py (tests/target/test_bench_target.py). Static analysis covers the cm3 build too,
   and [bug 013](docs/bug-log.md#013-a-test-read-a-window-of-one-byte-enums-as-an-array-of-int)
   is the target's.
 
 The headline figures of the target, from [results/target.json](results/target.json), made by
-`python bench/target.py` from the committed clean tree 10be65f on the development laptop: three
+`python bench/target.py` from the committed clean tree 5694d61 on the development laptop: five
 workloads of 5 runs each, every run on a new flash file. *W1* is node A in lib/boot's factory
 state, adopted and run 60 s of guest time across the tick wrap; *W2* node B staged behind node A,
 its trial confirmed, then started as the confirmed image after a second power-on; *W3* the payload
 that faults, staged behind node A, rolled back after its three attempts, with node A running on.
-A peak is the deepest point these 15 runs reached, not a bound, and the margin is the usable
-stack less the peak less 64 bytes for an exception frame that may not have landed at the deepest
-point. "No bus" marks a task whose deep paths need a bus, which these runs do not give the target
-(they have no bridge): no frame was received, no diagnostic request served, no download run.
+In these three the node is alone on its modelled bus and receives nothing. *W4* is an update over
+the bus through the bridge: the flasher downloads node B 2.0.0 into node A's slot B, and node A
+checks and commits it (*W4/A*, measured before the reset); after the ECUReset, which the bench
+sends as a tester, the trial answers its UDS reads and the confirm routine (31 01 F0 00) confirms
+it (*W4/B*). *W5* is node B's trial on the bus through the bridge, taken bus off from its first
+frames (`can.inject tx 32`), recovered and confirmed by its own window. W4 runs the deep paths of
+can_rx, diag and flash, and W5 those of a bus off and its recovery, so no task is marked as not
+exercised (`not_exercised`). A peak is the deepest point these 30 measurements
+(W4's runs are measured twice) reached, not a bound, and the margin is the usable stack less the
+peak less 64 bytes for an exception frame that may not have landed at the deepest point.
 
 | Measurement | Result | Kind | Source |
 |---|---|---|---|
-| Task stacks: peak (methods A and B) of the usable bytes, and margin | can_rx 260 of 2,044, margin 1,720 (no bus); sensor 292 of 2,044, 1,688; process 476 of 2,044, 1,504; can_tx 292 of 2,044, 1,688; health 924 of 2,044, 1,056; flash 1,340 of 2,048, 644 (no bus); diag 260 of 2,048, 1,724 (no bus); IDLE 196 of 1,020, 760 | bytes, deepest seen under W1 to W3 | `stacks.<task>.configured_bytes`, `.max_peak_bytes`, `.margin_bytes`, `.not_exercised` |
-| Smallest task margin | the flash task's 644 bytes, from its peak of 1,340 in W2, where it confirms the trial (1,020 in W1 and W3); no margin below 0 | bytes; no bus | `summary.smallest_task_margin`, `stacks.flash.peak_a_bytes.by_workload`, `margins_below_zero` |
-| Method B less method A | 0 bytes for every task in all 15 runs; every peak the same in all 5 runs of a workload | bytes | `summary.method_b_minus_a_min`, `summary.method_b_minus_a_max`, `stacks.<task>.peak_a_bytes.by_workload.<W>.spread` |
-| The node's main stack, 4,096 bytes | main() before the scheduler 832, the handlers 224, margin 3,200 | bytes | `msp.size_bytes`, `summary.msp_main_before_scheduler_peak`, `summary.msp_handler_peak`, `summary.msp_margin` |
+| Task stacks: peak (methods A and B) of the usable bytes, and margin | can_rx 260 of 2,044, margin 1,720; sensor 292 of 2,044, 1,688; process 516 of 2,044, 1,464; can_tx 740 of 2,044, 1,240; health 1,012 of 2,044, 968; flash 1,364 of 2,048, 620; diag 556 of 2,048, 1,428; IDLE 196 of 1,020, 760 | bytes, deepest seen under W1 to W5 | `stacks.<task>.configured_bytes`, `.max_peak_bytes`, `.margin_bytes`, `.covered_by` |
+| Where the bus made a peak deeper | can_tx 740 in W5's bus off and recovery (292 in the others); diag 500 in W4/A and 556 in W4/B (at most 276 in the others); process 516 in W4/A (476 in the others); health 980 in W4/A, and 1,012 by method B in one W4/B run (948 in the others); can_rx 260 in every workload | bytes | `stacks.<task>.peak_a_bytes.by_workload`, `stacks.<task>.peak_b_bytes.by_workload` |
+| Smallest task margin | the flash task's 620 bytes, from its peak of 1,364 in W4/A, after the download, check and commit, and in W4/B (1,340 in W2 and W5, where the trial confirms itself; 1,020 in W1 and W3); no margin below 0 | bytes | `summary.smallest_task_margin`, `stacks.flash.peak_a_bytes.by_workload`, `margins_below_zero` |
+| Method B less method A | 0 bytes for every task in 29 of the 30 measurements, and 64 bytes for the health task in W4/B's run 5 (948 by method A, 1,012 by method B); the 5 runs of a workload differ by at most 64 bytes (diag in W4/B), and not at all for can_rx, sensor, can_tx, flash and IDLE | bytes | `summary.method_b_minus_a_min`, `summary.method_b_minus_a_max`, `stacks.<task>.b_minus_a_bytes`, `stacks.<task>.peak_a_bytes.by_workload.<W>.spread` |
+| The node's main stack, 4,096 bytes | main() before the scheduler 936 (840 in 29 of the 30 measurements, 936 in W5's run 5), the handlers 744 in W4/A (600 at most in W1 to W3; 224 in phase 7's runs before the controller model), margin 3,096; GCC's count of the model's own static frames on a handler's path, not a measurement, is at most 648 bytes, on UART1's receive handler | bytes | `msp.size_bytes`, `summary.msp_main_before_scheduler_peak`, `summary.msp_handler_peak`, `msp.by_workload`, `msp.pre_m8_handler_peak`, `msp.model_static_chain_bytes`, `summary.msp_margin` |
 | The bootloader's stack, 8,192 bytes | peak 1,376 for a factory adopt and a rollback, 1,212 for a trial and a confirmed start | bytes | `bootloader.stack_bytes`, `summary.bootloader_peak` |
-| Memory use | BOOT 22,788 of 65,536 bytes (34.8 %); RAM 11,384 of 130,816 for the bootloader (8.7 %) and 65,096 for each node image (49.8 %), main stack included; a slot's payload 63,980 of 1,048,320 (6.1 %) | bytes | `regions.boot`, `regions.ram.<program>`, `regions.slot.<program>` |
-| Counters | log lines dropped 0; frames the CAN stand-in aborted or refused, and mirror packets dropped, 0 in every run; heap_4's heap never set up (no figure for it) | count | `summary.log_dropped_lines`, `counters.can`, `summary.heap_set_up_in_runs` |
-| Boot records | every W1 run adopted node A (VTOR at entry 0x21002100); every W2 run started node B as a trial, attempt 1, at 0x21102100, and then as the confirmed image; every W3 run started the faulting payload for attempts 1 to 3, then node A with the hand-off ROLLBACK; no run repeated | functional facts | `boot_records`, `repeated` |
-| QEMU's speed on the development laptop, a loop of 40,000,000 instructions against timer 0 | median 1,944.6 guest instructions per µs (1,401.4 to 2,039.7 over 25 loops), 77.8 times what a 25 MHz Cortex-M3 retires at most | QEMU, not the node | `summary.qemu.guest_instructions_per_virtual_us`, `qemu.instructions_per_virtual_us`, `qemu.times_a_25_mhz_m3_at_most` |
+| Memory use | BOOT 22,788 of 65,536 bytes (34.8 %); RAM 11,384 of 130,816 for the bootloader (8.7 %) and 88,032 for each node image (67.3 %), main stack included; a slot's payload 72,032 of 1,048,320 (6.9 %) | bytes | `regions.boot`, `regions.ram.<program>`, `regions.slot.<program>` |
+| Counters | log lines dropped 0; frames the CAN driver refused for want of a free mailbox, and packets dropped on the way to UART1, 0 in every run; frames aborted 0 in W1 to W4 and 3 to 6 in each W5 run, where the transmit queue aborts what its mailboxes hold around the bus off; failed transmit attempts 32 in each W5 run and 0 in the others; heap_4's heap never set up (no figure for it) | count | `summary.log_dropped_lines`, `counters.can`, `summary.heap_set_up_in_runs` |
+| The update over the bus (W4) | in every run the flasher committed node B 2.0.0, an image of 72,288 bytes in 71 blocks of 1,024, every block answered and the check step ok, and the trial ended CONFIRMED by the confirm routine (`confirmed_by`), which the bench sent as a tester; node A's start received all 10,389 frames the bridge took from the bus for it, and the trial's start all 8 | functional facts; counts | `w4.runs[].flasher`, `.trial`, `.reception` |
+| The bus off in a trial (W5) | in every run the 32 injected errors were carried out, the controller went bus off once and came back error active with TEC and REC 0, and the update monitor counted 1 period with a bus off and asked for the confirm in period 51, a window being 50 periods | functional facts; counts | `w5.runs[].injection`, `.can`, `.monitor` |
+| Boot records | every W1 run adopted node A (VTOR at entry 0x21002100); every W2 run started node B as a trial, attempt 1, at 0x21102100, and then as the confirmed image; every W3 run started the faulting payload for attempts 1 to 3, then node A with the hand-off ROLLBACK; every W4 run started node A as the confirmed image, then, with the reset cause REQUESTED, node B 2.0.0 as a trial, attempt 1, at 0x21102100; every W5 run started node B as a trial, attempt 1; one run repeated, W5's run 4, after a start with the reset cause WATCHDOG | functional facts | `boot_records`, `repeated` |
+| QEMU's speed on the development laptop, a loop of 40,000,000 instructions against timer 0 | median 1,472.5 guest instructions per µs (1,155.4 to 2,114.9 over 25 loops), 58.9 times what a 25 MHz Cortex-M3 retires at most | QEMU, not the node | `summary.qemu.guest_instructions_per_virtual_us`, `qemu.instructions_per_virtual_us`, `qemu.times_a_25_mhz_m3_at_most` |
 
 The last row is the measured reason why no time of the node on QEMU is a figure: timer 0 follows
 the host's clock, and the guest runs as fast as the host lets it. -icount does not help: with
 sleep=off SysTick ran at half the rate of timer 0 when it was tried, so the FreeRTOS tick and the
 platform's clock would disagree by a factor of two, and with sleep=on virtual time is real time
 again ([tools/fcn_tools/qemu.py](tools/fcn_tools/qemu.py); that finding has no figure in the
-results). The stack marks hold for the code that ran: the paths a bus would drive did not run, so
-the peaks of can_rx, diag and flash are not those tasks' needs. QEMU's guest clock runs on while
-its CPU thread is held up, so a stall of the host can expire a watchdog with nothing wrong in the
-guest: node A's 40 s run in the tests is repeated once, with a warning, when that is its only
-fault, and the bench repeats such a run once and records it; the final runs needed no
-repetition (`repeated` is empty). The fault and NMI paths flush the log but print no
-stack report, a deviation from the phase 7 plan recorded in
-[docs/target.md](docs/target.md#deviations-from-the-phase-7-plan), which lists the others.
+results). Nor is the bus's timing on the target a figure: it is the model's, in QEMU's real time,
+and bus load and flood are not run on the target (`limits`). The stack marks hold for the code that
+ran, which W4 and W5 extend to a download, a trial's UDS reads and confirm, and a bus off and its
+recovery. The model gives the acknowledgement, as no peer on a UDP bus can, so the confirms of W2
+and W4/B hold as the model's verdict on a bus nobody disturbs, and W5's shows the bus-off
+condition evaluated (`not_exercised`). QEMU's guest clock runs on while its CPU thread is held
+up, so a stall of the host can expire a watchdog with nothing wrong in the guest: node A's 40 s
+run and the runs on the bus in the tests are repeated once, with a warning, when a start after
+the watchdog's reset is their only fault, and a run that updates the node with the flasher (the
+update, the bad image, bench W4) also when its failed step shows a stall of the host (a timeout,
+an unexpected response or a failed blocking send while the guest's bytes paused and resumed,
+[docs/target.md](docs/target.md#how-the-target-tests-run)); the bench repeats such a run once
+and records it; one final run needed it, W5's run 4, and its repetition passed (`repeated`).
+The fault and NMI paths flush the log but print no stack report, a deviation from the phase 7
+plan recorded in [docs/target.md](docs/target.md#deviations-from-the-phase-7-plan), which lists
+the others.
 
 ## Build and test
 
@@ -710,9 +741,9 @@ tests/           unit/ (Unity), platform/ (tests of the host layer), python/ (py
 tools/           Python package: node and bus control, UDP bus for python-can, decoding and
                  E2E checks, the schedulability check, the image format and the flash file,
                  the UDS tester and the flasher, result files and what the benches share
-                 (the runner, the bus observer, the analyses), QEMU and the UART1 mirror for
-                 the target; the codec generator; cm3_run.py, the runner of the target's
-                 unit tests
+                 (the runner, the bus observer, the analyses), QEMU, the UART1 link's codec
+                 and the bridge that puts the target on a CAN bus; the codec generator;
+                 cm3_run.py, the runner of the target's unit tests
 bench/           the benches (one script per measurement, bench/README.md) and run_all.py, the
                  final runs; they write results/
 results/         measured data (JSON with provenance and the build ids) and plots of the final
