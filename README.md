@@ -697,6 +697,11 @@ outright (a step that does fails it with that step's status). CI's check job doe
 step passes after a 75 and records it, the later steps run, and the job's last step fails the
 job with 75 and names the steps that missed timing tolerances. In the target job the bug log's
 run is the last check, so a 75 there fails the job without leaving a check unrun.
+The protocol's own timers are not timing tolerances, except in a test marked `timing` that
+judges such a time itself: the system tests on the diagnostic connection need the host to keep
+to them (N_Bs, N_Cr, S3server), as any tester must, and a test that fails because the host
+missed one fails outright, without a repetition
+([docs/diagnostics.md](docs/diagnostics.md#the-protocols-own-timers-in-the-system-tests)).
 `scripts/test-system.sh` tests the
 `fcn_tools` of the checkout it runs in:
 it puts that `tools/` directory on `PYTHONPATH` and stops if Python imports the package from

@@ -81,7 +81,8 @@
  * nothing, because no code runs before it: the start-up code finds IWDGRSTF set in RCC_CSR and
  * reports PLAT_RESET_WATCHDOG, and reads the cell for the software reasons; PORRSTF set means
  * power-on whatever the cell says. Then it clears the flags (RMVF). That is an STM32's, an
- * example of a part with a reset-cause register.
+ * example of a part with a reset-cause register; the documents of ST it was checked against,
+ * RM0008 not among them, are in docs/faults.md, "Sources of the STM32 statements".
  *
  * ON QEMU'S AN385 (platform/cm3/cm3_retained.h, cm3_reset.h; docs/target.md). The board has no
  * reset-cause register, so the cell is the only source of the cause. A software reset writes its

@@ -216,11 +216,14 @@ stripped build:
 |---|---|---|---|
 | release (RelWithDebInfo, `-O2 -g`), phase 4 | 1,011,792 | 186,768 | yes |
 | release, phase 5 | 1,319,752 | 244,112 | yes, with 804,208 bytes to spare |
+| release, final runs of phase 6 (529f1de) | not recorded | 252,304 | yes, with 796,016 bytes to spare |
 | debug, phase 5 | 814,736 | 326,032 | yes |
 | asan, phase 5 | 3,537,232 | 2,172,064 | no |
 
 (`stat -c %s $FCN_BUILD_ROOT/<preset>/bin/fcn_node` and `strip -o`: the phase 4 figures as that
-phase measured them, the phase 5 ones on the build of 2026-11-22.)
+phase measured them, the phase 5 ones on the build of 2026-11-22. The row of the final runs is
+the payload of the image [results/updates.json](../results/updates.json) was measured with:
+`image_bytes` 252,560 with the header.)
 `tests/system/test_flash_file.py` checks that the release build fits. The system tests pack
 stripped images of the release build: they are smaller (less to erase and write per update),
 and the asan run of `scripts/test-system.sh` starts the same images, since its own node is no

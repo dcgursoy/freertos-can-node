@@ -19,9 +19,9 @@
  * HOST STALLS. A gap between two passes longer than WDG_GAP_MAX_NS counts as WDG_GAP_MAX_NS
  * (and is counted in `gaps`). A virtual machine that is descheduled, or a host too loaded to
  * run the process, stops the node's tasks as well; without this rule the thread, which wakes
- * first, would reset a node that had no chance to kick. A target's watchdog does not count
- * while its clock is stopped either. The rule only ever makes a reset later. Ordinary
- * scheduling delays of a few milliseconds are far below the limit and count in full.
+ * first, would reset a node that had no chance to kick. The rule is the model's alone (an IWDG
+ * counts on, on its own clock, when the main clock stops) and only ever makes a reset later.
+ * Ordinary scheduling delays of a few milliseconds are far below the limit and count in full.
  *
  * A KICK RACING THE EXPIRY. A kick whose count has not reached the thread when it decides is
  * not seen: the reset happens although the task kicked a moment before. That is a kick that

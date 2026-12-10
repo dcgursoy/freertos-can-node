@@ -867,3 +867,32 @@ one on the UDP bus, about a second a run each. Planted the same way, a refused f
 and a receive task that waits for room in the queue each failed both (`rx_lost` 0 where 7 is
 due), and a diagnostic task without the cap of 2 events a tick failed the timing one (no budget
 wait).
+
+### The protocol's own timers in the system tests
+
+The system tests that use the node's diagnostic connection, with the flasher, with can-isotp or
+frame by frame, need the host to do what the protocol asks of any tester. Except where a test
+judges such a time itself (the last rule below), these timers are accepted as bounds; they are not
+timing tolerances ([README](../README.md), status 75), so a test that fails because the host
+missed one fails outright and is not repeated:
+
+- N_Bs and N_Cr, 1000 ms: the tester's next flow control or consecutive frame while the node waits
+  for it. N_As and N_Ar, 1000 ms: the node's own frame sent on the bus.
+- S3server, 5000 ms: the tester's next request in a session other than the default one.
+
+Three rules keep the tests clear of these bounds:
+
+- A pause that looks for a frame that must not come, while the node waits for the tester's next
+  frame, is `QUIET_IN_TIMER_S`, 0.1 s
+  ([test_diag_isotp.py](../tests/system/test_diag_isotp.py)), which leaves the host 0.9 s of the
+  timer.
+- A test that lets a timer run out waits longer than the timer (`BEYOND_TIMEOUT_S`, 2 s, and
+  `BEYOND_S3_S`, 5.5 s, [tester.py](../tools/fcn_tools/tester.py)); the difference is the host's
+  margin.
+- Where a time is what the test judges, it is a timing tolerance and the test is marked `timing`:
+  an answer within P2server, the cadence of responsePending, a session kept past S3server by
+  TesterPresent ([test_diag_services.py](../tests/system/test_diag_services.py)), an answer that
+  the tester's flow controls, each within N_Bs, hold until the ECUReset behind it comes at its
+  deadline ([test_download_faults.py](../tests/system/test_download_faults.py)). In the last two a
+  host that misses S3server or N_Bs has missed a timing tolerance, and the test is repeated once.
+  The functional test of the same ECUReset passes whether or not the host met N_Bs.

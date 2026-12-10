@@ -33,9 +33,10 @@
  * never resets earlier than the timeout after the last kick. A gap of more than 50 ms between
  * two of its passes counts as 50 ms only: the host stopped running the process (a loaded
  * machine, a virtual machine that was descheduled), and the node's tasks could not kick in that
- * time either, just as a target's watchdog does not count while its chip is not clocked. Such
- * gaps delay a reset; they never cause one. Ending the scheduler in an orderly way (host only,
- * plat_end_scheduler()) switches the simulated board off and the watchdog with it.
+ * time either. Such gaps delay a reset; they never cause one. That is the host model's alone: an
+ * IWDG has its own clock and counts on when the main clock stops. Ending the scheduler in an
+ * orderly way (host only, plat_end_scheduler()) switches the simulated board off and the
+ * watchdog with it.
  */
 #ifndef FCN_PLAT_WDG_H
 #define FCN_PLAT_WDG_H
@@ -50,8 +51,10 @@
  *  reload register at the maximum (4096 counts), the largest prescaler (256) and the nominal
  *  40 kHz of its LSI clock, 4096 x 256 / 40000 Hz = 26.2144 s, rounded down. The LSI varies
  *  widely from part to part (see the device's datasheet), so a target sets the timeout for its
- *  fastest LSI; the host model keeps time exactly. The range stays the interface's on the
- *  AN385, whose CMSDK watchdog counts at 25 MHz (LOAD = timeout in ms x 25,000, cm3_wdg.h). */
+ *  fastest LSI; the host model keeps time exactly. The documents of ST these statements were
+ *  checked against, RM0008 not among them, are in docs/faults.md, "Sources of the STM32
+ *  statements". The range stays the interface's on the AN385, whose CMSDK watchdog counts at
+ *  25 MHz (LOAD = timeout in ms x 25,000, cm3_wdg.h). */
 #define PLAT_WDG_TIMEOUT_MAX_MS 26214U
 
 /**

@@ -533,8 +533,11 @@ IWDG of an STM32 is:
 - `plat_wdg_start(timeout_ms)` starts it with a timeout of 1 to 26214 ms (`PLAT_WDG_TIMEOUT_MIN_MS`,
   `PLAT_WDG_TIMEOUT_MAX_MS`: the longest timeout of an STM32F1 IWDG, 4096 counts of its 12-bit
   reload register at the largest prescaler, 256, on the nominal 40 kHz of its LSI clock:
-  4096 × 256 / 40000 Hz = 26.2144 s). The start counts as the first kick. A timeout out of range
-  and a second start are refused: once it runs, the watchdog cannot be stopped or reconfigured.
+  4096 × 256 / 40000 Hz = 26.2144 s; [the sources](#sources-of-the-stm32-statements)). The start
+  counts as the first kick. A timeout out of range and a second start are refused: once it runs,
+  the watchdog cannot be stopped or reconfigured. (An IWDG cannot be stopped either, but its
+  prescaler and reload registers can be written again while it runs; this interface leaves that
+  out.)
   (On the Cortex-M3 target the bootloader arms it for the image's start, and the image's first
   start takes that arming over with its own timeout: [docs/target.md](target.md).)
 - `plat_wdg_kick()` starts the count again. On a target it is one store to the key register
@@ -551,9 +554,10 @@ after <k> kicks` to stderr, `<k>` the kicks it counted since its start, and call
 - **Never early**: the counted time is never more than the real time since the last kick it saw.
 - **Late by at most one pass and the host's wake-up latency** while the host runs the thread.
 - **Host stalls**: a gap of more than 50 ms between two passes counts as 50 ms and is counted in
-  `hw_watchdog.gaps`. A host that stops running the process stops the node's tasks as well, as a
-  target's watchdog does not count while its chip is not clocked, so such gaps can only delay a
-  reset, never cause one.
+  `hw_watchdog.gaps`. A host that stops running the process stops the node's tasks as well, so
+  they could not kick; with this rule such gaps can only delay a reset, never cause one. The rule
+  is the host model's alone: an IWDG runs from its own LSI clock and counts on when the main clock
+  stops, so there such a stall, if it outlasts the timeout, ends in a reset.
 - A kick that races the expiry is lost, and the reset happens: that kick came after a whole
   timeout without one.
 - The orderly end of a run, which exists only on the host (SIGTERM, `--duration-s`), switches
@@ -844,10 +848,11 @@ these short waits, since its hold has ended before the node stops.
 ## What a target would use
 
 - **The watchdog: the IWDG.** Start with 0xCCCC to IWDG_KR; unlock the prescaler and reload
-  registers with 0x5555 and write PR and RLR (waiting for IWDG_SR to clear); kick with 0xAAAA.
-  Its LSI clock varies widely from part to part, so the timeout is set for the fastest LSI the
-  datasheet allows. The option byte WDG_SW can select the "hardware watchdog", which the chip
-  starts by itself at every reset, so that a hang before the application starts it is caught
+  registers with 0x5555 and write PR and RLR, each only while its update bit in IWDG_SR (PVU,
+  RVU) is clear; kick with 0xAAAA. Its LSI clock varies widely from part to part (30 to 60 kHz
+  around the nominal 40 on an STM32F103x8), so the timeout is set for the fastest LSI the
+  datasheet allows. The option bit WDG_SW can select the "hardware watchdog", which the chip
+  starts by itself at power-on, so that a hang before the application starts it is caught
   too. DBGMCU_CR.DBG_IWDG_STOP stops it while a debugger halts the core. The window watchdog
   (WWDG) would add a lower bound on the kick period; the host model has none.
 - **The reset cause: the RCC_CSR flags.** PORRSTF (power-on or power-down), PINRSTF (the NRST
@@ -872,6 +877,30 @@ these short waits, since its hold has ended before the node stops.
   [tests/target/test_link_contract.py](../tests/target/test_link_contract.py)).
 - **The DTCs** are read and cleared over UDS (phase 5) as they are; keeping them across a
   reset would need a function that restores a saved state, which this project does not add.
+
+### Sources of the STM32 statements
+
+Of the STM32 statements above and those of
+[the hardware watchdog](#the-hardware-watchdog-plat_wdgh), plat_wdg.h and plat_retained.h, the
+facts listed here were checked against three documents of ST:
+
+- [RM0041](https://www.st.com/resource/en/reference_manual/rm0041-stm32f100xx-advanced-armbased-32bit-mcus-stmicroelectronics.pdf)
+  Rev 6, the reference manual of the STM32F100xx: the IWDG's own clock, the LSI, on which it stays
+  active when the main clock fails and in Stop and Standby modes (sections 18.1 and 18.2), its
+  keys, registers and hardware watchdog (18.3 and 18.4), its longest timeout at 40 kHz, 26214.4 ms
+  (Table 86), and that only a reset stops it (4.3.4); the WWDG's window (19.2); SYSRESETREQ as the
+  software reset (6.1.1); the RCC_CSR flags and RMVF (6.3.10); DBG_IWDG_STOP (25.15.3).
+- [PM0075](https://www.st.com/resource/en/programming_manual/pm0075-stm32f10xxx-flash-memory-microcontrollers-stmicroelectronics.pdf)
+  Rev 2, the flash programming manual of the STM32F101xx to F107xx: WDG_SW (Table 9).
+- [DS5319](https://www.st.com/resource/en/datasheet/stm32f103c8.pdf) Rev 20, the datasheet of the
+  STM32F103x8 and xB: the LSI's frequency, 30, 40 and 60 kHz (minimum, typical, maximum,
+  Table 25), and an IWDG with a 12-bit counter on that clock (section 2.3.15).
+
+The reference manual of the STM32F103 itself, RM0008, was not read. That its IWDG, RCC_CSR and
+DBGMCU_CR are those of RM0041 is from general knowledge, not checked against RM0008; so is that
+the hardware watchdog starts again after every reset, where RM0041 says only "at power-on".
+
+### The target of phase 7
 
 The STM32 above is an example of a part with a reset-cause register. **The target of phase 7,
 QEMU's AN385** ([target.md](target.md#reset-causes-and-the-retained-cell)), has none, so there
