@@ -203,13 +203,90 @@ def test_wrong_input_raises():
         e2e.check(config, 0, bytes(9))
     with pytest.raises(ValueError):
         e2e.check(config, 15, None)
+    # crc_offset 4 comes with the counter moved to bit 12: at bit 8 the counter would overlap
+    # the CRC (bits 4 to 11), so the overlap rule would refuse the entry even without the byte
+    # rule, and the entry would not guard the byte rule.
     for bad in (dict(max_delta_counter=0), dict(max_delta_counter=15), dict(data_length=12),
                 dict(data_length=8), dict(data_length=264), dict(data_id=0x10000),
-                dict(crc_offset=4), dict(counter_offset=6), dict(counter_offset=0),
-                dict(data_id=0x1000, data_id_mode=DataIdMode.NIBBLE),
+                dict(crc_offset=4, counter_offset=12), dict(counter_offset=6),
+                dict(counter_offset=0), dict(data_id=0x1000, data_id_mode=DataIdMode.NIBBLE),
                 dict(data_id_mode=DataIdMode.NIBBLE, data_id_nibble_offset=8)):
         with pytest.raises(ValueError):
             Config(**{"data_id": 0x123, **bad})
+
+
+def test_crc_offset_has_to_be_a_whole_byte():
+    """The CRC is a whole byte of the message (protect writes byte CRCOffset / 8), so a CRC
+    offset on a nibble boundary is refused even where the counter is clear of it; the
+    counter and the Data ID nibble may sit on any multiple of 4."""
+    for crc_offset, counter_offset in ((4, 12), (12, 0)):
+        with pytest.raises(ValueError, match="crc_offset .* is not a multiple of 8"):
+            Config(data_id=0x123, crc_offset=crc_offset, counter_offset=counter_offset)
+
+
+def test_fields_may_end_at_the_last_bit_of_the_message():
+    """A field that ends exactly at the end of the message fits: 11C in a 2-byte message has
+    its Data ID nibble in bits 12 to 15. The bytes are CRC-8/GSM-A over 23 00 (Data ID low
+    byte, 0 for the high byte in NIBBLE mode) and byte 1, 10: 0x71."""
+    config = Config(data_id=0x123, data_length=16, data_id_mode=DataIdMode.NIBBLE)
+    message, _ = e2e.protect(config, 0, bytes(2))
+    assert message == bytes.fromhex("71 10")
+    assert e2e.check(config, 14, message) == (Status.OK, 0)
+    # The counter in the last nibble, and the CRC in the last byte, fit as well ...
+    Config(data_id=1, data_length=16, counter_offset=12)
+    Config(data_id=1, data_length=16, crc_offset=8, counter_offset=0)
+    # ... and one nibble further does not.
+    with pytest.raises(ValueError, match="outside a message of 16 bits"):
+        Config(data_id=1, data_length=16, counter_offset=16)
+
+
+def test_crc_in_byte_1_covers_byte_0_and_the_bytes_after_it():
+    """Fig. 6.97 with CRCOffset 8: byte 0 enters the CRC, then bytes 2 onward; the CRC byte
+    itself does not. Expected: CRC-8/GSM-A over 23 01 A0 11 22 33 44 55 66 = 0x13."""
+    config = Config(data_id=0x123, crc_offset=8, counter_offset=0)
+    message, _ = e2e.protect(config, 0, bytes.fromhex("A0 00 11 22 33 44 55 66"))
+    assert message == bytes.fromhex("A0 13 11 22 33 44 55 66")
+    assert e2e.check(config, 14, message) == (Status.OK, 0)
+
+
+def test_crc_in_byte_1_covers_a_single_last_byte():
+    """With the CRC in byte 1 of 3, the one byte after it is protected too: GSM-A over
+    23 01 00 00 is 0x7F, over 23 01 00 FF 0xBB. A damaged bit in byte 2 gives ERROR."""
+    config = Config(data_id=0x123, data_length=24, crc_offset=8, counter_offset=0)
+    message, _ = e2e.protect(config, 0, bytes(3))
+    assert message == bytes.fromhex("00 7F 00")
+    assert e2e.protect(config, 0, bytes.fromhex("00 00 FF"))[0] == bytes.fromhex("00 BB FF")
+    for bit in range(8):
+        damaged = bytearray(message)
+        damaged[2] ^= 1 << bit
+        assert e2e.check(config, 14, bytes(damaged)) == (Status.ERROR, 14), bit
+
+
+def test_nibble_mode_refuses_a_data_id_with_another_high_nibble():
+    """In NIBBLE mode only the Data ID's low byte enters the CRC, and the nibble that is sent
+    is CRC'd as received, so a frame of 0x223 has a good CRC under 0x123 as well. The
+    comparison of the received nibble with its own Data ID's high nibble is what refuses it."""
+    sent, _ = e2e.protect(Config(data_id=0x223, data_id_mode=DataIdMode.NIBBLE), 0, bytes(8))
+    assert sent == bytes.fromhex("FC 20 00 00 00 00 00 00")
+    own = Config(data_id=0x223, data_id_mode=DataIdMode.NIBBLE)
+    other = Config(data_id=0x123, data_id_mode=DataIdMode.NIBBLE)
+    assert e2e.check(own, 14, sent) == (Status.OK, 0)
+    assert e2e.check(other, 14, sent) == (Status.ERROR, 14)
+
+
+def test_receiver_status_is_the_status_of_its_last_check():
+    """Receiver.status is the E2E_P11CheckState status: every check sets it, and a check that
+    raises (an input error) leaves it and the counter as they were. test_c_and_python_agree
+    sends it to the C side as the state before each step of the sequences."""
+    receiver = e2e.Receiver(Config(data_id=0x123))
+    frame, _ = e2e.protect(receiver.config, 0, bytes(8))
+    assert receiver.check(frame) == Status.OK
+    assert (receiver.status, receiver.counter) == (Status.OK, 0)
+    assert receiver.check(None) == Status.NONEWDATA
+    assert (receiver.status, receiver.counter) == (Status.NONEWDATA, 0)
+    with pytest.raises(ValueError):
+        receiver.check(bytes(7))
+    assert (receiver.status, receiver.counter) == (Status.NONEWDATA, 0)
 
 
 # Undetected errors of an 8-byte message, all 64 bits transmitted: counted by brute force.
@@ -280,6 +357,16 @@ def test_data_id_crc_classes():
     message, _ = e2e.protect(Config(data_id=0x123), 0, bytes(8))
     assert e2e.check(Config(data_id=0x0A0), 14, message) == (Status.OK, 0)
     assert e2e.check(Config(data_id=0x124), 14, message) == (Status.ERROR, 14)
+
+
+def test_data_id_crc_takes_every_16_bit_data_id():
+    """Mode BOTH Data IDs are 16 bits, 0xFFFF included: CRC-8/GSM-A over FF FF is 0x85, and
+    over 00 00 it is 0. Values outside 16 bits are refused."""
+    assert e2e.data_id_crc(0xFFFF) == 0x85
+    assert e2e.data_id_crc(0) == 0
+    for data_id in (0x10000, -1):
+        with pytest.raises(ValueError, match="does not fit 16 bits"):
+            e2e.data_id_crc(data_id)
 
 
 # ------------------------------------------------------------------------------------------
