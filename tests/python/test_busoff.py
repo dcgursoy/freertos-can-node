@@ -5,6 +5,7 @@ rule the analysis checks must catch the record that breaks it. Also the client s
 can.trace (fcn_tools.simctl) against a small server that pages its records."""
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import socket
 import sys
@@ -240,6 +241,10 @@ def test_a_kernel_interval_counts_only_where_the_monotonic_clock_agrees():
     assert busoff.kernel_interval_ns(a, b) == 114_900_000
     stepped = busoff.Heard(1_115_000_000, 1154.1149, 1, b"")   # realtime stepped by 1054 s
     assert busoff.kernel_interval_ns(a, stepped) is None
+    # "Within" the limit includes it: clocks 1 ms apart still agree, and the kernel's 1 ms
+    # counts (docs/measurements.md leaves out only trials whose clocks disagreed by more).
+    tie = busoff.Heard(1_002_000_000, 100.001, 1, b"")
+    assert busoff.kernel_interval_ns(a, tie) == 1_000_000
 
 
 # ------------------------------------------------------------------------------ one trial
@@ -360,6 +365,42 @@ def test_a_trial_must_start_with_its_fault():
     assert out["problems"] == ["the trial's first record is not its fault (inject_tx 32)"]
 
 
+def change_record(trial: Trial, kind: str, **changes) -> None:
+    """Changes the fields of the trial's one record of `kind`."""
+    (index,) = [i for i, r in enumerate(trial.records) if r.kind == kind]
+    trial.records[index] = dataclasses.replace(trial.records[index], **changes)
+
+
+def test_the_removal_the_bench_was_told_must_be_the_one_in_the_trace():
+    # can.fault none's reply and the trace's record of it are the same pass: a node whose two
+    # disagree breaks a rule of the analysis, which the bench cannot repeat away.
+    trial = Trial()
+    out = busoff.trial_figures(dataclasses.replace(trial.input(), removal_ns=trial.removal + 1))
+    assert out["problems"] == ["can.fault none's time and its trace record differ"]
+    assert out["retry"] is False
+
+
+def test_the_drivers_request_must_come_before_the_pass_that_served_it():
+    # The trace's restart pass 1 µs before the log's request: the node cannot serve a request it
+    # has not made, so the log and the trace contradict each other.
+    trial = Trial()
+    change_record(trial, "restart", pass_ns=trial.asked - 1_000)
+    out = busoff.trial_figures(trial.input())
+    assert out["problems"] == ["the driver's request in the log does not fit the trace"]
+    assert out["figures"]["request_to_count"] == -1_000
+
+
+def test_the_first_frames_length_starts_at_its_start_of_frame_not_its_mailbox():
+    # A late pass moved the first frame's start 10 bit times after its submit: the frame on the
+    # bus (from the mailbox) still counts them, its length in bit times does not.
+    trial = Trial()
+    change_record(trial, "first_tx", start_ns=trial.submit + 10 * BIT)
+    out = busoff.trial_figures(trial.input())
+    assert out["problems"] == []
+    assert out["figures"]["first_frame_on_bus"] == 236_000
+    assert out["figures"]["first_frame_on_bus_bits"] == 108.0
+
+
 # ---------------------------------------------------------------------- the observer
 
 
@@ -425,9 +466,12 @@ def test_what_the_observer_heard_around_a_trial():
     assert seen["removal_to_observer_ns"] == arrival - trial.removal
     assert seen["heartbeats_lost"] == 10 and seen["first_heartbeat_fresh"] is True
     assert seen["dtc_bus_off_after"] is True and seen["dtc_passive_after"] is True
-    healed = seen["dtc_bus_off_healed_ns"]
-    assert 4_950_000_000 <= healed < 4_950_000_000 + 100_000_000
-    assert 1_000_000_000 <= seen["dtc_passive_healed_ns"] < 1_100_000_000
+    # From error active (the model's), not from the first frame heard: the BMS_Faults come every
+    # 100 ms from the arrival, 375 µs after error active, and the first without the bit is the
+    # 50th (bus off) or the 10th (error passive).
+    assert arrival - trial.active == 375_000
+    assert seen["dtc_bus_off_healed_ns"] == 5_000_375_000
+    assert seen["dtc_passive_healed_ns"] == 1_000_375_000
 
 
 def test_a_stale_heartbeat_and_dtcs_missing_from_the_first_frame_are_figures_not_problems():
@@ -538,6 +582,19 @@ def test_a_persisting_short_that_breaks_the_policy_is_reported():
         "the short was never removed"]
 
 
+def test_a_recovery_recorded_before_its_restart_is_a_problem():
+    # The second bus off's recovery (2 -> 0) ahead of its restart in the trace: the model's times
+    # are unchanged, so only the order says the trace is wrong. That bus off then has no
+    # recovery, and so one recovery fewer counts under the short.
+    records, log = persisting()
+    i = [n for n, r in enumerate(records) if r.kind == "restart"][1]
+    records[i], records[i + 1] = records[i + 1], records[i]
+    assert (records[i].kind, records[i].state, records[i + 1].kind) == ("state", 0, "restart")
+    assert busoff.persist_figures(records, log, BITRATE, 3)["problems"] == [
+        "a bus off without its restart and recovery in the trace",
+        "1 recoveries while the short was there, not 2"]
+
+
 # ------------------------------------------------------------------- the run's counts
 
 
@@ -604,6 +661,18 @@ def test_a_message_may_be_heard_once_more_than_its_queue_counted_it_sent():
     assert [c.name for c in checks if not c.ok] == [
         "BMS_Heartbeat: frames heard, from sent to sent + pending",
         "BMS_Fault: frames heard, from sent to sent + pending"]
+
+
+def test_a_message_never_heard_counts_as_none_heard():
+    # The statistics name an identifier the bus never carried: every total still fits, so only
+    # that message's own count can tell, and it must count the frames heard as 0.
+    stats = run_stats()
+    stats["telemetry"]["messages"]["BMS_Fault"]["id"] = 0x011
+    checks = busoff.session_checks(stats, 5, 3, run_log(), {0x030: 2000, 0x010: 980}, 21, 0)
+    assert [c.name for c in checks if not c.ok] == [
+        "BMS_Fault: frames heard, from sent to sent + pending"]
+    check = next(c for c in checks if c.name.startswith("BMS_Fault: frames heard"))
+    assert check.found == 0
 
 
 def test_an_observer_that_lost_frames_skips_the_frame_counts():
