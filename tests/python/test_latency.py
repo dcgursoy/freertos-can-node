@@ -136,6 +136,24 @@ def test_a_latency_beyond_the_bound_is_refused():
         latency.frame_latency("BMS_PackStatus", 0x20, frames_of([0], [late]), 1, ten_samples())
 
 
+def test_a_latency_of_exactly_the_bound_is_kept():
+    # The bound refuses a frame that ends more than MAX_LATENCY_NS after its sample's release,
+    # not one that ends exactly then (sample 0 is released at 1000).
+    found = latency.frame_latency("BMS_PackStatus", 0x20,
+                                  frames_of([0], [1000 + latency.MAX_LATENCY_NS]), 1,
+                                  ten_samples())
+    assert found.from_release_ns.tolist() == [latency.MAX_LATENCY_NS]
+
+
+def test_a_median_latency_of_exactly_a_period_is_refused():
+    # With period_ns the median must be below the sensor's period: a node whose frames usually
+    # take a whole period would have missed every deadline of its task table (frame_latency()),
+    # and exactly one period (10,000 ns) is a whole one.
+    with pytest.raises(MatchError, match="or more"):
+        latency.frame_latency("BMS_PackStatus", 0x20, frames_of([0], [11_000]), 1,
+                              ten_samples(), period_ns=10_000)
+
+
 def test_a_sample_missing_between_the_trace_s_samples_is_refused():
     samples = ten_samples()
     holed = latency.Samples(*(np.delete(getattr(samples, name), 4) for name in
@@ -158,6 +176,11 @@ def test_the_observer_must_have_seen_exactly_the_frames_the_node_sent():
     other[1, 7] ^= 1
     with pytest.raises(MatchError, match="frame 1"):
         latency.match_observed(data, [8, 8], other, [8, 8])
+    # The first frame is compared as well.
+    other = data.copy()
+    other[0] = 0xFF
+    with pytest.raises(MatchError, match="frame 0 differs"):
+        latency.match_observed(data, [8, 8], other, [8, 8])
     # Bytes beyond the DLC do not count.
     short = data.copy()
     short[:, 5] = 0x55
@@ -176,6 +199,21 @@ def test_the_periods_are_the_intervals_against_the_cycle_time():
     assert found["long"] == 1 and found["untrusted"] == 0
     with pytest.raises(MatchError):
         latency.interarrival(np.array([5, 1]), 10)
+
+
+def test_an_interval_of_exactly_a_cycle_and_a_half_is_long():
+    # The result names it a_cycle_and_a_half_or_longer: 15 ms of a 10 ms cycle counts.
+    assert latency.interarrival(np.array([0, 15_000_000]), 10)["long"] == 1
+
+
+def test_an_untrusted_arrival_out_of_time_order_is_left_out_not_refused():
+    # A forward step of the wall clock puts an untrusted frame's time early by the step
+    # (capture.to_monotonic()), so an interval with an untrusted end can be negative: it is left
+    # out and counted like every interval with an untrusted end, and only the intervals between
+    # trusted arrivals must be in time order.
+    found = latency.interarrival(np.array([0, 10, 5, 20]), 1e-5,
+                                 np.array([True, True, False, True]))
+    assert found["interval_ns"].tolist() == [10] and found["untrusted"] == 2
 
 
 # ---------------------------------------------------------------------------------- CPU, stack

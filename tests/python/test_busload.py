@@ -53,12 +53,32 @@ def test_the_load_of_an_identifier_counts_its_intermissions():
         busload.load_by_id(np.array([1]), np.array([1]), 0.0, 1000)
 
 
+def test_the_mean_length_is_the_arithmetic_mean():
+    # Pooled windows weigh it by their frames (pool()), so it must be the mean, not the median.
+    assert busload.load_by_id(np.array([1, 1, 1]), np.array([97, 98, 120]), 1.0,
+                              1000)[1].bits_mean == 105.0
+
+
 def test_the_typical_length_is_the_mean_over_seeded_random_payloads():
     first = busload.typical_bits(0x20, False, 8, draws=50)
     assert first == busload.typical_bits(0x20, False, 8, draws=50)
     assert canbits.unstuffed_bits(False, False, 8) < first
     assert first < canbits.worst_case_bits(False, False, 8)
     assert busload.typical_bits(0x20, False, 8, draws=50, seed=1) != first
+
+
+def test_the_typical_lengths_reproduce_the_published_ones():
+    # results/bus_load.json (typical_draws 2000, typical_seed 20261123) gives BMS_Fault (0x010)
+    # 112.785 bits, BMS_PackStatus (0x020) 112.745 and BMS_CellVoltages2 (0x041) 112.712: the
+    # payloads are bytes 0..255 from a generator seeded with the seed plus the identifier. 0x041
+    # shares a set bit with the seed, so there the sum differs from an OR or XOR of the two.
+    assert round(busload.typical_bits(0x010, False, 8), 3) == 112.785
+    assert round(busload.typical_bits(0x020, False, 8), 3) == 112.745
+    assert round(busload.typical_bits(0x041, False, 8), 3) == 112.712
+    payloads = np.random.default_rng(busload.NOMINAL_SEED + 0x20).integers(
+        0, 256, size=(50, 8), dtype=np.uint8)
+    assert busload.typical_bits(0x20, False, 8, draws=50) == np.mean(
+        [canbits.frame_bits(0x20, bytes(row)).frame_bits for row in payloads])
 
 
 def message(name, frame_id, cycle, senders=("BMS",), length=8):
@@ -88,24 +108,47 @@ def test_measured_and_nominal_side_by_side():
     assert a["measured_load"] == round((117 + 3) * 100 / 500_000, 6)
     assert a["nominal_load_typical"] == round((113 + 3) * 100 / 500_000, 6)
     assert a["load_ratio_to_typical"] == round(120 / 116, 6)
+    assert a["nominal_load_worst_case"] == round((132 + 3) * 100 / 500_000, 6)
     assert found["B"]["measured_frames_per_s"] == 0.0 and found["B"]["measured_mean_bits"] is None
 
 
+def test_measured_against_nominal_takes_the_mean_length_and_the_measured_rate():
+    # 50 frames in 1 s (50 per s) of a 10 ms message (100 per s): half the frames it promises.
+    expected = [busload.Nominal("A", 0x20, 10.0, 8, 132, 113.0)]
+    measured = busload.load_by_id(np.array([0x20] * 50), np.array([117] * 50), 1.0, 500_000)
+    assert busload.compare(measured, expected, 500_000)["A"]["frames_ratio"] == 0.5
+    # Lengths 100, 100, 130: the mean, 110, not the longest.
+    measured = busload.load_by_id(np.array([0x20] * 3), np.array([100, 100, 130]), 1.0, 500_000)
+    assert busload.compare(measured, expected, 500_000)["A"]["measured_mean_bits"] == 110.0
+
+
 def test_pooled_windows_sum_frames_and_bits_over_their_lengths():
-    # Window 1: 1 s, id 0x7E0 10 frames of 100 bits; window 2: 3 s, 30 frames of 110 bits.
-    def entry(window, frames, bits):
-        load = busload.load_by_id(np.array([0x7E0] * frames), np.array([bits] * frames), window,
-                                  1000)[0x7E0]
-        return {"window_s": window, "by_id": {"0x7e0": load.as_json()},
+    # Window 1: 1 s, id 0x7E0 10 frames of 100 bits; window 2: 3 s, 30 frames of 110 bits, and
+    # id 0x7E8, which only this window has, 8 frames of 60 bits.
+    def entry(window, frames, bits, answers=0):
+        loads = busload.load_by_id(np.array([0x7E0] * frames + [0x7E8] * answers),
+                                   np.array([bits] * frames + [60] * answers), window, 1000)
+        load = loads[0x7E0]
+        return {"window_s": window,
+                "by_id": {f"{can_id:#x}": item.as_json() for can_id, item in loads.items()},
                 "groups": {"tester": {"frames_per_s": load.frames_per_s,
                                       "bits_per_s": load.bits_per_s, "load": load.load}}}
-    pooled = busload.pool([entry(1.0, 10, 100), entry(3.0, 30, 110)], 1000)
+    pooled = busload.pool([entry(1.0, 10, 100), entry(3.0, 30, 110, answers=8)], 1000)
     item = pooled["by_id"]["0x7e0"]
     assert pooled["window_s"] == 4.0 and item["frames"] == 40 and item["frames_per_s"] == 10.0
     assert item["bits_mean"] == 107.5 and (item["bits_min"], item["bits_max"]) == (100, 110)
     assert item["bits_per_s"] == (10 * 103 + 30 * 113) / 4
     assert item["load"] == round((10 * 103 + 30 * 113) / 4 / 1000, 6)
     assert pooled["groups"]["tester"]["frames_per_s"] == 10.0
-    assert pooled["load"] == item["load"] and len(pooled["runs"]) == 2
+    # Without intermission: the frames' own bits only.
+    assert item["load_without_intermission"] == round((10 * 100 + 30 * 110) / 4 / 1000, 6)
+    # An identifier of one window is spread over both, and the totals sum the identifiers.
+    answer = pooled["by_id"]["0x7e8"]
+    assert answer["load"] == round(8 * 63 / 4 / 1000, 6)
+    assert answer["load_without_intermission"] == round(8 * 60 / 4 / 1000, 6)
+    assert pooled["load"] == round((10 * 103 + 30 * 113 + 8 * 63) / 4 / 1000, 6)
+    assert pooled["load_without_intermission"] == round(
+        (10 * 100 + 30 * 110 + 8 * 60) / 4 / 1000, 6)
+    assert len(pooled["runs"]) == 2
     with pytest.raises(ValueError):
         busload.pool([{"window_s": 0.0, "by_id": {}, "groups": {}}], 1000)

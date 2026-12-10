@@ -15,8 +15,9 @@ without intermission are given as well: they are what the node's controller mode
 THE NOMINAL LOAD of a cyclic message of the DBC is its length over its cycle time: worst case
 with the most stuff bits any content can need (canbits.worst_case_bits()), and typical with the
 mean length of NOMINAL_DRAWS frames of its identifier and DLC with uniformly random data, drawn
-from a generator seeded with NOMINAL_SEED (the real content is not random: the measured mean
-length per identifier says what it does).
+from a generator seeded with NOMINAL_SEED plus the identifier, so that each message has payloads
+of its own (the real content is not random: the measured mean length per identifier says what it
+does).
 """
 from __future__ import annotations
 
@@ -134,7 +135,7 @@ class Nominal:
 def typical_bits(can_id: int, extended: bool, dlc: int, draws: int = NOMINAL_DRAWS,
                  seed: int = NOMINAL_SEED) -> float:
     """The mean length of `draws` frames of this identifier and DLC with uniformly random data
-    (a generator seeded with `seed`)."""
+    (a generator seeded with `seed` + `can_id`)."""
     generator = np.random.default_rng(seed + can_id)
     payloads = generator.integers(0, 256, size=(draws, dlc), dtype=np.uint8)
     return float(np.mean([canbits.frame_bits(can_id, bytes(row), is_extended_id=extended).frame_bits
