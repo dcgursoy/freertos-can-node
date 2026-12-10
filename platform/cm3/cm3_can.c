@@ -481,7 +481,7 @@ void UART1_RX_Handler(void)
     /* THE ORDER IS A RULE: clear INTSTATUS.RX first, then read DATA while STATE.RXFULL. QEMU's
      * model (cm3_regs.h, The interrupts) offers its next byte only once DATA has been read.
      * Cleared after the loop, a byte that comes between the last read of STATE and the clear sits
-     * in DATA with its flag wiped and the link dies (a design-stage probe: 0 of 50 acked). */
+     * in DATA with its flag wiped and the link dies (tests/target/test_link_clear_order_cm3.py). */
 #ifndef FCN_CM3_FAULT_RX_CLEAR_LATE /* a test variant's fault (tests/cm3/CMakeLists.txt) */
     UART_INTSTATUS(UART1_BASE) = UART_INTSTATUS_RX;
 #endif

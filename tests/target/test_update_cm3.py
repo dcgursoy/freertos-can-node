@@ -152,7 +152,7 @@ POLL_S = 0.05
 #: guest slower than the wall clock.
 NOACK_HOLD_S = 2 * 5
 #: How long the tester's socket must stay quiet before the silence is judged, and how long a
-#: silent node is listened to (test_bus_cm3.py's assert_silent(), with the design's 1 s).
+#: silent node is listened to (as in test_bus_cm3.py's assert_silent(), but for 1 s, not 0.5 s).
 QUIET_S = 0.3
 SILENT_S = 1.0
 #: The trial's line once its own window has confirmed it (app.c).

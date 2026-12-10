@@ -206,7 +206,7 @@ SIM_MAX_DATAGRAM = 1024
 SIM_MAX_TOKEN = 31
 #: How long a command waits for the guest's SIM_DONE before it is answered with an error and its
 #: id is freed: the bound for a guest that has stopped, not a measurement. It is far above what
-#: a SIM waits behind the frames queued before it in M8's tests (a few dozen).
+#: a SIM waits behind the frames queued before it in the target tests (a few dozen).
 SIM_ANSWER_S = 10.0
 #: The bus faults of can.fault, in the order can_bus_fault_t (lib/can/can_ctrl.h) numbers them
 #: in a SIM and a SIM_DONE.

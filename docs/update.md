@@ -627,7 +627,7 @@ model, where bits change both ways: an error that keeps the number of zeros (two
 passes the commit field and is caught by the CRC, and a unit test shows both cases.
 
 The commit field would detect a torn record even if record and commit field were programmed in
-one operation. It is still a separate, later program, as the lead's design asked: the record's
+one operation. It is still a separate, later program, on purpose: the record's
 program has then completed before anything can make the record count, which matters on a part
 whose interrupted program can leave cells that read 0 now and 1 later (weak bits, outside the
 model).
@@ -823,7 +823,7 @@ so the same figures hold for it (the model itself has no wear-out):
   covers is erased once every two complete updates: 200,000 complete updates.
 - **The metadata**: each of the two sectors is erased once per 64 records, every 21 1/3 complete
   updates: 2.1 million complete updates, ten times the slots' figure.
-- With the design the lead suggested (two sectors, one record each, erased in turn), every record
+- With a simpler design (two sectors, one record each, erased in turn), every record
   would erase a sector: 1.5 erases per sector per update, 66,667 updates, so the metadata would
   wear out three times sooner than the slots. The log costs reading up to all of its entries at
   every operation (64 reads of 128 bytes on the host layout) and nothing in safety (the campaign

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The line pointers of the documents name lines that exist.
+"""The line pointers of the documents name lines that exist, and the tests they name exist.
 
 A pointer is a path with a line or a range of lines: `memory.ld:46`, `lib/log/log.c:7-9`,
 `[image.ld](../platform/cm3/ld/image.ld):70`, `file.c#L12-L14`, and `:71` after one of those
@@ -14,10 +14,15 @@ that moved inside the file would go unnoticed. Better still, the documents name 
 or a section instead of a line, as the bug log's rule 2 says of tests. The name check proves only
 as much as the name is rare: a name used all over its file still passes after a small drift.
 
+A test named instead of its line must exist: a code span that holds a test's name (`` `test_x` ``,
+`` `test_x()` ``, `` `test_x[id]` `` or `` `tests/python/test_y.py::test_x` ``) must name a test
+function of the tracked files of tests/, or one of those files by its stem, as a test program is
+named.
+
 The documents checked are README.md, docs/*.md, bench/README.md and the tracked files of scripts/
-(their comments only), without two: the bug log, whose records quote the lines of the sources the
-run used (its own rule 2), and docs/target.md, which milestone M8 keeps. Fenced code blocks are
-left out too: they quote output and commands, not pointers kept current.
+(their comments only), without the bug log, whose records quote the lines and the tests of the
+sources the run used (its own rule 2). Fenced code blocks are left out too: they quote output and
+commands, not pointers kept current.
 """
 from __future__ import annotations
 
@@ -30,7 +35,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
-LEFT_OUT = {"docs/bug-log.md", "docs/target.md"}
+LEFT_OUT = {"docs/bug-log.md"}
 
 # How far from the lines named a code span next to a pointer may be found.
 NEIGHBOURS = 3
@@ -48,6 +53,9 @@ _WRITTEN = re.compile(
 _FURTHER = re.compile(r"(?:(?<=[\s(;])|^):" + _LINES + r"\b")
 _SPAN_BEFORE = re.compile(r"`(?P<name>[A-Za-z_]\w*)`,? \(?$")
 _SPAN_AFTER = re.compile(r"^\)?,? \(`(?P<name>[A-Za-z_]\w*)`")
+# A code span that names a test, and the definition of one in C or Python.
+_TEST_SPAN = re.compile(r"`(?:[\w./-]+::)?(?P<name>test_\w+)(?:\(\))?(?:\[[^`\]]*\])?`")
+_TEST_DEFINITION = re.compile(r"^[ \t]*(?:def|(?:static )?void) (test_\w+)\(", re.MULTILINE)
 
 
 @dataclass
@@ -184,6 +192,24 @@ def problem(pointer: Pointer, need_name: bool = True) -> str | None:
     return None
 
 
+def known_tests(root: Path, tracked: list[str]) -> set[str]:
+    """The test functions of the tracked files of tests/, and the stems of those files."""
+    known = set()
+    for path in tracked:
+        if path.startswith("tests/") and path.endswith((".c", ".py")):
+            known.add(Path(path).stem)
+            known.update(_TEST_DEFINITION.findall((root / path).read_text(encoding="utf-8")))
+    return known
+
+
+def unknown_tests(doc: Path, root: Path, known: set[str]) -> list[str]:
+    """The tests a document names that do not exist."""
+    relative = doc.relative_to(root).as_posix()
+    return [f"{relative}:{number}: {match[0]} names no test of tests/"
+            for number, line in _text_lines(doc) for match in _TEST_SPAN.finditer(line)
+            if match["name"] not in known]
+
+
 def documents(root: Path, tracked: list[str]) -> list[Path]:
     """The documents to check. Scripts come from the tracked list, so that an editor's swap file
     or byte code under scripts/, which .gitignore expects, is not read as a script."""
@@ -198,17 +224,31 @@ def tracked() -> list[str]:
     return tracked_files(ROOT)
 
 
-@pytest.mark.parametrize("doc", documents(ROOT, tracked_files(ROOT)),
-                         ids=lambda doc: doc.relative_to(ROOT).as_posix())
+@pytest.fixture(scope="module")
+def known(tracked) -> set[str]:
+    return known_tests(ROOT, tracked)
+
+
+every_document = pytest.mark.parametrize("doc", documents(ROOT, tracked_files(ROOT)),
+                                         ids=lambda doc: doc.relative_to(ROOT).as_posix())
+
+
+@every_document
 def test_every_line_pointer_names_an_existing_line(doc, tracked):
     wrong = [f"{pointer.where()}: {why}" for pointer in scan(doc, ROOT, tracked)
              if (why := problem(pointer)) is not None]
     assert not wrong, "\n".join(wrong)
 
 
+@every_document
+def test_every_test_a_document_names_exists(doc, known):
+    wrong = unknown_tests(doc, ROOT, known)
+    assert not wrong, "\n".join(wrong)
+
+
 def test_the_documents_checked_are_the_ones_the_docstring_names(tracked):
     checked = {doc.relative_to(ROOT).as_posix() for doc in documents(ROOT, tracked)}
-    assert {"README.md", "bench/README.md", "docs/update.md", "docs/faults.md",
+    assert {"README.md", "bench/README.md", "docs/update.md", "docs/faults.md", "docs/target.md",
             "scripts/build.sh", "scripts/wsl/build-vcan-module.sh"} <= checked
     assert not checked & LEFT_OUT
     assert {path for path in checked if path.startswith("scripts/")} == {
@@ -294,6 +334,27 @@ def test_a_file_that_is_not_there_or_not_one_is_found(tmp_path):
     # Unless the document links to both.
     assert _planted(tmp_path, "See [a.c](../lib/a.c), [a.c](../src/a.c) and a.c:1.\n") == [
         "a.c:1: names no file of the checkout, or more than one: write its path"]
+
+
+def test_a_named_test_that_does_not_exist_is_found(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_c.c").write_text("static void test_in_c(void)\n{\n}\n")
+    (tmp_path / "tests" / "test_py.py").write_text(
+        "def test_in_python(x):\n    test_called(x)\n\n\nclass T:\n    def test_method(self):\n")
+    (tmp_path / "tests" / "test_untracked.c").write_text("void test_not_tracked(void)\n{\n}\n")
+    known = known_tests(tmp_path, ["tests/test_c.c", "tests/test_py.py"])
+    assert known == {"test_c", "test_py", "test_in_c", "test_in_python", "test_method"}
+    doc = tmp_path / "x.md"
+    doc.write_text("`test_in_c`, `test_in_python[a-1]`, `test_method()`, `test_c`, `test_c.c`,\n"
+                   "`tests/test_py.py::test_in_python`. test_plain is no code span.\n"
+                   "```\n`test_fenced`\n```\n")
+    assert unknown_tests(doc, tmp_path, known) == []
+    doc.write_text("`test_in`, `test_called()`,\n`test_gone[a]`, `tests/test_py.py::test_gone`\n")
+    assert unknown_tests(doc, tmp_path, known) == [
+        "x.md:1: `test_in` names no test of tests/",
+        "x.md:1: `test_called()` names no test of tests/",
+        "x.md:2: `test_gone[a]` names no test of tests/",
+        "x.md:2: `tests/test_py.py::test_gone` names no test of tests/"]
 
 
 def test_fenced_blocks_urls_and_times_are_not_pointers(tmp_path):

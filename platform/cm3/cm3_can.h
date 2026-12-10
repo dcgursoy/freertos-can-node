@@ -117,10 +117,10 @@
  * 64 frames) is full, rx_lost_fault under a bus fault or while the node is bus off. The queue
  * fills only if more than 64 frames arrive faster than the bus carries them: for the tests'
  * frames, about 0.16 ms each on the bus, a sustained link rate above about 120 kB/s (20 bytes a
- * frame), about four times the fastest the link was measured at (32 kB/s, M8's design stage),
- * so in the tests it never fills (wire_overruns is asserted 0); nor does the receive FIFO (its
- * 512 entries hold more than the 500 frames of the largest burst a test writes), so
- * rx_fifo_overruns stays unexercised on the target. A SIM goes to THE SIMULATION.
+ * frame), about four times the fastest the link was measured at (32 kB/s on one laptop, an
+ * unrecorded measurement), so in the tests it never fills (wire_overruns is asserted 0); nor does
+ * the receive FIFO (its 512 entries hold more than the 500 frames of the largest burst a test
+ * writes), so rx_fifo_overruns stays unexercised on the target. A SIM goes to THE SIMULATION.
  *
  * THE SIMULATION. A SIM (cm3_link.h) controls the bus and the controller's silicon as the host
  * node's simulation control does (platform/posix/posix_can.c, can.status, can.fault and

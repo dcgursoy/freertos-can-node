@@ -260,9 +260,10 @@ packets of [cm3_link.h](../platform/cm3/cm3_link.h) in both directions, and
   the node sends ONLINE with a nonce and takes nothing before the bridge's SYNC with that nonce;
   the bridge empties what it queued for the guest when a new nonce comes ([target.md](target.md),
   the epoch). A resetting node misses the frames sent meanwhile, as on a real bus.
-- **Frames from the bus reach the guest at the link's rate**, not the bus's: 6.7 to 32 kB/s at
-  M8's design stage on one laptop, about 330 to 1,600 frames a second of 20 bytes, host-dependent
-  and not a figure of anything. That is less than a busy 500 kbit/s bus carries, so bus load and
+- **Frames from the bus reach the guest at the link's rate**, not the bus's: 6.7 to 32 kB/s on one
+  laptop while the link was designed, about 330 to 1,600 frames a second of 20 bytes, host-dependent
+  and not a figure of anything (an unrecorded measurement: no result in this repository holds it).
+  That is less than a busy 500 kbit/s bus carries, so bus load and
   floods stay tests of the host. For the same reason no host node goes on a bridged bus: its
   telemetry would add to what the link carries, and the frames of two senders have no common
   order on the UDP bus. Only the flasher or a tester talks to the guest. These figures are the

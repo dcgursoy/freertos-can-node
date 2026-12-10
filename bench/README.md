@@ -233,7 +233,7 @@ from a window that overlaps a standby; bus_off was run again after a restart of 
 check. Windows logged no standby inside the windows used. Each of these seven results'
 provenance names 529f1de with no modified files, and every binary, platform_timing's self-test
 too, carries it as its build id. The results are committed as 8daa82c; results/power_loss.json holds
-no failure (`failures` is empty, 1062 trials). target's result, from phase 7's M8, is from the
+no failure (`failures` is empty, 1062 trials). target's result, of phase 7, is from the
 committed tree 5694d61, committed as 42d201c, with the run time in the table above
 ([docs/measurements.md](../docs/measurements.md)).
 

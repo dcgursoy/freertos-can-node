@@ -176,8 +176,8 @@ def test_the_profile_11_crc_reproduces_its_check_value_and_the_published_vectors
 
 
 def test_data_ids_whose_crcs_collide_are_found():
-    # The 11-bit Data IDs that share the CRC of 0x123, as the E2E research computed them
-    # independently (scratch e2e-reproduction.md, section 5d item 2).
+    # The 11-bit Data IDs that share the CRC of 0x123, 0x123 among them, as computed independently
+    # of the generator.
     colliding = [i for i in range(0x800) if gen.data_id_crc(i) == gen.data_id_crc(0x123)]
     assert colliding == [0x0A0, 0x123, 0x2BB, 0x338, 0x496, 0x515, 0x68D, 0x70E]
 

@@ -149,10 +149,10 @@ priority: `can_rx` (modelled per tick, T = 1 ms; frames can come every 47 µs) a
 above, because `process` waits for its samples. The exception is `can_tx`, which is released by
 every frame it loads and so more often than the tasks above it. It runs below the tasks that
 produce the frames on purpose: a producer is never preempted by its own output, and the frames a
-period produces go out together. The design notes said the exception would be `can_rx`;
-modelled by its demand per tick (T = 1000 µs, see below), `can_rx` has a period no longer than
-that of any task below it and is in rate-monotonic order; the task that is not is `can_tx`. The
-response-time analysis below holds for any fixed priorities and is the verdict.
+period produces go out together. `can_rx` is no second exception: frames can release it far more
+often than once per tick, but modelled by its demand per tick (T = 1000 µs, see below) it has a
+period no longer than that of any task below it and is in rate-monotonic order. The response-time
+analysis below holds for any fixed priorities and is the verdict.
 
 ## Communication between the tasks
 

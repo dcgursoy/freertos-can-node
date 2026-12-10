@@ -10,9 +10,9 @@
  * task (FreeRTOS's run-time statistics, and per job from the node's host-only trace,
  * bench/node_timing.py, docs/measurements.md), x86-64 times that say nothing about a Cortex-M3.
  * Phase 7 builds the node for a Cortex-M3 under QEMU, which is not cycle-accurate either: it
- * runs without -icount as fast as the host lets it, a median of 1,944.6 guest instructions per
- * microsecond of the board's timer in the final run, where a 25 MHz Cortex-M3 retires at most 25
- * (results/target.json, summary.qemu: QEMU's speed on that host, never the node's). -icount is
+ * runs without -icount as fast as the host lets it, many times the 25 guest instructions per
+ * microsecond of the board's timer that a 25 MHz Cortex-M3 retires at most (the median is in
+ * results/target.json, summary.qemu: QEMU's speed on that host, never the node's). -icount is
  * no way out: with sleep=off SysTick ran at half the rate of timer 0 when it was tried
  * (tools/fcn_tools/qemu.py; no figure in the results). The budgets therefore stay design
  * figures, and the table says so ("wcet_basis": "design"). Each budget is the sum of what its
