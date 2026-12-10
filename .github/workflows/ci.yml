@@ -7,8 +7,11 @@ on:
 permissions:
   contents: read
 
+# Every push to main is tested to the end: its group is its own commit, so a later push neither
+# cancels its run nor waits for it. On any other branch or pull request only the newest state
+# matters, and a new push cancels the run before it.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'newest' }}
   cancel-in-progress: true
 
 jobs:
