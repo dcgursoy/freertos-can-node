@@ -3,13 +3,14 @@
 information record, the request timeouts from the part's maximum times, and the programming
 sequence against a fake UDS client that answers as the node's server does (lib/uds/uds.h) or as
 the test makes it answer: the steps in their order, the report, a refusal, a trial that confirmed
-itself before the routine, an answer of the old image while the node resets, answers udsoncan
-finds unexpected or invalid and errors of the bus, each a failed step with its report, an error
-closing the bus after the sequence, also with its report, and the exit statuses of the command
-line. And the wait for the trial with udsoncan's own client against a node that restarts, on a
-clock of the test's: the first request one poll interval after the reset, never a wait of
-P2client, and a late answer taken by the next request with the one still due taken before
-read_version. And --slow-link, each of its two waits with a case that fails without it: a
+itself before the routine, an answer of the old image while the node resets (also one that runs as
+a trial itself) and a negative response then, answers udsoncan finds unexpected or invalid and
+errors of the bus, each a failed step with its report, an error closing the bus after the
+sequence, also with its report, and the exit statuses of the command line. And the wait for the
+trial with udsoncan's own client against a node that restarts, on a clock of the test's: the first
+request one poll interval after the reset, never a wait of P2client, one wait for an answer still
+due when none is, and a late answer taken by the next request with every one still due taken
+before read_version. And --slow-link, each of its two waits with a case that fails without it: a
 TransferData request to a node behind a slow link (can-isotp's stack on a UDP bus, taking a frame
 every 9 ms) outlasts P2client unless P2client starts after the send, and a trial that answers
 each 22 FD 00 120 ms late fails read_version unless each answer is awaited 0.5 s; with it, a
@@ -22,9 +23,9 @@ erase with the target slot's image, and the system tests' random "data-mps2" ima
 erase without the option and stops at linked_slot with it; arguments that do not go together
 (on the command line and in flash()) and host images are refused before the bus is opened, a
 file shorter than its header says is checked at the header's size, as lib/bootimg checks it,
-and a header size no slot holds at a slot's size, in a process that cannot allocate the
-header's. The report of a single IMAGE names it also when the sequence ends at boot_info. The
-node itself is the system tests' (tests/system/test_download.py)."""
+the bytes missing as erased flash, and a header size no slot holds at a slot's size, in a
+process that cannot allocate the header's. The report of a single IMAGE names it also when the
+sequence ends at boot_info. The node itself is the system tests' (tests/system/test_download.py)."""
 from __future__ import annotations
 
 import contextlib
@@ -232,6 +233,11 @@ def test_the_sequence_writes_the_image_into_the_other_slot_and_confirms_it(fake,
                     and isinstance(fake.calls[i][1], float))
     assert timeouts["routine_FF00"] == pytest.approx(diag.erase_timeout_s(size))
     assert timeouts["routine_FF01"] == pytest.approx(diag.check_timeout_s(size))
+    # Each block waits for its own data only, the last one for what is left: with the whole
+    # image's bound a node that stalls in a block would be found later.
+    assert [timeouts[f"transfer_{counter}"] for counter in range(1, report["blocks"] + 1)] == \
+        pytest.approx([diag.write_timeout_s(1024)] * (size // 1024)
+                      + [diag.write_timeout_s(size % 1024)])
     assert fake.config["request_timeout"] == 10.0          # put back after each
     assert report["schema"] == "fcn.flash_report/1"
     assert report["image"]["version"] == "1.1.0" and report["image"]["size"] == size
@@ -290,6 +296,42 @@ def test_answers_of_the_old_image_after_the_reset_are_not_the_trial(fake, image_
     assert report["result"] == "confirmed"
     asked = [call for call in fake.calls if call[0] == "did_FD00"]
     assert len(asked) == 1 + 4 + 1      # before, three old answers and the trial's, after
+
+
+def _boot_info_answers(fake: FakeClient, *answers: bytes | Exception) -> None:
+    """The fake's answers to 22 FD 00, in their order: a record, or the exception raised."""
+    left = iter(answers)
+
+    def answer():
+        given = next(left)
+        if isinstance(given, Exception):
+            raise given
+        return SimpleNamespace(service_data=SimpleNamespace(values={diag.DID_BOOT_INFO: given}))
+    fake.answers["did_FD00"] = answer
+
+
+def test_an_old_image_that_runs_as_a_trial_itself_is_not_the_trial(fake, image_file):
+    # The image before the reset came by an update too, and no reset followed: it runs in slot A
+    # as a trial, CONFIRMED. Its mode alone does not tell it from the new trial; its slot does.
+    old = boot_info_bytes(0, 2, 1, 3, 0x01000000)
+    _boot_info_answers(fake, old, old, boot_info_bytes(1, 2, 1, 1, 0x01010000),
+                       boot_info_bytes(1, 2, 1, 3, 0x01010000))
+    report = flasher.flash("udp:1", image_file).as_json()
+    trial = report["boot_info_trial"]
+    assert (trial["slot"], trial["mode"], trial["image_version"]) == ("B", "trial", "1.1.0")
+    assert report["result"] == "confirmed"
+
+
+def test_a_negative_response_while_waiting_for_the_trial_is_not_yet(fake, image_file):
+    # busyRepeatRequest (lib/uds/uds.h, check 1): the node still processes an earlier request.
+    # The next poll finds the trial.
+    _boot_info_answers(fake, boot_info_bytes(0, 1, 0, 0, 0x01000000),
+                       _negative(udsoncan.services.ReadDataByIdentifier, 0x21),
+                       boot_info_bytes(1, 2, 1, 1, 0x01010000),
+                       boot_info_bytes(1, 2, 1, 3, 0x01010000))
+    report = flasher.flash("udp:1", image_file).as_json()
+    assert (report["result"], report["failed_step"]) == ("confirmed", None)
+    assert report["boot_info_trial"]["slot"] == "B"
 
 
 def test_no_trial_within_the_wait_fails_wait_for_trial(fake, image_file):
@@ -401,7 +443,10 @@ def _wait_and_read_version(node: RestartingNode,
     # Up after 120 ms: the first request reaches no node and waits P2server, the second finds
     # the trial an interval later, and the step waits P2server for an answer still due.
     (0.120, 2, 2 * flasher.TRIAL_POLL_S + 2 * diag.P2_SERVER_S + 0.002),
-], ids=["restart-5ms", "restart-120ms"])
+    # Up after 200 ms: two requests reach no node and the third finds the trial. No answer is
+    # due, and the step waits P2server for one only once, not once per unanswered request.
+    (0.200, 3, 3 * flasher.TRIAL_POLL_S + 3 * diag.P2_SERVER_S + 0.002),
+], ids=["restart-5ms", "restart-120ms", "restart-200ms"])
 def test_wait_for_trial_asks_every_poll_interval_and_never_waits_p2client(clock, up_at, polls,
                                                                           took):
     node = RestartingNode(clock, up_at=up_at)
@@ -434,6 +479,18 @@ def test_a_late_answer_is_taken_by_the_next_request_and_the_one_still_due_before
     # The step ended only with the second answer taken: read_version got its own answer, and
     # nothing is left.
     assert elapsed == pytest.approx(0.184)
+    assert version == "1.1.0" and node.due == []
+
+
+def test_every_answer_still_due_is_taken_before_read_version(clock):
+    # As above, with the diagnostic task held up until 280 ms, over two polls: the requests at 50
+    # and 150 ms go unanswered, the third (at 250 ms) takes the first one's answer at 282 ms, and
+    # two are still due, at 284 and 286 ms. One left over would be read_version's answer.
+    node = RestartingNode(clock, up_at=0.010, answers_from=0.280)
+    found, elapsed, _, version = _wait_and_read_version(node)
+    assert (found.slot, found.mode) == ("B", "trial")
+    assert [request.hex(" ") for _, request in node.requests] == ["22 fd 00"] * 3 + ["22 f1 89"]
+    assert elapsed == pytest.approx(0.286)
     assert version == "1.1.0" and node.due == []
 
 
@@ -916,6 +973,25 @@ def test_a_file_shorter_than_its_header_says_is_checked_at_the_headers_size(tmp_
     assert report.extra["linked_slot"] == "B"
 
 
+def test_a_file_cut_inside_its_vector_table_is_linked_for_no_slot_and_nothing_is_erased(
+        fake, tmp_path):
+    # The file ends after the table's first four words (the stack and the three handlers, all
+    # valid for slot B). In erased flash the vectors missing read 0xFFFFFFFF, which is no
+    # handler; read as zeros they would be unused vectors, and the cut image linked for slot B.
+    whole = image_format.pack(m3_payload("B", code=512), image_format.parse_version("1.1.0"),
+                              image_format.TARGETS["mps2-an385"])
+    cut = whole[:image_format.HEADER_SIZE + 16]
+    assert image_format.linked_slot(
+        cut[image_format.HEADER_SIZE:].ljust(len(whole) - image_format.HEADER_SIZE, b"\x00")) == "B"
+    path = tmp_path / "cut.img"
+    path.write_bytes(cut)
+    report = flasher.flash("udp:1", path, check_linked_slot=True).as_json()
+    assert (report["failed_step"], report["linked_slot"]) == ("linked_slot", None)
+    assert report["steps"][-1]["error"] == ("image linked for slot none, target slot B "
+                                            "(lib/bootimg's check in slot B: vector)")
+    assert [call[0] for call in fake.calls] == ["did_FD00"]
+
+
 #: The address space of the process in the next test: far below the 4 GiB of a payload padded
 #: to a size of 0xFFFFFFFF, far above what Python and the flasher's imports take.
 CHECK_ADDRESS_SPACE = 1 << 30
@@ -1163,6 +1239,21 @@ def test_an_argument_the_flasher_refuses_is_status_1_before_any_request(fake, im
     assert "python -m fcn_tools.flasher: error: " in capsys.readouterr().err
 
 
+def test_the_highest_address_of_32_bits_goes_to_the_node_which_judges_it(fake, image_file,
+                                                                         tmp_path):
+    # --address takes any address of 32 bits, a slot's or not: the node refuses one that is no
+    # slot's (requestOutOfRange, lib/uds/uds.h), a failed erase and not a usage error.
+    fake.answers["routine_FF00"] = _raising(_negative(udsoncan.services.RoutineControl, 0x31))
+    path = tmp_path / "report.json"
+    assert flasher.main(["--can", "udp:1", "--report", str(path), "--address", "0xFFFFFFFF",
+                         str(image_file)]) == 2
+    report = json.loads(path.read_text())
+    assert (report["slot"], report["address"]) == ("?", 0xFFFFFFFF)
+    assert (report["failed_step"], report["steps"][-1]["nrc"]) == ("erase", 0x31)
+    assert ("routine_data", bytes([0x44]) + bytes([0xFF]) * 4
+            + image_file.stat().st_size.to_bytes(4, "big")) in fake.calls
+
+
 def test_a_trial_wait_must_outlast_the_first_requests_delay(monkeypatch, image_file, capsys):
     # Without the fake's TRIAL_POLL_S of 0: the first request for the trial goes TRIAL_POLL_S
     # after the reset's answer, so a wait of that or less sends none and is refused; a wait
@@ -1206,3 +1297,16 @@ def test_an_image_that_cannot_be_read_leaves_no_report_file(fake, tmp_path):
     assert flasher.main(["--can", "udp:1", "--report", str(report),
                          str(tmp_path / "missing.img")]) == 1
     assert not report.exists() and fake.calls == []
+
+
+def test_a_file_that_ends_after_its_header_is_no_image_and_sends_no_request(fake, image_file,
+                                                                            tmp_path, capsys):
+    # A valid header and no payload, as a copy cut short can leave it: downloading it would erase
+    # the target slot for nothing.
+    path = tmp_path / "header-only.img"
+    path.write_bytes(image_file.read_bytes()[:image_format.HEADER_SIZE])
+    report = tmp_path / "report.json"
+    assert flasher.main(["--can", "udp:1", "--report", str(report), str(path)]) == 1
+    assert fake.calls == [] and not hasattr(fake, "spec") and not report.exists()
+    assert (f"fcn_tools.flasher: {path}: {image_format.HEADER_SIZE} bytes, not an image"
+            in capsys.readouterr().err)
