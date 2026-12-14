@@ -29,6 +29,7 @@ import pytest
 
 import fcn_tools
 from fcn_tools.timing import TIMING_MISSED, only_timing_missed, run_with_one_retry
+from fcn_tools.timing import main as timing_main
 
 CONFTEST = Path(__file__).resolve().parents[1] / "conftest.py"
 TOOLS = Path(fcn_tools.__file__).resolve().parents[1]
@@ -279,6 +280,55 @@ def test_the_repetition_rule_with_a_stand_in_for_pytest(tmp_path):
     calls.clear()
     assert run_with_one_retry(run([(1, ["miss t"]), (1, ["fail t"])]), report,
                               say=lambda _: None) == 1
+    calls.clear()
+    # Nor is a repetition that was interrupted, broken or misused a timing verdict.
+    assert run_with_one_retry(run([(1, ["miss t"]), (2, ["miss t"])]), report,
+                              say=lambda _: None) == 1
+
+
+def test_each_run_starts_from_an_empty_report(tmp_path):
+    """tests/conftest.py appends to the report, and scripts/test-system.sh keeps it in the build
+    root from one invocation to the next: lines of an earlier run must neither stop a
+    repetition nor make a repetition that reported nothing look like a timing miss."""
+    report = tmp_path / "report.txt"
+    tags = []
+
+    def run(script):
+        def _run(tag, extra):
+            tags.append(tag)
+            status, lines = script[len(tags) - 1]
+            with report.open("a") as out:            # as conftest.py writes it
+                out.write("".join(f"{line}\n" for line in lines))
+            return status
+        return _run
+
+    report.write_text("fail old\n")                  # left by an earlier invocation
+    assert run_with_one_retry(run([(1, ["miss t"]), (0, [])]), report, say=lambda _: None) == 0
+    assert tags == ["timing", "timing-retry"]
+    tags.clear()
+    assert run_with_one_retry(run([(1, ["miss t"]), (1, [])]), report, say=lambda _: None) == 1
+
+
+# A stand-in for pytest that makes the directory its first argument names, reports a missed
+# timing tolerance and fails, as a timing test on a busy host does.
+MISSING_PYTEST = textwrap.dedent("""\
+    import os, sys
+    os.makedirs(sys.argv[1])
+    with open(sys.argv[sys.argv.index("--timing-report") + 1], "a") as report:
+        report.write("miss t\\n")
+    sys.exit(1)
+    """)
+
+
+def test_the_command_line_names_each_run_by_its_tag(tmp_path, monkeypatch):
+    """scripts/test-system.sh puts {tag} in the names of the JUnit report and the artifacts
+    directory, so that the repetition does not overwrite the first run's."""
+    monkeypatch.chdir(tmp_path)
+    status = timing_main(["--report", str(tmp_path / "report.txt"), "--", sys.executable, "-c",
+                          MISSING_PYTEST, "out-{tag}"])
+    assert status == TIMING_MISSED
+    assert sorted(path.name for path in tmp_path.glob("out-*")) == ["out-timing",
+                                                                   "out-timing-retry"]
 
 
 # --------------------------------------------------------------------- node supervision
@@ -305,6 +355,11 @@ def test_does_not_look(start_node):
 
 def test_leaves_it_running(start_node):
     wait_until_ready(start_node())         # the end of the test stops it
+
+
+def test_leaves_a_board_running(start_board, workdir):
+    board = start_board(flash_file=workdir / "flash.bin", retained_file=workdir / "cell.bin")
+    wait_until_ready(board.current)        # the end of the test stops its run
 
 
 def test_stops_it(start_node):
@@ -419,8 +474,11 @@ def test_every_run_that_ended_in_order_has_its_kicks_checked(scratch):
      "node ended with status 21, not in order, when the end of the test asked it to stop "
      "(SIGTERM)\n--- stderr (last lines)\nFATAL stack overflow"),
 ], ids=["ignores_sigterm", "status_21"])
+@pytest.mark.parametrize("test", ["leaves_it_running", "leaves_a_board_running"])
 def test_a_node_that_does_not_stop_in_order_at_the_end_of_the_test_fails_it(scratch, body,
-                                                                             shown):
+                                                                            shown, test):
+    """Also the current run of a Board (through fcn_boot, here the same stand-in): the end of
+    the test stops and reports it as any other run (bug-log entry 015)."""
     scratch.write("test_supervised.py", SUPERVISED_TESTS)
     # The wait of the copy shortened from 5 s, so that this test does not take 5 s.
     conftest = scratch.tests / "conftest.py"
@@ -428,7 +486,8 @@ def test_a_node_that_does_not_stop_in_order_at_the_end_of_the_test_fails_it(scra
     assert "\nSTOP_TIMEOUT_S = 5.0\n" in text
     conftest.write_text(text.replace("\nSTOP_TIMEOUT_S = 5.0\n", "\nSTOP_TIMEOUT_S = 0.5\n"))
     node = stand_in_node(scratch.root, body)
-    out = scratch.pytest("-k", "leaves_it_running", env=dict(scratch.env, FCN_NODE=str(node)))
+    out = scratch.pytest("-k", test, env=dict(scratch.env, FCN_NODE=str(node),
+                                              FCN_BOOT=str(node)))
     assert out.returncode == 1, out.stdout
     assert re.search(r"\b1 passed, \d+ deselected, 1 error\b", out.stdout), out.stdout
     assert shown in out.stdout, out.stdout

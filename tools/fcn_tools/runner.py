@@ -248,18 +248,17 @@ class Session:
 
     def _end_checks(self) -> list[str]:
         problems = []
-        for board in self.boards:
-            if board.current.running:
-                try:
-                    board.stop(timeout=self.stop_timeout)
-                except subprocess.TimeoutExpired:
-                    pass    # reported below: killed, no statistics
         for node in self.started:
             problem = self._stop_in_order(node) if node.running else None
             problem = (problem or node.unnoticed_end() or node.unexpected_reset()
                        or node.lost_kicks())
             if problem:
                 problems.append(problem)
+        # The loop stopped the Boards' runs too; this waits for the Boards' threads. Not before
+        # the loop: Board.stop() counts its run's end as noticed, and the checks would then find
+        # nothing wrong with a run that did not stop in order (bug-log entry 015).
+        for board in self.boards:
+            board.stop(timeout=self.stop_timeout)
         return problems
 
     def _stop_in_order(self, node: NodeProcess) -> str | None:
@@ -341,8 +340,9 @@ class Session:
         first = self._node(args, name, sim, retained_file=retained_file, flash_file=flash_file,
                            boot_args=tuple(boot_args))
         board = Board(first, on_start=self.started.append)
-        self.boards.append(board)
-        return board.start()
+        board.start()
+        self.boards.append(board)    # only once started: the end of the session calls its stop()
+        return board
 
     def restart(self, node: NodeProcess, name: str | None = None,
                 args: Sequence[str] | None = None,

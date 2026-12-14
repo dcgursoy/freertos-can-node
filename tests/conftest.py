@@ -162,11 +162,17 @@ def _stop_in_order(node: NodeProcess) -> str | None:
 
 
 @pytest.fixture
-def started_nodes():
-    """Every node a test started through start_node or restart_node. When the test ends, the
-    nodes that still run are stopped in order, and the test fails on a death it did not see,
-    a node that did not stop in order, a reset it did not wait for, or a kick of the hardware
-    watchdog missing from a run that ended in order."""
+def started_boards() -> list[node_module.Board]:
+    """Every Board a test started through start_board (their runs are in started_nodes)."""
+    return []
+
+
+@pytest.fixture
+def started_nodes(started_boards):
+    """Every node a test started through start_node or restart_node, and every run of a Board.
+    When the test ends, the nodes that still run are stopped in order, and the test fails on a
+    death it did not see, a node that did not stop in order, a reset it did not wait for, or a
+    kick of the hardware watchdog missing from a run that ended in order."""
     started: list[NodeProcess] = []
 
     yield started
@@ -182,6 +188,11 @@ def started_nodes():
             problems.append(problem)
     for node in started:
         node.kill()     # every node has ended by now; this only makes sure
+    # The Boards' runs among them; this waits for the Boards' threads. Not before the checks:
+    # Board.stop() counts its run's end as noticed, and they would then find nothing wrong with
+    # a run that did not stop in order (bug-log entry 015).
+    for board in started_boards:
+        board.stop(timeout=STOP_TIMEOUT_S)
     if problems:
         pytest.fail("\n\n".join(problems), pytrace=False)
 
@@ -217,15 +228,15 @@ def start_node(workdir, node_binary, ports, started_nodes):
 
 
 @pytest.fixture
-def start_board(workdir, node_binary, ports, started_nodes):
+def start_board(workdir, node_binary, ports, started_nodes, started_boards):
     """Factory: start_board(*args, flash_file, retained_file, name="node", can=None,
     boot_args=()) returns a running fcn_tools.node.Board: the node started through fcn_boot on
     `flash_file` and `retained_file`, and started again through fcn_boot after every requested
     reset (exit status 10) the test announces with Board.expect_resets(), as a reset into the
     bootloader starts a board again. Every run it starts is one of started_nodes, with the same end
     checks; the runs take the simulation control port of the test, as restart_node's do. When the
-    test ends, the Board's current run is stopped in order and its thread joined."""
-    boards: list[node_module.Board] = []
+    test ends, the Board's current run is stopped in order and its thread joined
+    (started_nodes)."""
 
     def _start(*args: str, flash_file: Path, retained_file: Path, name: str = "node",
                can: str | None = None, boot_args: tuple[str, ...] = ()) -> node_module.Board:
@@ -235,17 +246,10 @@ def start_board(workdir, node_binary, ports, started_nodes):
                             retained_file=retained_file, flash_file=flash_file,
                             boot_args=boot_args)
         board = node_module.Board(first, on_start=started_nodes.append).start()
-        boards.append(board)
+        started_boards.append(board)
         return board
 
-    yield _start
-
-    for board in boards:
-        if board.current.running:
-            try:
-                board.stop(timeout=STOP_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                pass    # started_nodes reports it: killed, no statistics
+    return _start
 
 
 @pytest.fixture

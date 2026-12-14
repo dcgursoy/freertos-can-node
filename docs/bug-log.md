@@ -40,6 +40,7 @@ scripts/buglog-verify.sh --target
 | [012](#012-the-next-start-found-the-files-still-locked-by-the-run-that-had-just-ended) | 3 | Every end of a process that did not close the flash file and the retained cell first (a power cut in the flash tool or the bootloader, every reset of the node, the shutdown guard, the test payloads) left their locks to the kernel; when another process held the ended one's memory map for a moment, the locks outlived the exit, and the next program started on the files found them "in use" | asan run of the system tests on CI (GitHub's ubuntu-24.04 runner); platform and system tests added with the fix |
 | [013](#013-a-test-read-a-window-of-one-byte-enums-as-an-array-of-int) | 2 | A unit test of the E2E state machine compared its window, an array of enums, as an array of int; right on x86-64, where an enum is an int, wrong on the Cortex-M3, where it is one byte, and the check read past the array | the unit test itself, the first time it ran on the Cortex-M3 in QEMU (phase 7) |
 | [014](#014-a-frame-from-another-node-could-end-on-the-bus-before-it-was-sent) | 1 | On the host, a pass of the CAN controller's thread read the clock before it read the transport, and gave a frame that came in between a time from before it was sent: on a free bus the frame ended on the modelled bus before it was sent, and the driver was given that end of frame | platform test of the host CAN controller under ThreadSanitizer (phase 8), in a few runs in 100; platform test added with the fix |
+| [015](#015-a-boards-run-that-did-not-stop-in-order-passed-the-end-of-a-test-or-a-bench-session) | 5 | The end of a system test, and later of a bench session, stopped the current run of a Board before checking the runs; a run killed for ignoring SIGTERM, or one that ended with a status that is not a reset, then counted as seen, and the test or the session passed | unit test of the bench runner, written in the mutation sweep of the Python tools (phase 8); harness test added with the fix |
 
 ---
 
@@ -1312,3 +1313,64 @@ The patch moves the read of the transport back behind the clock and the driver's
 where it was. The bug is in commits `a4039fa` to `3ba02d1`. The failing output cites the lines
 of `tests/platform/test_posix_can.c` in the commit with the fix; the excerpt above cites line
 502 in `2809c60`.
+
+---
+
+## 015 A Board's run that did not stop in order passed the end of a test or a bench session
+
+**Found** 2026-12-09, Phase 8, in the mutation sweep of the Python tools. A mutant that made the
+end of a bench session skip its first step, the stop of each Board's current run, survived every
+test. The test written to tell the two apart,
+`test_a_board_run_that_does_not_stop_in_order_fails_the_session` in
+`tests/python/test_runner.py`, passed with the mutant and failed on the code as it was, for a
+stand-in node that ignores SIGTERM and for one that ends with status 3 when stopped:
+
+```
+>       with pytest.raises(runner.BenchFailure, match=problem):
+E       Failed: DID NOT RAISE BenchFailure
+```
+
+The test starts a Board (fcn_tools.node.Board) in a session and leaves the block while the Board
+runs; the session should fail, as it fails for a node started with `start_node()` that does not
+stop in order.
+
+**Cause.** The end of a bench session (`Session.close()`,
+[runner.py](../tools/fcn_tools/runner.py)) first stopped the current run of every Board with
+`Board.stop()`, and let a `TimeoutExpired` pass with the comment "reported below: killed, no
+statistics". The checks below did not report it. `NodeProcess.stop()` kills a run that has not
+ended in time before it raises, and both a stop and a kill count the end as noticed: the caller
+has seen or decided how the run ended. The checks therefore saw a run that no longer ran, whose
+end had been noticed, and whose status was neither 0 (whose statistics are checked) nor a reset
+(which the bench did not wait for), and found nothing: not the -9 of a run killed for ignoring
+SIGTERM, nor a status such as 3. A node started with `start_node()` is stopped by
+`_stop_in_order()`, which reports both, so only a Board's run got through.
+
+The runner took this end from the harness of the system tests, where it was first: the teardown
+of `start_board` in [tests/conftest.py](../tests/conftest.py) stopped the Board's run the same
+way before `started_nodes` checked the runs, with the comment "started_nodes reports it: killed,
+no statistics". (A run that ended with a reset's status, 21 say, was reported in both places,
+but as a reset nobody waited for.)
+
+No result and no test is known to have passed because of it. Every bench and every system test
+with a Board stops the Board itself, or waits for the end of its run, and checks the status
+before the session or the test ends; the end checks are there for the one that does not.
+
+**Fix.** Both ends leave a Board's current run to the loop that stops and checks every run, which
+it is one of, and call `Board.stop()` only after the checks, to wait for the Board's thread. In
+tests/conftest.py that loop is in the fixture `started_nodes`, so `start_board` has no teardown
+of its own any more and hands its Boards over in a new fixture, `started_boards`.
+
+**Regression test.** In the runner, the test that caught it (`test.sh`). In the harness,
+`test_a_node_that_does_not_stop_in_order_at_the_end_of_the_test_fails_it` in
+`tests/python/test_harness.py` now also leaves a Board running in a scratch suite, with a
+stand-in for the node and fcn_boot that ignores SIGTERM or ends with status 21
+(`test-harness.sh`). Neither needs a build.
+
+**Evidence.** [failing
+output](buglog/015-board-run-that-did-not-stop-passed-unseen/failing-output.txt), [patch that
+re-creates the bug](buglog/015-board-run-that-did-not-stop-passed-unseen/reintroduce.patch).
+The patch puts both ends back as they were. The bug is in commits `36e10ca` to `4c0c9a2` in
+tests/conftest.py, and in commits `326f7fe` to `4c0c9a2` in the runner. The excerpt above is
+from the run of the test on the sources of `7407daa`; the failing output, a run of both test
+scripts with the patch applied to the fix, cites the lines of the tests in the commit with the
+fix.

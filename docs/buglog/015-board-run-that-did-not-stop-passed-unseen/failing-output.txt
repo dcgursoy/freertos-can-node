@@ -1,0 +1,146 @@
+$ bash docs/buglog/015-board-run-that-did-not-stop-passed-unseen/test.sh   # with reintroduce.patch applied to the fix
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+_ test_a_board_run_that_does_not_stop_in_order_fails_the_session[hang-had not ended] _
+
+tmp_path = PosixPath('/tmp/pytest-of-dev/pytest-2084/test_a_board_run_that_does_not0')
+fake_binaries = Binaries(node=PosixPath('/tmp/pytest-of-dev/pytest-2084/test_a_board_run_that_does_not0/fake_node'), boot=PosixPath('/... flash=PosixPath('/tmp/pytest-of-dev/pytest-2084/test_a_board_run_that_does_not0/fake_node'), origin='test', sha256={})
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76221559d700>
+mode = 'hang', problem = 'had not ended'
+
+    @pytest.mark.parametrize("mode, problem", [
+        ("hang", "had not ended"),
+        ("bad-stop", "ended with status 3, not in order"),
+    ])
+    def test_a_board_run_that_does_not_stop_in_order_fails_the_session(tmp_path, fake_binaries,
+                                                                       monkeypatch, mode, problem):
+        """As a node started with start_node() does: that the end of the session stopped the run
+        (or killed it for ignoring SIGTERM) does not count as the bench having seen how it ended
+        (bug-log entry 015)."""
+        monkeypatch.setenv("FAKE_NODE_MODE", mode)
+>       with pytest.raises(runner.BenchFailure, match=problem):
+E       Failed: DID NOT RAISE BenchFailure
+
+tests/python/test_runner.py:302: Failed
+_ test_a_board_run_that_does_not_stop_in_order_fails_the_session[bad-stop-ended with status 3, not in order] _
+
+tmp_path = PosixPath('/tmp/pytest-of-dev/pytest-2084/test_a_board_run_that_does_not1')
+fake_binaries = Binaries(node=PosixPath('/tmp/pytest-of-dev/pytest-2084/test_a_board_run_that_does_not1/fake_node'), boot=PosixPath('/... flash=PosixPath('/tmp/pytest-of-dev/pytest-2084/test_a_board_run_that_does_not1/fake_node'), origin='test', sha256={})
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7622155db920>
+mode = 'bad-stop', problem = 'ended with status 3, not in order'
+
+    @pytest.mark.parametrize("mode, problem", [
+        ("hang", "had not ended"),
+        ("bad-stop", "ended with status 3, not in order"),
+    ])
+    def test_a_board_run_that_does_not_stop_in_order_fails_the_session(tmp_path, fake_binaries,
+                                                                       monkeypatch, mode, problem):
+        """As a node started with start_node() does: that the end of the session stopped the run
+        (or killed it for ignoring SIGTERM) does not count as the bench having seen how it ended
+        (bug-log entry 015)."""
+        monkeypatch.setenv("FAKE_NODE_MODE", mode)
+>       with pytest.raises(runner.BenchFailure, match=problem):
+E       Failed: DID NOT RAISE BenchFailure
+
+tests/python/test_runner.py:302: Failed
+=========================== short test summary info ============================
+FAILED tests/python/test_runner.py::test_a_board_run_that_does_not_stop_in_order_fails_the_session[hang-had not ended]
+FAILED tests/python/test_runner.py::test_a_board_run_that_does_not_stop_in_order_fails_the_session[bad-stop-ended with status 3, not in order]
+2 failed, 32 deselected in 0.96s
+
+$ bash docs/buglog/015-board-run-that-did-not-stop-passed-unseen/test-harness.sh   # the same
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+_ test_a_node_that_does_not_stop_in_order_at_the_end_of_the_test_fails_it[leaves_a_board_running-ignores_sigterm] _
+
+scratch = <test_harness.Scratch object at 0x78d918778c50>
+body = "trap '' TERM\necho ready\nexec sleep 30\n"
+shown = 'node had not ended 0.5 s after the end of the test asked it to stop (SIGTERM), and was killed (SIGKILL): it wrote no statistics, so its kicks were not checked'
+test = 'leaves_a_board_running'
+
+    @pytest.mark.parametrize("body, shown", [
+        # Ignores SIGTERM: killed when the wait runs out.
+        ("trap '' TERM\necho ready\nexec sleep 30\n",
+         "node had not ended 0.5 s after the end of the test asked it to stop (SIGTERM), and was "
+         "killed (SIGKILL): it wrote no statistics, so its kicks were not checked"),
+        # Reports a stack overflow on the way down.
+        ("trap 'echo \"FATAL stack overflow\" >&2; exit 21' TERM\necho ready\n"
+         "while :; do sleep 0.02; done\n",
+         "node ended with status 21, not in order, when the end of the test asked it to stop "
+         "(SIGTERM)\n--- stderr (last lines)\nFATAL stack overflow"),
+    ], ids=["ignores_sigterm", "status_21"])
+    @pytest.mark.parametrize("test", ["leaves_it_running", "leaves_a_board_running"])
+    def test_a_node_that_does_not_stop_in_order_at_the_end_of_the_test_fails_it(scratch, body,
+                                                                                shown, test):
+        """Also the current run of a Board (through fcn_boot, here the same stand-in): the end of
+        the test stops and reports it as any other run (bug-log entry 015)."""
+        scratch.write("test_supervised.py", SUPERVISED_TESTS)
+        # The wait of the copy shortened from 5 s, so that this test does not take 5 s.
+        conftest = scratch.tests / "conftest.py"
+        text = conftest.read_text()
+        assert "\nSTOP_TIMEOUT_S = 5.0\n" in text
+        conftest.write_text(text.replace("\nSTOP_TIMEOUT_S = 5.0\n", "\nSTOP_TIMEOUT_S = 0.5\n"))
+        node = stand_in_node(scratch.root, body)
+        out = scratch.pytest("-k", test, env=dict(scratch.env, FCN_NODE=str(node),
+                                                  FCN_BOOT=str(node)))
+>       assert out.returncode == 1, out.stdout
+E       AssertionError: .                                                                        [100%]
+E         1 passed, 15 deselected in 0.53s
+E         
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/home/dev/.venvs/fcn/bin/python', '-m', 'pytest', '/tmp/pytest-of-dev/pytest-2085/test_a_node_...                                                                [100%]\n1 passed, 15 deselected in 0.53s\n', stderr='').returncode
+
+tests/python/test_harness.py:491: AssertionError
+_ test_a_node_that_does_not_stop_in_order_at_the_end_of_the_test_fails_it[leaves_a_board_running-status_21] _
+
+scratch = <test_harness.Scratch object at 0x78d9187433e0>
+body = 'trap \'echo "FATAL stack overflow" >&2; exit 21\' TERM\necho ready\nwhile :; do sleep 0.02; done\n'
+shown = 'node ended with status 21, not in order, when the end of the test asked it to stop (SIGTERM)\n--- stderr (last lines)\nFATAL stack overflow'
+test = 'leaves_a_board_running'
+
+    @pytest.mark.parametrize("body, shown", [
+        # Ignores SIGTERM: killed when the wait runs out.
+        ("trap '' TERM\necho ready\nexec sleep 30\n",
+         "node had not ended 0.5 s after the end of the test asked it to stop (SIGTERM), and was "
+         "killed (SIGKILL): it wrote no statistics, so its kicks were not checked"),
+        # Reports a stack overflow on the way down.
+        ("trap 'echo \"FATAL stack overflow\" >&2; exit 21' TERM\necho ready\n"
+         "while :; do sleep 0.02; done\n",
+         "node ended with status 21, not in order, when the end of the test asked it to stop "
+         "(SIGTERM)\n--- stderr (last lines)\nFATAL stack overflow"),
+    ], ids=["ignores_sigterm", "status_21"])
+    @pytest.mark.parametrize("test", ["leaves_it_running", "leaves_a_board_running"])
+    def test_a_node_that_does_not_stop_in_order_at_the_end_of_the_test_fails_it(scratch, body,
+                                                                                shown, test):
+        """Also the current run of a Board (through fcn_boot, here the same stand-in): the end of
+        the test stops and reports it as any other run (bug-log entry 015)."""
+        scratch.write("test_supervised.py", SUPERVISED_TESTS)
+        # The wait of the copy shortened from 5 s, so that this test does not take 5 s.
+        conftest = scratch.tests / "conftest.py"
+        text = conftest.read_text()
+        assert "\nSTOP_TIMEOUT_S = 5.0\n" in text
+        conftest.write_text(text.replace("\nSTOP_TIMEOUT_S = 5.0\n", "\nSTOP_TIMEOUT_S = 0.5\n"))
+        node = stand_in_node(scratch.root, body)
+        out = scratch.pytest("-k", test, env=dict(scratch.env, FCN_NODE=str(node),
+                                                  FCN_BOOT=str(node)))
+        assert out.returncode == 1, out.stdout
+        assert re.search(r"\b1 passed, \d+ deselected, 1 error\b", out.stdout), out.stdout
+>       assert shown in out.stdout, out.stdout
+E       AssertionError: .E                                                                       [100%]
+E         ==================================== ERRORS ====================================
+E         _______________ ERROR at teardown of test_leaves_a_board_running _______________
+E         node was reset (status 21) in a test that does not expect a reset (it never called wait_for_reset())
+E         --- stderr (last lines)
+E         FATAL stack overflow
+E         =========================== short test summary info ============================
+E         ERROR suite/test_supervised.py::test_leaves_a_board_running - Failed: node wa...
+E         1 passed, 15 deselected, 1 error in 0.06s
+E         
+E       assert 'node ended with status 21, not in order, when the end of the test asked it to stop (SIGTERM)\n--- stderr (last lines)\nFATAL stack overflow' in '.E                                                                       [100%]\n====================================...uite/test_supervised.py::test_leaves_a_board_running - Failed: node wa...\n1 passed, 15 deselected, 1 error in 0.06s\n'
+E        +  where '.E                                                                       [100%]\n====================================...uite/test_supervised.py::test_leaves_a_board_running - Failed: node wa...\n1 passed, 15 deselected, 1 error in 0.06s\n' = CompletedProcess(args=['/home/dev/.venvs/fcn/bin/python', '-m', 'pytest', '/tmp/pytest-of-dev/pytest-2085/test_a_node_...pervised.py::test_leaves_a_board_running - Failed: node wa...\n1 passed, 15 deselected, 1 error in 0.06s\n', stderr='').stdout
+
+tests/python/test_harness.py:493: AssertionError
+=========================== short test summary info ============================
+FAILED tests/python/test_harness.py::test_a_node_that_does_not_stop_in_order_at_the_end_of_the_test_fails_it[leaves_a_board_running-ignores_sigterm]
+FAILED tests/python/test_harness.py::test_a_node_that_does_not_stop_in_order_at_the_end_of_the_test_fails_it[leaves_a_board_running-status_21]
+2 failed, 22 deselected in 1.67s

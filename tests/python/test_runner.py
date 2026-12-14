@@ -1,10 +1,12 @@
 """The node runner of the benches (tools/fcn_tools/runner.py), with a stand-in for the node: a
 small program that waits for SIGTERM and then writes statistics and exits 0, as the node does,
-or that dies at once, or that ignores SIGTERM. What is checked is how the session ends on every
-path out of it, a signal to the bench included: no process is left behind. (The real node runs
-through a session in tests/system/test_bench_runner.py.)"""
+or that dies at once, is reset, ignores SIGTERM or ends wrongly when stopped (FAKE_NODE_MODE).
+What is checked is how the session ends on every path out of it, a signal to the bench included:
+no process is left behind, and no run that went wrong passes unseen. (The real node runs through
+a session in tests/system/test_bench_runner.py.)"""
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import os
 import signal
@@ -13,6 +15,7 @@ import sys
 import textwrap
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -20,6 +23,12 @@ import pytest
 from fcn_tools import bus as bus_module
 from fcn_tools import runner
 
+#: The modes of the stand-in, besides "run" (the node's own behaviour): "die" exits 3 at once;
+#: "reset" says ready and exits 11, as a reset by the watchdog ends the node; "hang" ignores
+#: SIGTERM; on SIGTERM, "bad-stop" exits 3, "no-stats" exits 0 without statistics,
+#: "lost-kick" writes statistics with a kick of the hardware watchdog missing, and "slow-stop"
+#: creates the file "stopping" in its working directory and ends in order only once the file
+#: "go-on" exists there (a bound of 30 s).
 FAKE_NODE = textwrap.dedent("""\
     import json, os, signal, sys, time
     args = sys.argv[1:]
@@ -27,16 +36,27 @@ FAKE_NODE = textwrap.dedent("""\
     mode = os.environ.get("FAKE_NODE_MODE", "run")
     if mode == "die":
         sys.exit(3)
-    if mode == "hang":
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if mode == "reset":
+        print("ready", flush=True)
+        sys.exit(11)
     stop = []
-    if mode == "run":
-        signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    signal.signal(signal.SIGTERM, signal.SIG_IGN if mode == "hang"
+                  else lambda *_: stop.append(1))
     print("ready", flush=True)      # SIGTERM is handled from here on
     while not stop:
         time.sleep(0.01)
+    if mode == "bad-stop":
+        sys.exit(3)
+    if mode == "no-stats":
+        sys.exit(0)
+    if mode == "slow-stop":
+        open("stopping", "w").close()
+        deadline = time.monotonic() + 30
+        while not os.path.exists("go-on") and time.monotonic() < deadline:
+            time.sleep(0.01)
     with open(stats, "w") as out:
-        json.dump({"build_id": "fake", "hw_watchdog": {"started": True, "kicks": 2},
+        json.dump({"build_id": "fake",
+                   "hw_watchdog": {"started": True, "kicks": 1 if mode == "lost-kick" else 2},
                    "watchdog_manager": {"kicks": 2, "kicks_withheld": 0, "cycles": 2}}, out)
     """)
 
@@ -118,6 +138,181 @@ def test_finish_of_a_run_that_did_not_end_in_order_fails(tmp_path, fake_binaries
         with pytest.raises(runner.BenchFailure, match="status 3"):
             session.finish(node)
     assert session.problems == []    # finish() looked at the status: the end was noticed
+
+
+def test_an_exception_in_the_block_goes_on_and_the_problems_go_to_stderr(tmp_path, fake_binaries,
+                                                                         monkeypatch, capsys):
+    """The bench's own exception is what the bench reports (an Interrupted must still reach its
+    main() for exit 128 + the signal); what its nodes did wrong is said on stderr beside it."""
+    monkeypatch.setenv("FAKE_NODE_MODE", "die")
+    with pytest.raises(ValueError, match="the bench's own error"):
+        with runner.Session(tmp_path, binaries=fake_binaries) as session:
+            node = session.start_node()
+            deadline = time.monotonic() + 30
+            while node.running:              # ended; the bench does not look at the status
+                assert time.monotonic() < deadline, "the stand-in did not end"
+                time.sleep(0.01)
+            raise ValueError("the bench's own error")
+    err = capsys.readouterr().err
+    assert "the bench's nodes also went wrong" in err
+    assert "ended by itself with status 3" in err
+
+
+@pytest.mark.parametrize("mode, problem", [
+    ("bad-stop", "ended with status 3, not in order"),
+    ("lost-kick", "lost kicks of the hardware watchdog"),
+])
+def test_a_node_that_ends_wrongly_when_the_session_stops_it_fails_the_session(
+        tmp_path, fake_binaries, monkeypatch, mode, problem):
+    """The end of the session stops a node left running (SIGTERM) and checks how it ended: a
+    status other than 0, or statistics with a kick of the hardware watchdog missing, fail it."""
+    monkeypatch.setenv("FAKE_NODE_MODE", mode)
+    with pytest.raises(runner.BenchFailure, match=problem):
+        with runner.Session(tmp_path, binaries=fake_binaries) as session:
+            node = _ready(session.start_node())
+    assert not node.running
+
+
+def test_a_reset_the_bench_looked_at_but_did_not_wait_for_fails_the_session(
+        tmp_path, fake_binaries, monkeypatch):
+    """wait() sees the status, but only wait_for_reset() says a reset was expected."""
+    monkeypatch.setenv("FAKE_NODE_MODE", "reset")
+    with pytest.raises(runner.BenchFailure, match=r"was reset \(status 11\)"):
+        with runner.Session(tmp_path, binaries=fake_binaries) as session:
+            assert session.start_node().wait(timeout=30) == 11
+
+
+def test_finish_of_a_run_that_wrote_no_statistics_fails(tmp_path, fake_binaries, monkeypatch):
+    """A bench is never handed empty statistics to measure."""
+    monkeypatch.setenv("FAKE_NODE_MODE", "no-stats")
+    with runner.Session(tmp_path, binaries=fake_binaries) as session:
+        node = _ready(session.start_node())
+        with pytest.raises(runner.BenchFailure, match="ended in order but wrote no statistics"):
+            session.finish(node)
+    assert session.problems == []
+
+
+def test_finish_stops_within_the_callers_bound(tmp_path, fake_binaries, monkeypatch):
+    """finish(node, timeout=) waits for the caller's bound, not the session's stop_timeout."""
+    monkeypatch.setenv("FAKE_NODE_MODE", "hang")
+    with runner.Session(tmp_path, binaries=fake_binaries, stop_timeout=30) as session:
+        node = _ready(session.start_node())
+        started = time.monotonic()
+        with pytest.raises(subprocess.TimeoutExpired):
+            session.finish(node, timeout=0.5)
+        assert time.monotonic() - started < 10   # not the session's 30 s
+    assert _gone(node.pid)
+    assert session.problems == []       # finish() killed it: the bench saw how it ended
+
+
+def test_ctrl_c_is_held_off_while_the_session_ends(tmp_path, fake_binaries, monkeypatch):
+    """A Ctrl-C while the end of the session stops its nodes does not cut that end short: the
+    node finishes its orderly stop and writes its statistics. The Ctrl-C (SIGINT to this
+    process) is sent while the stand-in is in the middle of its stop, which it ends only after
+    the signal was sent; the test runner's own SIGINT handler would otherwise raise
+    KeyboardInterrupt there."""
+    monkeypatch.setenv("FAKE_NODE_MODE", "slow-stop")
+    workdir = tmp_path / "w"
+
+    def press_ctrl_c() -> None:
+        deadline = time.monotonic() + 30
+        while not (workdir / "stopping").exists():
+            if time.monotonic() > deadline:
+                return                       # no SIGINT into whatever the test runner does then
+            time.sleep(0.01)
+        os.kill(os.getpid(), signal.SIGINT)
+        (workdir / "go-on").touch()
+
+    helper = threading.Thread(target=press_ctrl_c)
+    try:
+        with runner.Session(workdir, binaries=fake_binaries, stop_timeout=30) as session:
+            node = _ready(session.start_node())
+            helper.start()
+    except KeyboardInterrupt:
+        pytest.fail("the Ctrl-C reached the bench while the session was stopping its nodes")
+    helper.join(timeout=30)
+    assert (workdir / "go-on").exists()      # the Ctrl-C was sent
+    assert node.stats_path.exists() and session.problems == []
+
+
+def test_a_second_open_of_an_open_session_is_refused(tmp_path, fake_binaries):
+    """It would take a second block of ports and leak the first, and save the session's own
+    signal handler as the one to put back at the end."""
+    before = signal.getsignal(signal.SIGTERM)
+    session = runner.Session(tmp_path, binaries=fake_binaries).open()
+    try:
+        with pytest.raises(RuntimeError, match="open already"):
+            session.open()
+    finally:
+        session.close()
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_sim_gives_a_later_node_the_sim_port_and_keeps_it_from_the_first(tmp_path,
+                                                                         fake_binaries):
+    with runner.Session(tmp_path, binaries=fake_binaries) as session:
+        first = _ready(session.start_node(sim=False))
+        assert first.sim_port is None
+        session.finish(first)
+        second = _ready(session.start_node(name="second", sim=True))
+        assert second.sim_port == session.ports.sim
+
+
+def test_a_restarted_run_is_one_of_the_sessions(tmp_path, fake_binaries):
+    """The end of the session stops it in order and checks it, as any run it started."""
+    again = None
+    try:
+        with runner.Session(tmp_path, binaries=fake_binaries) as session:
+            node = _ready(session.start_node())
+            session.finish(node)
+            again = _ready(session.restart(node))
+            assert again in session.started
+        assert not again.running and again.stats_path.exists()
+    finally:
+        if again is not None:
+            again.kill()
+
+
+def _board(session: runner.Session, tmp_path: Path):
+    """A Board of the stand-in, once its first run handles SIGTERM. (The stand-in ignores the
+    flash file and the retained cell; fcn_boot is the stand-in too.)"""
+    board = session.start_board(flash_file=tmp_path / "flash.bin",
+                                retained_file=tmp_path / "cell.bin")
+    _ready(board.current)
+    return board
+
+
+def test_every_run_of_a_board_is_one_of_the_sessions(tmp_path, fake_binaries):
+    with runner.Session(tmp_path / "w", binaries=fake_binaries) as session:
+        board = _board(session, tmp_path)
+        assert board.runs[0] in session.started
+        assert session.finish(board.current)["build_id"] == "fake"
+
+
+@pytest.mark.parametrize("mode, problem", [
+    ("hang", "had not ended"),
+    ("bad-stop", "ended with status 3, not in order"),
+])
+def test_a_board_run_that_does_not_stop_in_order_fails_the_session(tmp_path, fake_binaries,
+                                                                   monkeypatch, mode, problem):
+    """As a node started with start_node() does: that the end of the session stopped the run
+    (or killed it for ignoring SIGTERM) does not count as the bench having seen how it ended
+    (bug-log entry 015)."""
+    monkeypatch.setenv("FAKE_NODE_MODE", mode)
+    with pytest.raises(runner.BenchFailure, match=problem):
+        with runner.Session(tmp_path / "w", binaries=fake_binaries,
+                            stop_timeout=0.5) as session:
+            board = _board(session, tmp_path)
+    assert _gone(board.runs[0].pid)
+
+
+def test_a_board_that_cannot_be_started_fails_with_its_own_error(tmp_path, fake_binaries):
+    """The end of the session has no run of it to stop, and puts no error of its own in place."""
+    binaries = dataclasses.replace(fake_binaries, boot=tmp_path / "no_fcn_boot")
+    with pytest.raises(FileNotFoundError, match="no_fcn_boot"):
+        with runner.Session(tmp_path / "w", binaries=binaries) as session:
+            _board(session, tmp_path)
+    assert session.problems == []
 
 
 BENCH_SCRIPT = textwrap.dedent("""\
@@ -247,6 +442,30 @@ def test_prepare_binaries_builds_nothing_when_told_which_binaries(tmp_path, monk
     assert calls == [] and "--no-build" in found.origin
 
 
+def test_an_empty_override_names_no_binary_and_the_release_preset_is_built(tmp_path,
+                                                                           monkeypatch):
+    """FCN_NODE= names no binary (paths.node_binary() ignores it): nothing was told."""
+    monkeypatch.setenv("FCN_BUILD_ROOT", str(tmp_path))
+    for name in runner.BINARY_OVERRIDES:
+        monkeypatch.delenv(name, raising=False)
+    _release_tree(tmp_path)
+    monkeypatch.setenv("FCN_NODE", "")
+    calls = []
+    found = runner.prepare_binaries(run=lambda command, check: calls.append(command))
+    assert len(calls) == 1
+    assert found.origin == "scripts/build.sh release"
+
+
+def test_a_failed_build_stops_the_bench(tmp_path, monkeypatch):
+    """Not a measurement of the binaries a failed build left behind."""
+    monkeypatch.setenv("FCN_BUILD_ROOT", str(tmp_path))
+    for name in runner.BINARY_OVERRIDES:
+        monkeypatch.delenv(name, raising=False)
+    _release_tree(tmp_path)
+    with pytest.raises(subprocess.CalledProcessError):
+        runner.prepare_binaries(run=lambda command, check: subprocess.run(["false"], check=check))
+
+
 def test_prepare_binaries_refuses_a_missing_binary(tmp_path, monkeypatch):
     monkeypatch.setenv("FCN_BUILD_ROOT", str(tmp_path))
     for name in runner.BINARY_OVERRIDES:
@@ -260,6 +479,23 @@ def test_each_bench_run_gets_a_new_working_directory(tmp_path, monkeypatch):
     first = runner.bench_workdir("probe")
     assert first.is_dir() and first.parent == tmp_path / "bench" / "probe"
     assert not any(first.iterdir())
+    # <UTC time>-<pid>: two benches started in the same second get directories of their own.
+    assert first.name.endswith(f"-{os.getpid()}")
+
+
+def test_a_working_directory_that_exists_already_is_refused(tmp_path, monkeypatch):
+    """Never an earlier run's directory with its files in it, even within the same second."""
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+
+    monkeypatch.setenv("FCN_BUILD_ROOT", str(tmp_path))
+    monkeypatch.setattr(runner, "datetime", FrozenClock)
+    first = runner.bench_workdir("probe")
+    (first / "result.json").write_text("{}")
+    with pytest.raises(FileExistsError):
+        runner.bench_workdir("probe")
 
 
 def test_an_interrupted_bench_exits_with_128_and_the_signal():
