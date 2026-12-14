@@ -88,7 +88,9 @@ there until someone has looked at it. tests/python/test_updates_analysis.py, tes
 each on a stubbed run. (platform_timing.py, from
 before phase 6, has `--seconds`, `--replot`, `--out`,
 `--max-load` and `--allow-loaded` with exit status 3 for a loaded host, but no `--quick` and no
-`--no-build`: it builds unless `FCN_SELFTEST` names a self-test, checks the self-test's build id
+`--no-build`. Its `--replot` draws from the raw samples it keeps under the build root, not from the
+JSON, so it needs a run made on the same machine. No test runs its measurement; CI runs it for the
+record only. It builds unless `FCN_SELFTEST` names a self-test, checks the self-test's build id
 (`plat_selftest --version`) and its own script the same way, before it measures and again when
 it writes, with exit status 4, and exits 1 for every other refusal.)
 

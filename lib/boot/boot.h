@@ -7,8 +7,9 @@
  * design below keeps a consistent, bootable state through every such cut under the tear model of
  * lib/flash (flash/flash.h): a cut program leaves its units before the cut written, the unit at
  * the cut with some of its 1-to-0 transitions done and the rest untouched; a cut erase leaves
- * some of the sector's 0 bits set to 1. Either way, a cut only leaves bits at 1 that the finished
- * operation would have left at 0. Nothing here depends on the timing of the device.
+ * some of the sector's 0 bits set to 1. Either way, compared with the complete data (what the
+ * program was to write, or what the sector held before the erase), a cut only leaves bits at 1
+ * that are 0 there. Nothing here depends on the timing of the device.
  *
  * Pure C over a flash_dev_t: no operating system, no allocation, no globals. Image validation
  * is a callback (boot_validator_t), so that this module does not depend on the image format.

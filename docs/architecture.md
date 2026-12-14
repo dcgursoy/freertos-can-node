@@ -66,8 +66,12 @@ is more urgent.
 | `flash` | 1 | a job of the diagnostic task or the health task's request (task notification), and at the latest after 100 ms | every write of the node to the flash: the jobs of a download (the erase, each block, the exit, the check: lib/boot's slot writer) and of the confirm routine ([app/flash_job.h](../app/flash_job.h)), the confirm of a trial by itself (`boot_confirm()`), and at start, when the bootloader started the node, a read of the metadata for the log and the statistics. Without a flash every job ends with BOOT_E_STATE. Each flash operation blocks it for the time the part takes (a page program 0.4 ms, a sector erase 45 ms; 3 ms and 400 ms at most, [plat_flash.h](../platform/include/plat_flash.h)) |
 
 Every task's stack is 512 words (`APP_TASK_STACK_WORDS`, `TASK_STACK_WORDS` in can_io.c), the
-size meant for the target; on the host each task runs on a pthread stack of its own, which the
-platform measures ([README](../README.md#what-phase-0-contains)). In the final run of
+size meant for the target. On the host each task runs on a pthread stack of its own, so the
+kernel's high-water mark, which scans the buffer the task was created with, says nothing there.
+[posix_stack.c](../platform/posix/posix_stack.c) measures the pthread stack instead, counted from
+its top. The statistics give each task's peak (`stack_peak_bytes`), the part the C library and the
+port had in use before the task's code ran (`stack_start_bytes`) and the stack the task was created
+with (`stack_size_bytes`). In the final run of
 bench/node_timing.py ([results/node_timing.json](../results/node_timing.json), `stack_max`) the
 deepest use of its host thread's stack by a task's code was the health task's, 4712 bytes
 against the 4096 bytes (512 words of 8 bytes) it was created with, under the flood over both
@@ -705,6 +709,22 @@ thread of a Linux process. The FreeRTOS scheduler decides which thread may run, 
 scheduler decides when that thread gets a CPU (and under WSL2, Windows schedules the virtual
 machine). A job can stand still in the middle of its execution while FreeRTOS considers it
 running, and nothing in the model accounts for that time.
+
+The host platform layer removes three systematic errors of the port, all without a change to the
+kernel:
+
+- **The tick runs slow.** It comes from a thread that sleeps a relative period.
+  [posix_tick.c](../platform/posix/posix_tick.c) replaces that sleep at link time (`--wrap`) and
+  keeps the tick count locked to `CLOCK_MONOTONIC`
+  ([the measured effect](measurements.md#platform_timing-the-host-mechanisms)).
+- **A thread outside the scheduler may not call the kernel.** The models of the peripherals
+  therefore reach the tasks through lock-free rings and a simulated interrupt
+  ([posix_irq.c](../platform/posix/posix_irq.c)).
+- **The kernel's stack high-water mark sees nothing.** [posix_stack.c](../platform/posix/posix_stack.c)
+  measures the stack a task really uses ([Tasks](#tasks)).
+
+That does not make Linux a real-time system: jitter, dropped ticks and wake-up times remain the
+host's.
 
 Assumption 3 is not a fact about the host either. An execution time measured on the host is
 that of a laptop CPU under a general-purpose operating system, and it says nothing about a

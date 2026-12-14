@@ -1,13 +1,13 @@
 # Measurements
 
-Every figure the README quotes comes from a file in [results/](../results), written by a bench
-in [bench/](../bench). This document says, for every bench, what it measures, exactly how
-(where each time is taken, by which clock, in which process, what an interval includes and what
-it leaves out), under which conditions, how many trials and why that is enough, what the figure
-does and does not say about a microcontroller, and the command that makes it. Each bench's
-section also gives what its final run measured (**Results.**), read from results/*.json, the
-final runs on a committed tree ([the final runs](#the-final-runs)); the README quotes its
-figures from the same files.
+Every figure in the tables of the README's Results section comes from a file in
+[results/](../results), written by a bench in [bench/](../bench). This document says, for every
+bench, what it measures, exactly how (where each time is taken, by which clock, in which process,
+what an interval includes and what it leaves out), under which conditions, how many trials and why
+that is enough, what the figure does and does not say about a microcontroller, and the command that
+makes it. Each bench's section also gives what its final run measured (**Results.**), read from
+results/*.json, the final runs on a committed tree ([the final runs](#the-final-runs)); those
+tables take their figures from the same files.
 
 Every figure of the phase-6 benches is a measurement of the FreeRTOS POSIX port, where every
 task is a thread of a Linux process on a WSL2 virtual machine of the development laptop. The

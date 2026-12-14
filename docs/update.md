@@ -547,8 +547,9 @@ the flash tool, lib/bootimg stands behind it). Every state change is a write to 
 loss of supply can cut at any point, and the design below keeps a state that decodes and boots
 through every such cut, under the tear model of lib/flash: a cut program leaves its units before
 the cut written, the unit at the cut with some of its 1-to-0 transitions done and the rest
-untouched; a cut erase leaves some of the sector's 0 bits set to 1. Either way a cut only ever
-leaves bits at 1 that the finished operation would have left at 0.
+untouched; a cut erase leaves some of the sector's 0 bits set to 1. Either way, compared with the
+complete data (what the program was to write, or what the sector held before the erase), a cut
+only ever leaves bits at 1 that are 0 there.
 
 ### Slots and their states
 

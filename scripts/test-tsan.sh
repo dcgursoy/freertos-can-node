@@ -20,7 +20,10 @@
 #    that thread). Its threads are started inside platform code, so a search for
 #    pthread_create() in the test's source does not find it;
 #  - every Unity test in tests/platform that calls pthread_create() itself (test_posix_sensor:
-#    the sensor model read by one thread while another serves its simulation control commands).
+#    the sensor model read by one thread while another serves its simulation control commands;
+#    test_posix_flash: the host's flash, operated by one thread while another serves
+#    flash.status and flash.cut; test_posix_job: the planted jobs, a pass that hangs in one
+#    thread while another serves the "process." commands).
 # The other Unity tests have one thread. plat_selftest is not run: it runs the FreeRTOS POSIX
 # port, and under ThreadSanitizer programs on that port report races inside the port's own
 # scheduler code (port.c and tasks.c: vTaskSwitchContext against xTaskGetCurrentTaskHandle,

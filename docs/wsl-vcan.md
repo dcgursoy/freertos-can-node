@@ -1,11 +1,13 @@
 # SocketCAN on WSL2: enabling `vcan` (optional)
 
-Nothing in this project needs this step. The node has two CAN transports
+The node and most of its tests do not need this step. The node has two CAN transports
 ([can-simulation.md](can-simulation.md)): one over UDP on the loopback interface, which needs
 no kernel support and is the default, and one on SocketCAN. Every test that involves the bus
 runs on both; on a machine without `vcan0` the SocketCAN half is skipped, and CI, where the
-interface exists, refuses to skip it. This page is for running the SocketCAN half on a
-Windows laptop as well.
+interface exists, refuses to skip it. The exception is bug-log entry 008: its test needs the
+`vcan` module, and there a skipped test counts as a failure. Without the module
+`scripts/buglog-verify.sh` therefore fails, and so does `scripts/check.sh`, which runs it. This
+page is for running the SocketCAN half on a Windows laptop as well.
 
 ## The check
 
