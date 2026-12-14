@@ -36,6 +36,7 @@ from __future__ import annotations
 import os
 import re
 import struct
+import subprocess
 import threading
 import time
 import zlib
@@ -1504,21 +1505,37 @@ class Stall:
     expired: bool        # a BMS_Fault frame since the hang has SUPERVISION_EXPIRED
 
 
-def stall_the_sensor_task(sim: SimControl, recorder: Recorder, hold_s: float) -> Stall:
-    """Just after a BMS_Fault frame, make the front end hang (sensor.hang on), hold it for
-    `hold_s` once the sensor task is stuck in its read, and end it (sensor.hang off). The stall
-    the node saw comes from the heartbeats' tick counts: the stuck pass sent its heartbeat (the
-    period after the N readings taken by then) before its read, one period after the last alive
-    indication, and the first pass after the stall sends its heartbeat at once, in the tick the
-    stuck read returned and the stuck pass made its alive indication. Waits for two BMS_Fault
-    frames after that heartbeat: an expiry of the sensor task is in one of the frames by then."""
+def hang_the_sensor_task(sim: SimControl, recorder: Recorder,
+                         hold_s: float) -> tuple[Heard, int, int]:
+    """Just after a BMS_Fault frame, make the front end hang (sensor.hang on) and hold it for
+    `hold_s` once the sensor task is stuck in its read. Returns that BMS_Fault frame, the
+    readings taken before the stuck one, and the node's CLOCK_MONOTONIC when the hang began."""
     start = recorder.until(FAULT, after=recorder.mark())
-    assert sim.sensor_hang("on")["hang"] == "on"
+    on = sim.sensor_hang("on")
+    assert on["hang"] == "on", on
     deadline = time.monotonic() + 5.0
     while sim.sensor_status()["hung"] != 1:
         assert time.monotonic() < deadline, "the sensor task did not get stuck in its read"
     reads = sim.sensor_status()["current_reads"]
     time.sleep(hold_s)                  # how long the bench holds the fault, not a wait for it
+    return start, reads, int(on["t_ns"])
+
+
+def stall_ms(hung: Heard, back: Heard) -> int:
+    """The stall the node saw, from the heartbeats' tick counts: the stuck pass sent its
+    heartbeat `hung` (the period after the N readings taken by then) before its read, one period
+    after the last alive indication, and the first pass after the stall sends its heartbeat
+    `back` at once, in the tick the stuck read returned and the stuck pass made its alive
+    indication."""
+    return back.frame.raw["TickCount"] - hung.frame.raw["TickCount"] + SENSOR_PERIOD_MS
+
+
+def stall_the_sensor_task(sim: SimControl, recorder: Recorder, hold_s: float) -> Stall:
+    """Hang the sensor task for `hold_s` (hang_the_sensor_task()) and end the hang
+    (sensor.hang off); the stall the node saw comes from the heartbeats (stall_ms()). Waits for
+    two BMS_Fault frames after the first heartbeat after the stall: an expiry of the sensor
+    task is in one of the frames by then."""
+    start, reads, _ = hang_the_sensor_task(sim, recorder, hold_s)
     assert sim.sensor_hang("off")["hang"] == "off"
     hung = recorder.until(HEARTBEAT, lambda f: f.raw["PeriodCounter"] == reads + 1,
                           after=start.index)
@@ -1527,8 +1544,7 @@ def stall_the_sensor_task(sim: SimControl, recorder: Recorder, hold_s: float) ->
     recorder.next(FAULT, back, 2)
     expired = any(h.frame.raw["FaultActive"] & bit("SUPERVISION_EXPIRED")
                   for h in recorder.frames(FAULT, start.index))
-    stall_ms = back.frame.raw["TickCount"] - hung.frame.raw["TickCount"] + SENSOR_PERIOD_MS
-    return Stall(hung=hung, back=back, stall_ms=stall_ms, expired=expired)
+    return Stall(hung=hung, back=back, stall_ms=stall_ms(hung, back), expired=expired)
 
 
 @pytest.mark.timing
@@ -1802,6 +1818,24 @@ def test_task_overruns_counts_the_late_passes_of_a_starved_health_task(start_nod
                  f"made the health task run no two passes late in a row")
 
 
+#: How soon after sensor.hang off a reset can be the host's lateness and not the node's fault
+#: (the test below). The node serves the command at once (the CAN hardware thread polls the
+#: sim socket, platform/posix/posix_can.c) and the sensor task goes on in the tick it is
+#: served, while a node that does not answer the command or ignores it is reset 250 to 350 ms
+#: after a command sent on time: well under that, and far above the host's usual latency.
+OFF_RACE_NS = 100_000_000
+#: The node's ticks after the first heartbeat after the stall that the health task needs to
+#: log the samples again and send two BMS_Fault frames (the test below): two of its periods,
+#: and one sensor period for the response of its second pass.
+SAMPLES_AGAIN_TICKS = 2 * HEALTH_PERIOD_TICKS + SENSOR_PERIOD_MS
+#: The earliest end after sensor.hang on that the test below accepts from a correct node: the
+#: lower bound of HANG_TO_RESET_S less 90 ms. A host that kept the sensor task from its last pass
+#: before the command moves the reset earlier by as long as it kept it, so the bound itself is no
+#: hard limit; 90 ms is far above the host's usual latency and far below a watchdog that fires
+#: early (at half its timeout the node ends about 450 ms after the command).
+EARLIEST_RESET_NS = int((HANG_TO_RESET_S[0] - 0.09) * 1e9)
+
+
 @pytest.mark.timing
 @UDP_ONLY
 def test_a_sensor_stall_beyond_the_failed_tolerance_ends_in_a_reset(open_link):
@@ -1809,33 +1843,110 @@ def test_a_sensor_stall_beyond_the_failed_tolerance_ends_in_a_reset(open_link):
     without an alive indication, wherever the stall falls against the health task's period.
     The entity is EXPIRED and the global status STOPPED before the task goes on, and STOPPED is
     final: no more kicks, and the hardware watchdog resets the node although the task runs
-    again. A stall the node saw shorter than the window is a timing miss."""
+    again. A stall the node saw shorter than the window is a timing miss.
+
+    The reset comes 700 to 800 ms after the last alive indication (app/app.c, SUPERVISION),
+    about 250 to 350 ms after sensor.hang off, so a host that delays the command can bring the
+    reset first: before the command reached the node, or before the health task ran the two
+    periods after the sensor task went on that log its samples again. The frames are examined
+    once the node has ended. Such a reset is a timing miss only when the times show it: the
+    node ended less than OFF_RACE_NS after the command went out (unanswered) or was served
+    (the sensor task did not go on), or its heartbeats span fewer than SAMPLES_AGAIN_TICKS
+    after the sensor task went on. Everything else is asserted all the same: a node that runs
+    on after the command and neither answers it nor goes on, that ends earlier than
+    EARLIEST_RESET_NS after sensor.hang on, or that runs long enough after the stall and does
+    not log the samples again or send the health task's frames, fails."""
     link = open_link()
+    watch = EndWatch(link.node)
     recorder = Recorder(link.bus)
+    unanswered = None
     try:
         with link.node.sim() as sim:
             recorder.next(FAULT, recorder.until(FAULT), 2)
-            stall = stall_the_sensor_task(sim, recorder, 0.45)
-        print(f"stall of {stall.stall_ms} ms as the node saw it; SUPERVISION_EXPIRED reported: "
-              f"{stall.expired}")
-        if not stall.expired:
-            assert stall.stall_ms <= STALL_EXPIRED_MS, (
-                f"a stall of {stall.stall_ms} ms, beyond the failed tolerance, did not expire")
-            check_timing(False, f"the stall lasted {stall.stall_ms} ms, not more than "
-                                f"{STALL_EXPIRED_MS} ms: the node was not reset")
-        assert link.node.wait_for_reset(timeout=RESET_WAIT_S) == RESET_WATCHDOG
+            start, reads, t_on = hang_the_sensor_task(sim, recorder, 0.45)
+            t_off = time.monotonic_ns()         # when it went out, if it is not answered
+            try:
+                off = sim.sensor_hang("off")
+            except SimError as error:
+                unanswered = error
+            else:
+                assert off["hang"] == "off", off
+                t_off = int(off["t_ns"])        # when the node served it
+        try:
+            reset = link.node.wait_for_reset(timeout=RESET_WAIT_S)
+        except subprocess.TimeoutExpired:
+            reset = None                        # it runs on: the stall did not expire (below)
+        end = recorder.mark() if reset is None else recorder.quiet()
     finally:
         recorder.stop()
+    beats = recorder.frames(HEARTBEAT, start.index, end)
+    stuck = [h for h in beats if h.frame.raw["PeriodCounter"] == reads + 1]
+    assert stuck, f"no heartbeat of the pass that got stuck (PeriodCounter {reads + 1})"
+    hung = stuck[0]
+    back = next((h for h in beats
+                 if h.index > hung.index and h.frame.raw["PeriodCounter"] > reads + 1), None)
+    stall = None if back is None else stall_ms(hung, back)
+    expired = any(h.frame.raw["FaultActive"] & bit("SUPERVISION_EXPIRED")
+                  for h in recorder.frames(FAULT, start.index, end))
+    seen = "no end of it" if stall is None else f"{stall} ms"
+    print(f"sensor.hang off {'sent' if unanswered else 'answered'} {ms(t_off - t_on)} after on; "
+          f"the stall as the node saw it: {seen}; SUPERVISION_EXPIRED reported: {expired}")
+    if not expired:
+        assert unanswered is None and back is not None, (
+            f"no SUPERVISION_EXPIRED, and the sensor task did not go on ({unanswered})")
+        assert stall <= STALL_EXPIRED_MS, (
+            f"a stall of {stall} ms, beyond the failed tolerance, did not expire")
+        check_timing(False, f"the stall lasted {stall} ms, not more than {STALL_EXPIRED_MS} ms: "
+                            f"the node was {'not ' if reset is None else ''}reset")
+    assert reset == RESET_WATCHDOG, (
+        f"SUPERVISION_EXPIRED, and the node ended with {reset} (None: not within "
+        f"{RESET_WAIT_S} s)")
     stderr = link.node.stderr().strip().splitlines()
     assert len(stderr) == 1 and FATAL_LINE.fullmatch(stderr[0]), stderr
     log = link.node.log()
     assert log.count("supervision: sensor expired (0 alive in its last cycle)") == 1, log
-    assert "samples again after" in log                    # it went on, and was reset all the same
     # No kick after the expiry although the task went on: the watchdog counted the kicks the
     # health task logged at the expiry, no more.
     expiries = EXPIRY_LINE.findall(log)
     assert len(expiries) == 1, log
     assert int(expiries[0][2]) == int(FATAL_LINE.fullmatch(stderr[0]).group(2)), (expiries, stderr)
+    # The times of the command and of the end are both CLOCK_MONOTONIC of this host.
+    t_end = watch.ended_ns()
+    # No delay of the host makes a correct node end this early, whatever became of sensor.hang
+    # off: an early reset fails here, before a timing miss could put it down to the host.
+    assert t_end - t_on >= EARLIEST_RESET_NS, (
+        f"the node ended {ms(t_end - t_on)} after sensor.hang on, earlier than the "
+        f"{ms(EARLIEST_RESET_NS)} a correct node needs")
+    if unanswered is not None:
+        # Unanswered after it went out (SimControl waits about 3 s for a reply): only a reset
+        # just before or after that moment can have kept a correct node from answering.
+        order = "after" if t_end <= t_off else f"{ms(t_end - t_off)} before"
+        assert t_end - t_off < OFF_RACE_NS, (
+            f"the node ran {ms(t_end - t_off)} after sensor.hang off and did not answer it: "
+            f"{unanswered}")
+        check_timing(False, f"sensor.hang off was sent {ms(t_off - t_on)} after on, {order} the "
+                            f"reset ({ms(t_end - t_on)} after on)")
+    if back is None:
+        # The sensor task goes on in the tick the node served the command, and sends its
+        # heartbeat at once: only a reset close to that moment can come first.
+        assert t_end - t_off < OFF_RACE_NS, (
+            f"the sensor task did not go on after sensor.hang off, and the node ran "
+            f"{ms(t_end - t_off)} after it\n{log}")
+        check_timing(False, f"sensor.hang off reached the node {ms(t_off - t_on)} after on, "
+                            f"{ms(t_end - t_off)} before the reset: too late for the sensor "
+                            f"task to go on")
+    # The node's own ticks, not the frames under test, say whether it ran long enough after
+    # the stall for the health task to log the samples again (log_sample_wait(), before the
+    # BMS_Fault frame of its period) and send two frames: the last heartbeat before the reset.
+    span = beats[-1].frame.raw["TickCount"] - back.frame.raw["TickCount"]
+    check_timing(span >= SAMPLES_AGAIN_TICKS,
+                 f"sensor.hang off reached the node {ms(t_off - t_on)} after on, and its "
+                 f"heartbeats span {span} ticks after the sensor task went on, fewer than the "
+                 f"{SAMPLES_AGAIN_TICKS} the health task needs to log the samples again")
+    after = recorder.frames(FAULT, back.index + 1, end)
+    assert len(after) >= 2, (
+        f"{len(after)} BMS_Fault frames in the {span} ticks after the sensor task went on\n{log}")
+    assert "samples again after" in log, log      # it went on, and was reset all the same
 
 
 @pytest.mark.timing
