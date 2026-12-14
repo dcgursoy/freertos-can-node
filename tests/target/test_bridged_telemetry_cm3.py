@@ -13,9 +13,10 @@ Node A, adopted from lib/boot's factory state, runs RUN_SECONDS of guest time. O
 PAUSE_AT seconds, the bridge's guest reader stops reading while the guest goes on transmitting,
 until its socket holds more than BACKLOG_RINGS times the node's transmit ring, or PAUSE_MAX_S of
 host time pass: the bytes wait in the TCP connection's buffers, which hold far more than that
-(fcn_tools.canbridge, THE CONNECTION). Then the CPU is stopped over QMP, the controller's
-counts and the transmit queue's slot counters are copied out, and the board is powered off. The
-test asserts:
+(fcn_tools.canbridge, THE CONNECTION). The backlog then reaches the bus in slices paced by the
+test's own reader (SLICE_PACKETS), so that the test's socket can hold it. At RUN_SECONDS the CPU
+is stopped over QMP, the controller's counts and the transmit queue's slot counters are copied
+out, and the board is powered off. The test asserts:
 
   - the bus carried exactly what UART1 carried: the frames the test received, in their order,
     are the FRAME_OUT packets of uart1.bin, and the bridge sent every one (canbridge.json);
@@ -66,6 +67,21 @@ PAUSE_AT = 3
 #: never a figure.
 BACKLOG_RINGS = 2
 PAUSE_MAX_S = 6.0
+#: After the pause the bridge's handler gets what its reader read SLICE_PACKETS packets at a
+#: time, each slice once the test's reader has heard the bridge's frames to within SLICE_PACKETS.
+#: The bridge sends what it decodes back to back, and the backlog (more than BACKLOG_RINGS rings:
+#: over 800 frames) is more than the test's socket holds with the stock net.core.rmem_max (476
+#: frames, fcn_tools.udpbus), so that unpaced, the test's reader thread, which shares the
+#: interpreter with the bridge's threads, would have to keep pace with the burst, which a loaded
+#: host does not always let it do. The backlog still waits whole in the connection, and the
+#: reader's first read after the pause still takes it; only its way onto the bus is paced, as a
+#: bus paces the frames of its nodes. A tester that loses frames all the same still fails.
+SLICE_PACKETS = 100
+#: How long a slice waits for the test's reader at most: far above what that takes; a reader
+#: that has not caught up by then ends the pacing (ReaderPause._catch_up()). The bridge's close
+#: ends it too, at once: the guest thread that waits here must end within close()'s
+#: canbridge.JOIN_TIMEOUT_S, or the test would fail on the bridge for a stall of its own reader.
+CATCH_UP_S = 10.0
 #: How long a run may take to show what the test waits for: far above what it needs; never a
 #: figure.
 RUN_TIMEOUT_S = RUN_SECONDS + 120.0
@@ -83,17 +99,23 @@ class ReaderPause:
     until then, and it reads nothing meanwhile. The bridge has no pause of its own, so this wraps
     its reader's handler of the bytes read (Bridge._take_guest_bytes, which writes uart1.bin and
     sends on the bus, and says that this test relies on it doing both), and reads its socket
-    (Bridge._guest), as only a test would. It records how many bytes the reader took in its
-    first read after the pause: what the guest wrote meanwhile, up to one read's size
-    (host-dependent)."""
+    (Bridge._guest) and its count of frames sent (Bridge.frames_out), as only a test would. It
+    records how many bytes the reader took in its first read after the pause: what the guest
+    wrote meanwhile, up to one read's size (host-dependent). It hands the handler every read in
+    slices, each once `reader`, the reader of the test's bus `tester`, has caught up with the
+    bridge (SLICE_PACKETS)."""
 
-    def __init__(self, bridge: canbridge.Bridge, backlog: int, max_seconds: float) -> None:
+    def __init__(self, bridge: canbridge.Bridge, tester: can.BusABC,
+                 reader: bus_module.BusReader, backlog: int, max_seconds: float) -> None:
         self.backlog = backlog
         self.max_seconds = max_seconds
         self.seconds = 0.0
         self.over = threading.Event()
         self.backlog_bytes: int | None = None
         self._bridge = bridge
+        self._tester = tester
+        self._reader = reader
+        self._paced = True
         self._take = bridge._take_guest_bytes
         bridge._take_guest_bytes = self._pausing
 
@@ -111,7 +133,27 @@ class ReaderPause:
             self.over.set()
         elif self.backlog_bytes is None:
             self.backlog_bytes = len(data)
-        self._take(data)
+        # The stream decoder takes a packet split across two slices whole.
+        step = SLICE_PACKETS * canmirror.WIRE_LEN
+        for at in range(0, len(data), step):
+            self._catch_up()
+            self._take(data[at:at + step])
+
+    def _catch_up(self) -> None:
+        """Wait until the test's reader has heard all but SLICE_PACKETS of the frames the bridge
+        sent: the test's socket then holds at most that many when the next slice goes out. The
+        frames its socket lost count as heard, since they never arrive; the test fails on them.
+        The reader's list is read without its lock: its length is all this needs, and only
+        grows. A reader that does not catch up in CATCH_UP_S, or the bridge's close (it drains
+        the guest through this method: Bridge._drain()), ends the pacing, so that the run goes on
+        to the asserts, which say what the reader lost."""
+        deadline = time.monotonic() + CATCH_UP_S
+        closing = self._bridge._stop
+        while self._paced and (self._bridge.frames_out - len(self._reader.frames)
+                               - bus_module.receive_overflow(self._tester) > SLICE_PACKETS):
+            if closing.is_set() or time.monotonic() >= deadline:
+                self._paced = False
+            closing.wait(0.001)
 
 
 @dataclasses.dataclass
@@ -134,7 +176,8 @@ def _attempt(board, ports, image, ring_bytes: int) -> Attempt:
             with board.bridged(ports) as run:
                 started = run.board.wait_for(ALIVE.format(PAUSE_AT), RUN_TIMEOUT_S)
                 assert started.ended == "matched", f"node A not {PAUSE_AT} s alive; see {run.path}"
-                pause = ReaderPause(run.bridge, BACKLOG_RINGS * ring_bytes, PAUSE_MAX_S)
+                pause = ReaderPause(run.bridge, tester, reader, BACKLOG_RINGS * ring_bytes,
+                                    PAUSE_MAX_S)
                 assert pause.over.wait(RUN_TIMEOUT_S), "the bridge's reader never paused"
                 ended = run.board.wait_for(ALIVE.format(RUN_SECONDS), RUN_TIMEOUT_S)
                 assert ended.ended == "matched", f"node A not {RUN_SECONDS} s alive; see {run.path}"

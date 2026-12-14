@@ -31,7 +31,16 @@ test_node_cm3.py repeats node A's run (its module text says why such a start is 
 the first start is POWER_ON, every later one is a WATCHDOG start or the next of the starts the
 scenario itself causes (`expected_starts`, in their order: an ECUReset, as test_link_cm3.py's
 and the update's, gives one REQUESTED start), at least one is a WATCHDOG start, and the
-watchdog's FATAL lines are the only ones. power_on() runs are short and not repeated.
+watchdog's FATAL lines are the only ones beside the next of those the scenario causes
+(`expected_fatal`, in their order: a faulting trial's three UsageFaults). A power_on() run of
+seconds of guest time is exposed the same way and is repeated by the same rule
+(power_on(repeat=True)): node B's trial, which confirms itself after its 5 s window, and the
+runs until node B, node A after a refused update, or node A after the faulting trial's
+rollback, has been alive 2 s; a fourth UsageFault, node A's own, still fails at once. The runs
+of tests/cm3/payload are not repeated: outside the expiries their scenario causes they run a
+fraction of a second of guest time (payload good logs its line at once after the jump, the
+faulting and resetting kinds end their start at once), and those that expect a WATCHDOG start
+(watchdog_expected) could not tell one from the host's.
 
 A bridged() run that updates the node with the flasher (flasher()) has one more way to fail by
 the host: a stall of QEMU or of the bridge longer than a wait of the tester (the node's flow
@@ -129,19 +138,24 @@ def _stall_of(flashed: FlasherRun, bridge: canbridge.Bridge) -> list[tuple[float
                              bridge)
 
 
-def _only_an_unexpected_watchdog(console: str, expected_starts: tuple[str, ...] = ()) -> bool:
+def _only_an_unexpected_watchdog(console: str, expected_starts: tuple[str, ...] = (),
+                                 expected_fatal: tuple[str, ...] = ()) -> bool:
     """Whether a run that starts once went wrong only by starts after WATCHDOG resets: after
     the first start, POWER_ON, at least one start is a WATCHDOG start and the others are the
     first of `expected_starts`, the reset causes of the starts the scenario causes, in their
     order (a failed run may not have reached them all); nothing but the watchdog's own FATAL
-    line reports a failure. With no `expected_starts`, test_node_cm3.py's rule for node A's
+    line reports a failure, beside the first of `expected_fatal`, how the FATAL lines that the
+    scenario causes begin, in their order (a faulting trial's UsageFaults): one more FATAL line
+    than it names rules the repetition out. With neither, test_node_cm3.py's rule for node A's
     run."""
     starts = _CAUSE.findall(console)
     caused = [cause for cause in starts[1:] if cause != "WATCHDOG"]
-    fatal = [line for line in console.splitlines() if "FATAL" in line]
+    fatal = [line for line in console.splitlines()
+             if "FATAL" in line and not line.startswith("FATAL watchdog")]
     return (len(starts) >= 2 and starts[0] == "POWER_ON" and "WATCHDOG" in starts[1:]
             and caused == list(expected_starts[:len(caused)])
-            and all(line.startswith("FATAL watchdog") for line in fatal))
+            and len(fatal) <= len(expected_fatal)
+            and all(line.startswith(begins) for line, begins in zip(fatal, expected_fatal)))
 
 
 def _required() -> bool:
@@ -311,11 +325,35 @@ class TargetBoard:
     # ----------------------------------------------------------------------------- the board
 
     def power_on(self, until: str, count: int = 1, timeout: float = RUN_TIMEOUT_S,
-                 watchdog_expected: bool = False, boot: str = "boot") -> str:
+                 watchdog_expected: bool = False, boot: str = "boot", repeat: bool = False,
+                 expected_starts: tuple[str, ...] = (),
+                 expected_fatal: tuple[str, ...] = ()) -> str:
         """One QEMU process (a power-on) until the console holds `count` matches of `until`,
         then a power-off; the console. Fails if it never does, or if a start reports a watchdog
         reset that `watchdog_expected` does not allow. `boot` "boot" is the bootloader,
-        "boot_fault_<fault>" a fault-injection one (FAULT_BOOTS)."""
+        "boot_fault_<fault>" a fault-injection one (FAULT_BOOTS).
+
+        With `repeat`, for a run of seconds of guest time (TIMES), the run is repeated once as
+        repeat_on_watchdog() repeats a bridged one, `expected_starts` naming the starts the
+        scenario causes after its power-on and `expected_fatal` the FATAL lines it causes
+        (_only_an_unexpected_watchdog()): the second run starts from the flash file as it was
+        before the first, whose own file moves to its run<N>/, since the first run's starts may
+        have changed the record (a trial's attempt)."""
+        if not repeat:
+            return self._power_on(until, count, timeout, watchdog_expected, boot)
+        # A run that may reset by its watchdog would hide a repeated start among its own.
+        assert not watchdog_expected, "a run that expects a WATCHDOG start is not repeated"
+        before = self.flash.read_bytes()
+
+        def attempt() -> str:
+            if not self.flash.exists():   # moved away by _repeat_once() after the first run
+                self.flash.write_bytes(before)
+            return self._power_on(until, count, timeout, watchdog_expected, boot)
+        return self._repeat_once(attempt, expected_starts, stalls=False,
+                                 expected_fatal=expected_fatal)
+
+    def _power_on(self, until: str, count: int, timeout: float, watchdog_expected: bool,
+                  boot: str) -> str:
         self.runs += 1
         result = qemu.run(self.build[boot], self.flash, self.dir / f"run{self.runs}", timeout,
                           until=until, count=count)
@@ -391,11 +429,11 @@ class TargetBoard:
         return self._repeat_once(attempt, expected_starts, stalls=True)
 
     def _repeat_once(self, attempt: Callable[[], _T], expected_starts: tuple[str, ...],
-                     stalls: bool) -> _T:
+                     stalls: bool, expected_fatal: tuple[str, ...] = ()) -> _T:
         try:
             return attempt()
         except UnexpectedWatchdog as error:
-            if not _only_an_unexpected_watchdog(error.console, expected_starts):
+            if not _only_an_unexpected_watchdog(error.console, expected_starts, expected_fatal):
                 raise
             fatal = [line for line in error.console.splitlines()
                      if line.startswith("FATAL watchdog")]
@@ -406,7 +444,9 @@ class TargetBoard:
                 raise
             why = f"failed by a stall of the host: {error}"
         note = f"repeated once: run {self.runs} {why}; its files are in {self.dir}/run{self.runs}\n"
-        (self.dir / "repeated.txt").write_text(note, encoding="utf-8")
+        # Appended: a test with several repeated power_on() runs may repeat each of them once.
+        with (self.dir / "repeated.txt").open("a", encoding="utf-8") as notes:
+            notes.write(note)
         warnings.warn(note.rstrip(), stacklevel=3)  # in pytest's warnings summary
         if self.flash.exists():
             self.flash.replace(self.dir / f"run{self.runs}" / self.flash.name)

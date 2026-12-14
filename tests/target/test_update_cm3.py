@@ -94,7 +94,9 @@ conftest.py, TIMES); the negative case's run, which causes no start of its own, 
 The run's files (uart0.log, qemu.log, uart1.bin, canbridge.json, flash_report.json, and
 inbound_rate.json for the update) stay in the test's work directory. The unacknowledged trial
 and the trial with a bus off, which cause no start of their own and run no flasher, are
-repeated once for a WATCHDOG start only.
+repeated once for a WATCHDOG start only. The power-on after the update and after the refusal,
+until the node has been alive 2 s, is repeated alone for one, from the flash file the bridged
+run left (power_on(repeat=True)).
 """
 from __future__ import annotations
 
@@ -417,7 +419,7 @@ def test_an_update_over_the_bus_confirms_slot_b(board, ports, capsys):
     assert reading["metadata"]["event"] == "confirm", reading["metadata"]
 
     # The next power-on, without a bridge, starts node B as the confirmed image.
-    console = board.power_on(ALIVE.format(2))
+    console = board.power_on(ALIVE.format(2), repeat=True)
     path = board.dir / f"run{board.runs}" / "uart0.log"
     assert _BOOT_START.findall(console) == ["POWER_ON"], f"see {path}\n{_tail(console)}"
     assert "select: slot B, the confirmed image, image 2.0.0" in console, f"see {path}"
@@ -526,7 +528,7 @@ def test_a_bad_image_is_refused_at_the_check(board, ports):
     assert [slot["state"] for slot in reading["slots"]] == ["confirmed", "writing"], reading
 
     # The next power-on, without a bridge, starts slot A as the confirmed image.
-    console = board.power_on(ALIVE.format(2))
+    console = board.power_on(ALIVE.format(2), repeat=True)
     path = board.dir / f"run{board.runs}" / "uart0.log"
     assert _BOOT_START.findall(console) == ["POWER_ON"], f"see {path}\n{_tail(console)}"
     assert "select: slot A, the confirmed image, image 1.0.0" in console, f"see {path}"

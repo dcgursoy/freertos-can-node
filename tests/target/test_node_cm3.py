@@ -40,9 +40,14 @@ a quiet host, with the PC in the UART1 drain or in the idle task. Node A's run i
 repeated once when that is its only fault, as fcn_tools.timing repeats a run that missed only
 host timing: the first attempt's files stay in node_a/attempt1/, the repetition is a warning in
 pytest's summary and is written to node_a/repeated.txt, and a second such reset fails. A
-WATCHDOG reset that comes with anything else wrong fails at once. The UART0 and UART1 files of
-every run stay in the artifacts directory (test_node_cm3/ and the scenarios' own directories),
-which CI uploads.
+WATCHDOG reset that comes with anything else wrong fails at once. Node B's power-ons run seconds
+of guest time too (its 5 s window, then until it has been alive 2 s), and so does the faulting
+trial's (until node A has been alive 2 s after the rollback): each is repeated once by the same
+rule, from the flash file as it was before it (conftest.py, power_on(repeat=True)). The faulting
+trial names its three IMAGE_FAULT starts and their "FATAL UsageFault" lines, which then do not
+rule the repetition out; a fourth, node A's own, still does. The UART0 and UART1 files of every
+run stay in the artifacts directory (test_node_cm3/ and the scenarios' own directories), which
+CI uploads.
 """
 from __future__ import annotations
 
@@ -482,7 +487,8 @@ def test_node_b_staged_confirms_after_its_window_then_starts_confirmed(board):
     staged = board.stage(board.image("node", "b", "2.0.0"))
     assert (staged["target"], staged["slot"]) == ("mps2-an385", "B")
 
-    console = board.power_on(r"I app: confirmed: slot B, image 2\.0\.0, is the active image")
+    console = board.power_on(r"I app: confirmed: slot B, image 2\.0\.0, is the active image",
+                             repeat=True)
     path = board.dir / f"run{board.runs}" / "uart0.log"
     _check_starts(console, path, ["POWER_ON"])
     assert "select: slot B as a trial, attempt 1 of 3, image 2.0.0" in console
@@ -504,7 +510,7 @@ def test_node_b_staged_confirms_after_its_window_then_starts_confirmed(board):
     assert [slot["state"] for slot in reading["slots"]] == ["previous", "confirmed"]
 
     # The power-off was the kill at the confirm; the next power-on starts B, confirmed.
-    console = board.power_on(ALIVE.format(2))
+    console = board.power_on(ALIVE.format(2), repeat=True)
     path = board.dir / f"run{board.runs}" / "uart0.log"
     _check_starts(console, path, ["POWER_ON"])
     assert "select: slot B, the confirmed image, image 2.0.0" in console
@@ -520,7 +526,8 @@ def test_a_faulting_trial_behind_node_a_is_rolled_back_and_node_a_reports_it(boa
     board.factory(board.image("node", "a"))
     board.stage(board.pack(board.payload("fault", "b"), "2.0.0"))
 
-    console = board.power_on(ALIVE.format(2))
+    console = board.power_on(ALIVE.format(2), repeat=True, expected_starts=("IMAGE_FAULT",) * 3,
+                             expected_fatal=("FATAL UsageFault",) * 3)
     path = board.dir / f"run{board.runs}" / "uart0.log"
     _check_starts(console, path, ["POWER_ON", "IMAGE_FAULT", "IMAGE_FAULT", "IMAGE_FAULT"])
     for attempt in (1, 2, 3):

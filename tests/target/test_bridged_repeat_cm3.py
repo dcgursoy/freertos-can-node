@@ -20,6 +20,14 @@ that step or the one before (also wholly in the one before), is repeated once; a
 short, one before those steps, or a failure of another kind (a negative response) is returned
 for the test to judge; a second stall fails; and repeat_on_watchdog() does not repeat a stall.
 
+TargetBoard.power_on(repeat=True), with a fake qemu.run() that writes the flash file as a start
+would: a run whose only fault is a WATCHDOG start, alone or after the starts and FATAL lines the
+scenario names (a faulting trial's), is repeated once from the flash file as it was before it,
+the first run's file kept in its run<N>/; a run not asked to repeat, one with another FATAL
+line, one FATAL line more than the scenario names or one of another kind, a start not named,
+one that failed with no WATCHDOG start, and a second such start fail, and a run that expects a
+WATCHDOG start cannot be repeated for one.
+
 No QEMU runs here; the module is in tests/target because the `board` fixture is.
 """
 from __future__ import annotations
@@ -44,6 +52,14 @@ _WATCHDOG = _POWER_ON + _FATAL_WATCHDOG + _WATCHDOG_START
 #: then the watchdog's FATAL line and a start after it.
 _WATCHDOG_AFTER_RESET = _POWER_ON + _REQUESTED + _FATAL_WATCHDOG + _WATCHDOG_START
 _IMAGE_FAULT = "I boot: fcn_boot 1.0.0 starting: reset cause IMAGE_FAULT\n"
+#: A faulting trial's attempt, as test_node_cm3.py's payload fault prints it: its UsageFault,
+#: then the start after the IMAGE_FAULT reset it causes.
+_FAULTING_ATTEMPT = ("FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 pc 0x21102374\n"
+                     + _IMAGE_FAULT)
+#: A faulting trial's three attempts, the rollback to node A, and node A's watchdog reset.
+_TRIAL_THEN_WATCHDOG = _POWER_ON + _FAULTING_ATTEMPT * 3 + _FATAL_WATCHDOG + _WATCHDOG_START
+_TRIAL_STARTS = ("IMAGE_FAULT",) * 3
+_TRIAL_FATAL = ("FATAL UsageFault",) * 3
 
 
 class _FakeBridge:
@@ -351,3 +367,89 @@ def test_a_start_of_a_cause_the_scenario_does_not_name_rules_out_the_repetition(
         board.repeat_on_watchdog(attempt)
     assert len(made) == 1
     assert not (board.dir / "repeated.txt").exists()
+
+
+# ------------------------------------------------------------------ power_on(repeat=True)
+
+
+def _fake_run(monkeypatch, consoles: list[tuple[str, str]]) -> list[bytes]:
+    """qemu.run() whose n-th call shows consoles[n] (how it ended, UART0) and then writes the
+    flash file as a start would (a trial's attempt); the flash file each call found."""
+    found = []
+
+    def run(boot_elf, flash_file, workdir, timeout, until=None, count=1):
+        workdir.mkdir(parents=True, exist_ok=True)   # as qemu.Board makes it
+        found.append(flash_file.read_bytes())
+        flash_file.write_bytes(b"written by run %d" % len(found))
+        ended, console = consoles[len(found) - 1]
+        return qemu.RunResult(ended, console, None)
+
+    monkeypatch.setattr(qemu, "run", run)
+    return found
+
+
+@pytest.mark.parametrize("console, expected_starts, expected_fatal", [
+    (_WATCHDOG, (), ()),
+    # The faulting trial's starts and FATAL lines, which it names, then a WATCHDOG start.
+    (_TRIAL_THEN_WATCHDOG, _TRIAL_STARTS, _TRIAL_FATAL),
+    # The same with the watchdog reset in the trial's second attempt: fewer than it names.
+    (_POWER_ON + _FAULTING_ATTEMPT + _FATAL_WATCHDOG + _WATCHDOG_START, _TRIAL_STARTS,
+     _TRIAL_FATAL),
+], ids=["alone", "after-a-faulting-trial", "within-a-faulting-trial"])
+def test_a_repeated_power_on_runs_once_more_from_the_flash_file_before_it(
+        board, monkeypatch, console, expected_starts, expected_fatal):
+    board.flash.write_bytes(b"the record before the run")
+    found = _fake_run(monkeypatch, [("matched", console), ("matched", _POWER_ON)])
+
+    with pytest.warns(UserWarning, match=r"repeated once: .*host load\?"):
+        assert board.power_on("x", repeat=True, expected_starts=expected_starts,
+                              expected_fatal=expected_fatal) == _POWER_ON
+    assert found == [b"the record before the run"] * 2
+    assert (board.dir / "run1" / "flash.bin").read_bytes() == b"written by run 1"
+    assert board.runs == 2 and (board.dir / "repeated.txt").exists()
+
+
+@pytest.mark.parametrize("consoles, repeat, expected_starts, expected_fatal", [
+    # Not asked for: power_on() as before.
+    ([("matched", _WATCHDOG)], False, (), ()),
+    # Another FATAL line beside the watchdog's, and a start the scenario does not name.
+    ([("matched", _POWER_ON + "FATAL hard fault: pc 0x21004ef8\n" + _FATAL_WATCHDOG
+       + _WATCHDOG_START)], True, (), ()),
+    ([("matched", _POWER_ON + _IMAGE_FAULT + _FATAL_WATCHDOG + _WATCHDOG_START)], True, (), ()),
+    # A faulting trial's run with a fourth UsageFault, node A's own (a defect), and one whose
+    # first FATAL line is of another kind than the trial names: their starts alone would pass.
+    ([("matched", _POWER_ON + _FAULTING_ATTEMPT * 3
+       + "FATAL UsageFault: cfsr 0x00010000 hfsr 0x00000000 pc 0x21004ef8\n" + _FATAL_WATCHDOG
+       + _WATCHDOG_START)], True, _TRIAL_STARTS, _TRIAL_FATAL),
+    ([("matched", _POWER_ON + "FATAL HardFault: hfsr 0x40000000 pc 0x21102374\n" + _IMAGE_FAULT
+       + _FATAL_WATCHDOG + _WATCHDOG_START)], True, _TRIAL_STARTS, _TRIAL_FATAL),
+    # A run that failed with no WATCHDOG start is the test's own failure.
+    ([("timeout", _POWER_ON)], True, (), ()),
+    # A second WATCHDOG start fails.
+    ([("matched", _WATCHDOG), ("matched", _WATCHDOG)], True, (), ()),
+], ids=["not-asked", "another-fatal-line", "a-start-not-named", "a-fatal-line-more",
+        "a-fatal-line-of-another-kind", "no-watchdog", "twice"])
+def test_a_power_on_is_not_repeated_beside_what_the_rule_allows(
+        board, monkeypatch, consoles, repeat, expected_starts, expected_fatal):
+    board.flash.write_bytes(b"the record before the run")
+    found = _fake_run(monkeypatch, consoles)
+    named = {"repeat": repeat, "expected_starts": expected_starts,
+             "expected_fatal": expected_fatal}
+
+    with pytest.raises(pytest.fail.Exception):
+        if len(consoles) == 2:   # the first run is repeated, with its warning
+            with pytest.warns(UserWarning, match=r"repeated once"):
+                board.power_on("x", **named)
+        else:
+            board.power_on("x", **named)
+    assert len(found) == len(consoles)
+    assert (board.dir / "repeated.txt").exists() == (len(consoles) == 2)
+
+
+def test_a_power_on_that_expects_a_watchdog_start_is_not_repeated_for_one(board, monkeypatch):
+    board.flash.write_bytes(b"the record before the run")
+    found = _fake_run(monkeypatch, [("matched", _WATCHDOG)])
+
+    with pytest.raises(AssertionError, match="not repeated"):
+        board.power_on("x", watchdog_expected=True, repeat=True)
+    assert found == []

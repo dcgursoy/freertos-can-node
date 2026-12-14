@@ -925,12 +925,18 @@ cause WATCHDOG that a test does not cause fails it with a "host load?" hint
 bootloader bug. Node A's 40 s run, the longest, is repeated once when its only fault is such a
 reset, with a warning in pytest's summary and the first attempt's files kept; a second one fails
 (test_node_cm3.py's module text). A bridged run on the bus is repeated the same way
-(`TargetBoard.repeat_on_watchdog()`, which writes repeated.txt); a run that resets the node itself
-names the starts it causes, in their order (`expected_starts`: one REQUESTED start, for
-test_link_cm3.py's ECUReset case and for the update), which then do not rule the repetition out, so
-that a WATCHDOG start before or after them is repeated too (a run may end before the starts it would
-have caused); a start the run does not name, one out of their order, or one more than it names,
-still does. A run that updates the node with the flasher is also repeated once
+(`TargetBoard.repeat_on_watchdog()`, which writes repeated.txt), and so is a power-on without the
+bus that runs seconds of guest time (`power_on(repeat=True)`: node B's trial with its 5 s window,
+and the runs until node B, node A after a refused update, or node A after a faulting trial's
+rollback has been alive 2 s), from the flash file as it was before it; the payload runs of
+tests/cm3/payload, a fraction of a second outside the expiries they cause, are not. A run that
+resets the node itself names the starts it causes, in their order (`expected_starts`: one
+REQUESTED start, for test_link_cm3.py's ECUReset case and for the update; the faulting trial's
+three IMAGE_FAULT starts), and the FATAL lines it causes (`expected_fatal`: the trial's three
+UsageFaults), which then do not rule the repetition out, so that a WATCHDOG start before or after
+them is repeated too (a run may end before the starts it would have caused); a start or a FATAL
+line the run does not name, one out of their order, or one more than it names, still does. A run
+that updates the node with the flasher is also repeated once
 (`TargetBoard.repeat_on_host_stall()`) when both of these hold: the flasher's failed step has an
 error a stall gives (a timeout, an unexpected response, or can-isotp's blocking send that failed or
 did not end), and the bridge saw the guest's bytes pause for more than 0.3 s and then resume during
